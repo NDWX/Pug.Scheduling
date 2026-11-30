@@ -152,6 +152,12 @@ back after inserting it, as `AdoptRunAsync` does, so the first claim and any ado
 same `ScheduledFor`. A manual run's occurrence is the clock's now, and a store may keep it at a coarser
 precision (Postgres: microseconds) than a host clock produces (100 ns ticks).
 
+**Amended (#53, D30):** adoption is gone. A crashed worker's occurrence is put back to PENDING by the
+next claim that reaches it after its lease lapsed, and claimed again as a **new run** with the next
+attempt; the interrupted run is finished `ABORTED`. A restarted holder re-takes its occurrence the
+same way. The retry identity is the occurrence row (`OccurrenceInfo`), not columns of the schedule
+row. `(schedule, scheduledFor, attempt)` stays unique among the runs that were not `ABORTED`.
+
 ## D10 — MANUAL trigger is first-class (user directive)
 
 `ScheduleState.RunRequested` (+ `runRequested` column): raised by run-now via `RequestRunAsync`,
@@ -175,6 +181,15 @@ the marker) — deliberate.
 - **RUN_ALL keeps its backlog** across a manual run; **FIRE_ONCE and SKIP coalesce** an occurrence
   already due when the run started (rules in `CompletionRules`).
 
+**Amended (#53, D30, user decision):** the `RunRequested` marker is gone. Run-now creates a `MANUAL`
+occurrence, scheduled for and due at now. It is **accepted while a run is in progress** (the manual
+occurrence waits: one run of a schedule at a time), and refused with `RunNowRefusedException`
+(`RunNowRefusals`: `PAUSED`, `MANUAL_PENDING` while an earlier manual occurrence is PENDING,
+`DISABLED` reserved; 409 `RunNowRefusedResultInfo`). A manual occurrence is retried like any other,
+has no claim priority (due-time order), never accelerates a pending retry, and its conclusion
+creates no next occurrence, so FIRE_ONCE/SKIP no longer coalesce into it. The amendment above
+(refused while a run is active, not retried, accelerates a retry, coalescing) is history.
+
 ## D11 — Misfire policies
 
 Occurrence is misfired when overdue beyond `MisfirePolicy.Threshold` (default 5 min).
@@ -187,6 +202,14 @@ catching up one by one.
 on completion and on a SKIP, and an interval's grid keeps its phase (D12), so FIRE_ONCE/SKIP coalesce
 onto the original grid rather than drifting from "now". A manual run does not advance RUN_ALL's
 backlog (D10).
+
+**Amended (#53, D30):** misfire classification applies only to a PENDING occurrence that was never
+claimed and is not MANUAL. A SKIP occurrence becomes `SKIPPED` (with a SKIPPED run record, attempt 0)
+and the next occurrence is created; under FIRE_ONCE a late occurrence is skipped when a later late
+one exists, and the latest runs as `MISFIRE`; RUN_ALL's conclusion creates the occurrence after the
+chain's latest one, possibly in the past, so a backlog is worked through one occurrence at a time.
+An occurrence claimed before (it has a last run) is never classified, even after a release gave its
+attempt back.
 
 ## D12 — Time and storage conventions
 
@@ -233,6 +256,11 @@ and IANA IDs are what every platform's tz database knows natively; a Windows ID 
 through ICU's conversion. Hosts need ICU and an up-to-date tz database (Linux: `libicu`, `tzdata`, no
 `InvariantGlobalization`); one that cannot resolve a schedule's zone fails every completion of it.
 This closes the last validated-data path of #43's failing-completion loop.
+
+**Amended (#53, D30):** the occurrence's trigger column is `occurrenceTrigger` (`trigger` is reserved),
+like `runTrigger`. A definition update replaces future occurrences (scheduled after now) with the
+new recurrence's first only when the recurrence changed, and keeps due, running and retrying ones;
+the "only when idle" rule above is history.
 
 ## D13 — Job types: schedulable vs executable
 
@@ -515,6 +543,9 @@ adds detached handlers, `WorkerInfo.DetachedJobs`, and the `CancellationGrace` a
   Restart takeover is unchanged; it is the reason the worker must not poll while it still holds a
   claim.
 
+**Amended (#53, D30):** restart takeover re-takes the holder's IN_PROGRESS occurrence as a new run (the
+interrupted one `ABORTED`), using an attempt; the holder may re-take once at `MaximumAttempts`.
+
 ## D21 — Lease arbitration runs READ COMMITTED (defect found by the Postgres tests) — SUPERSEDED by D23
 
 Historical: the lease provider is gone (D23). The READ COMMITTED finding survives as `UnitsOfWork.Write` (D24).
@@ -676,6 +707,13 @@ row and a separate lease. And no deciding read shared a transaction with its wri
     `Stopwatch` from `ClaimedJob.ClaimDuration`, never compared with the coordinator's clock.)
 - Run-now refusal, manual-run rules and the occurrence rules: D10, D11, D12.
 
+**Amended (#53, D30):** the execution state moved from the schedule row to occurrence rows. Lock order is
+schedule row, then occurrence row. The claim reads one candidate occurrence with `for update skip
+locked` and then locks its schedule with `RowLock.SkipLocked`, so it never waits; renewal locks only
+the occurrence; release and report lock the schedule, then the occurrence. `GetScheduleByActiveRunAsync`,
+`GetDueCandidatesAsync`, `SetExecutionAsync`, `SetOccurrenceStateAsync`, `SetRunRequestedAsync`,
+`SetRunClaimantAsync`, `OccurrenceState`, `CompletionRules` and `RepairExecutionAsync` are gone.
+
 ## D24 — SQLite self-enlistment, UnitsOfWork, row locks, shared session base (#10; partly supersedes D22)
 
 Microsoft.Data.Sqlite ignores `TransactionScope`, so on SQLite every statement autocommitted (the
@@ -786,6 +824,10 @@ held until the lease lapsed (up to `LeaseDuration`) before a peer could adopt th
   below the host's shutdown timeout.
 - **Amended (#35, D29):** the shutdown budget must also allow for a completion report in flight. A
   refusal releases nothing.
+
+**Amended (#53, D30, user decision):** a release finishes the run `ABORTED` and returns the occurrence to
+PENDING, due now, **with its attempt given back** (the run did not count). The holder's late report
+after a release is refused; the release is sent only once the handler has stopped, so none follows.
 
 ## D28 — Host-configurable base path and authorization policies per API (#28, #29; amends D15)
 
@@ -967,6 +1009,102 @@ refused or failing completion re-executed it in a tight loop that never used up 
   data (a stored zero interval, #33) is *unconfirmed*, so the run is re-executed once per lease,
   forever; the coordinator should complete the run and park the schedule, or cap deliveries per run.
 
+**Amended (#53, D30):** "the next claim adopts the same run" now reads "re-takes the occurrence as a new
+run", which uses an attempt. So that a remembered success can still be replayed after a dropped
+report, the holder may re-take its occurrence once beyond `MaximumAttempts`; a second re-take beyond
+it fails the occurrence. The report window still ends at the lease deadline: until a claim reaches
+the lapsed occurrence and puts it back, the holder's report is accepted.
+
+## D30 — Occurrences stored as rows (#53, stage 1)
+
+A schedule's position was a handful of columns on its row (`nextRun`, `attempt`, `occurrence`,
+`runRequested`, `activeRun`, `holder`, `leaseExpiry`); everything else was implied. Stage 1 of
+issue #53 (design: `docs/design/occurrences.md`) replaces them with rows of an `occurrence` table,
+each with its own status, due time, attempt count, lease and last report. Pause, resume and delete
+keep their earlier meaning until stage 2; schedules cannot be disabled yet (`enabled` stays true).
+
+- **Schema (user decision):** the packages are unreleased, so versions 1 to 3 are collapsed into one
+  fresh version 1 per provider under new script names (`Schedule store: …`), which DbUp's journal
+  cannot mistake for the old ones. A database created by the earlier scripts must be dropped and
+  recreated; there is no conversion. `ScheduleStoreMigrationTests` and the "stalled under v2" known
+  issue are gone. The schedule table keeps `enabled`, `paused` and `lastRun`.
+- **The `occurrence` table:** `identifier`, `schedule`, `domain` and `jobType` (copies, so the claim
+  selects without reading the schedule; a definition update that changes the job type rewrites the
+  copy on the live occurrences it keeps, so concluded ones keep the job type they ran under),
+  `scheduledFor`, `dueAt`, `occurrenceTrigger`, `status`, `attempt`, `run`, `holder`, `claimedAt`,
+  `leaseExpiry`, `lastResult`, `lastOutcome`, `created`. Unique `(schedule, scheduledFor)`;
+  `(schedule, status)`; partial indexes on PENDING `(domain, dueAt)`, `(domain, jobType, dueAt)` and
+  `(dueAt)` (the stage-1 domain choice), and on IN_PROGRESS `(domain)`. Statuses are SQL literals from
+  `OccurrenceStatuses`, so generic Postgres plans and SQLite match the partial indexes. `leaseExpiry`
+  is in no index or predicate and the Postgres table has `fillfactor = 90`, so a heartbeat is a HOT
+  update. `scheduleRun` gains `occurrence`.
+- **Run and occurrence:** `occurrence.run` names the current run and, with the holder, is the
+  authority for renewal, release and report (a run of an earlier claim of the occurrence is refused);
+  `scheduleRun.occurrence` is the lookup (run → occurrence by primary keys).
+- **Locks:** schedule row, then occurrence row, for every waiting transition; every status change and
+  every occurrence insert holds the schedule's lock, which makes decisions on the schedule's other
+  occurrences (one run at a time, one live head of the chain) safe without locking them. The claim never
+  waits: per attempt (one write unit each, up to `ClaimCandidates`) it reads one candidate with
+  `limit 1 … for update skip locked`, excluding those already tried, then locks the schedule with
+  `SkipLocked`; a held schedule or a failing candidate is logged and excluded (D23's isolation kept).
+  Renewal locks only the occurrence; release and report lock schedule then occurrence. Pause and
+  resume now lock the schedule too.
+- **The claim:** works one domain at a time: the domain of the oldest claimable work (the caller's
+  own claims first, then the oldest of a lapsed expiry and a due time), until #54's rotation. A domain
+  that yields no job (nothing left, or every candidate passed over or failed) is excluded and the next
+  one chosen, within the same `ClaimCandidates` budget of candidates examined, so one domain's broken
+  or contended work cannot keep the others from being served (D23's isolation across domains), and
+  pollers that all land on a domain with one due occurrence move on. The claim throws only when every
+  candidate it examined, in every domain, failed. Within a domain: IN_PROGRESS occurrences the caller
+  holds or whose lease lapsed, then due PENDING ones oldest first (MANUAL has no priority: user
+  decision). **This ordering is the claim's priority rule, and it lives in the SQL** of
+  `GetClaimDomainAsync` and the two candidate reads (documented there and on `IDataSession`), because
+  it decides which row is read and locked. The SQL pre-filter (`exists` enabled and unpaused schedule,
+  `not exists` running sibling) mirrors `ClaimRules.Decide`: own-held ⇒ re-take (allowed once at
+  `MaximumAttempts`: user decision); lapsed ⇒ put back to PENDING, due now (FAILED with no attempt
+  left), then claimed in due-time order behind work due before it; PENDING ⇒ start, with RETRY when
+  claimed before (it has a last run: `Run` is kept by every transition after a claim, while a release
+  gives the attempt back to 0), the occurrence's trigger otherwise, MISFIRE when a never-claimed
+  non-MANUAL one is late under FIRE_ONCE/RUN_ALL, SKIPPED under SKIP. Every claim
+  increments the attempt, clears the last report and inserts a run; re-take and put-back finish the
+  previous run `ABORTED` (new `RunResults.Aborted`, user decision), so a null `Finished` keeps
+  meaning "running". An aborted run updates the schedule's `LastRun`, like any run that finished; an
+  occurrence failed for want of an attempt while PENDING finishes no run and leaves `LastRun` alone.
+- **Attempts are one-based** everywhere (`OccurrenceInfo.Attempt`, `ScheduleRun.Attempt`,
+  `ScheduledJobContext.Attempt`): the number of claims; "attempt left" is `attempt < MaximumAttempts`;
+  backoff after the n-th claim is `Backoff × 2^(n−1)`, as before.
+- **Report (`ReportRules.Next`):** success ⇒ COMPLETED; failure with an attempt left ⇒ PENDING, due
+  now + backoff; otherwise FAILED. A conclusion creates the next occurrence (`OccurrenceRules.NextAfter`).
+  The recurrence's occurrences form one chain per schedule with one live head: nothing is created while
+  another live non-MANUAL occurrence exists (it is the head: after a recurrence change, the new
+  recurrence's first ends the old chain, whether it is still future or already due), after a MANUAL one
+  (it is outside the chain: continuing from it would fork the chain and shift an interval's grid), or
+  past `NotAfter`. Otherwise the chain continues after its **latest** scheduled time, concluded
+  occurrences included (`GetLatestScheduledForAsync`), so an older occurrence concluding after a newer
+  one never steps back onto a scheduled time the schedule already had, which the unique
+  `(schedule, scheduledFor)` key would refuse at every report: RUN_ALL steps once from it, possibly into
+  the past; FIRE_ONCE/SKIP take the first after now.
+- **Release (D27, user decision):** the run `ABORTED`, the occurrence PENDING, due now, attempt given
+  back. `uxScheduleRunFire` is therefore unique only among runs that were not `ABORTED`.
+- **Run now and definition update:** D10 and D12 amendments. Registration inserts the first
+  occurrence in the schedule's unit.
+- **Contracts:** `OccurrenceInfo` and `OccurrenceStatuses` (Models); `ScheduleState` loses `NextRun`,
+  `RunRequested`, `Attempt` and `Occurrence`; `ScheduleInfo` loses `ExecutionLease` and gains
+  `Occurrences` (the live ones, filled by the `Scheduler` reads in one snapshot); `ScheduledJobContext`
+  and `ScheduleRun` gain `Occurrence`. `IDataSession` is rewritten (CLAUDE.md lists it); the one new
+  dialect hook is `InList`, because Dapper hands Npgsql a list as one array parameter (`= any`) and
+  expands it for SQLite (`in`), one parameter per element. `GetOccurrencesAsync` therefore reads its
+  schedules in batches of 500 inside the session, so listing a domain with more schedules than
+  SQLite's 32,766-parameter limit still works.
+- **Verified plans** (Postgres 17, generic plans, 2,000 schedules × 50 concluded occurrences; SQLite
+  `EXPLAIN QUERY PLAN`): the domain choice reads `ixOccurrenceInProgress` and `ixOccurrenceOldestDue`;
+  the held read `ixOccurrenceInProgress (domain = ?)`; the due read `ixOccurrenceDue (domain, dueAt)`
+  or `ixOccurrenceJobTypeDue`; the schedule and sibling checks are primary-key and
+  `ixOccurrenceSchedule` probes, under `LockRows` with `limit 1` on Postgres.
+- **Known costs (stage 1):** a long-paused schedule's due occurrence stays at the head of the due
+  index, so claims scan past it until stage 2 brings the PAUSED status; concluded occurrences
+  accumulate until stage 3's retention (outside the partial indexes the claim reads).
+
 ## Verification conventions
 
 Completion gate: `dotnet build Pug.Scheduling.slnx -warnaserror -m:1` clean **and**
@@ -1011,6 +1149,10 @@ Docker run `--filter "Category!=Postgres"`. The HTTP/API suites stay on SQLite.
   `RefusedPollRetryInterval` for refused claims), a report window bounded by the lease alone,
   unrecorded successes replayed (`UnrecordedSuccesses`), and clients throwing on every failure status
   (D29) — **implemented, awaiting review**.
+- **Occurrences stored as rows (#53, stage 1)** — the `occurrence` table, claim/report/run-now/definition
+  update on occurrence rows, schema collapsed to version 1 (D30) — **implemented, awaiting review**.
+  Stage 2 (pause/resume/disable/enable/soft delete) and stage 3 (instances, per-domain settings,
+  retention) follow.
 - **Phase 1 COMPLETE.** Carry-over: webhook dispatch (D14, superseded by D19: a webhook is now a
   handler) still deferred.
 - **Phase 2** `Pug.ReportConfigurations` (sub-phases 2a–2e, same shape as this repo).

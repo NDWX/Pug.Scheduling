@@ -1,6 +1,6 @@
 ---
 name: scheduling-job-handler
-description: Use when writing or reviewing a Pug.Scheduling job handler or handler factory, i.e. implementing IScheduledJobHandler or IScheduledJobHandlerFactory, reading ScheduledJobContext (Schedule, Run, Domain, Owner, Payload, ScheduledFor, Attempt, Trigger), honouring the timeout and cancellation token (and what detaching a handler means), making side effects idempotent on (Schedule, ScheduledFor), returning JobOutcome (Successful, Details, Error) or throwing, registering with AddScheduledJobHandler<T> or AddScheduledJobHandlerFactory<T>, making a job type schedulable (AddSchedulableJobType, AddJobPayloadValidator), DI scopes and disposal, or overlap with retries.
+description: Use when writing or reviewing a Pug.Scheduling job handler or handler factory, i.e. implementing IScheduledJobHandler or IScheduledJobHandlerFactory, reading ScheduledJobContext (Schedule, Run, Occurrence, Domain, Owner, Payload, ScheduledFor, Attempt, Trigger), honouring the timeout and cancellation token (and what detaching a handler means), making side effects idempotent on (Schedule, ScheduledFor), returning JobOutcome (Successful, Details, Error) or throwing, registering with AddScheduledJobHandler<T> or AddScheduledJobHandlerFactory<T>, making a job type schedulable (AddSchedulableJobType, AddJobPayloadValidator), DI scopes and disposal, or overlap with retries.
 ---
 
 # Writing a Pug.Scheduling job handler
@@ -40,13 +40,14 @@ namespace Pug.Scheduling.JobHandler.Abstractions
 | Field | Meaning |
 |---|---|
 | `Schedule` | The schedule's identifier |
-| `Run` | This execution's `ScheduleRun` identifier, for correlating logs and output. An adopted run keeps it |
+| `Run` | This execution's `ScheduleRun` identifier, for correlating logs and output. Every claim of the occurrence gets a new one |
+| `Occurrence` | The occurrence's identifier (`OccurrenceInfo`): the same for every run of it, retries included |
 | `Domain` | The schedule's tenant |
 | `Owner` | `Pug.Effable.Reference { Type, Identifier }`: the principal the job runs on behalf of |
 | `JobType` | The job type this handler was created for |
 | `Payload` | The schedule's JSON string, exactly as registered. It may be null |
 | `ScheduledFor` | The occurrence being executed (UTC): the planned fire time, not the start time |
-| `Attempt` | Zero-based retry attempt of that occurrence |
+| `Attempt` | Which claim of the occurrence this run is: 1 for the first, 2 for the first retry, … A claim again after a worker crashed counts too |
 | `Trigger` | `RunTriggers`: `SCHEDULE`, `MISFIRE`, `RETRY` or `MANUAL` |
 
 ## A handler
@@ -69,7 +70,8 @@ public sealed class ReportJobHandler : IScheduledJobHandler
 	public async Task<JobOutcome> ExecuteAsync( ScheduledJobContext context, TimeSpan timeout,
 												CancellationToken cancellationToken )
 	{
-		// Every re-execution of this occurrence (adoption, retry, overlap) carries the same key.
+		// Every re-execution of this occurrence (a retry, a claim again after a crash, an overlap)
+		// carries the same key.
 		string key = $"{context.Schedule}/{context.ScheduledFor:O}";
 
 		if( await _deliveries.FindAsync( key, cancellationToken ) is { } earlier )
@@ -133,12 +135,12 @@ services.AddJobPayloadValidator<ReportPayloadValidator>( "report" );   // Pug.Sc
 - **`cancellationToken` fires** when:
   - the timeout elapses;
   - the host is stopping;
-  - the claim is lost: a renewal answered that it is no longer held (another worker adopted the run after the lease lapsed, or the schedule was deleted), or no renewal got through for the whole lease (failed, hung or refused).
+  - the claim is lost: a renewal answered that it is no longer held (the lease lapsed and the occurrence was put back or claimed again, or the schedule was deleted), or no renewal got through for the whole lease (failed, hung or refused).
 - **After it fires, the handler has `CancellationGrace`** (a `WorkerOptions` setting, 10 s by default) to end.
 - **A handler still running after the grace is detached.** The worker stops attending it, reports `TIMED_OUT` (on a timeout) or nothing (on claim loss or shutdown), and claims new work. The detached handler runs on unattended, and is disposed when it finally ends. While it runs:
   - **it can overlap its own retry**, or a peer's re-execution of the same occurrence;
   - it occupies one of the worker's `MaxDetachedHandlers` slots (2 by default). At the limit the worker stops claiming.
-- **To stop properly, let `OperationCanceledException` propagate.** Pass the token everywhere, call `ThrowIfCancellationRequested()` in loops, and don't catch, wrap or convert the exception. Then a timeout is reported as `TIMED_OUT`, and a shutdown abandons the run without spending an attempt (the claim is released, and the next worker re-executes the occurrence). A handler that catches the cancellation and returns `Successful = false` is recorded as `FAILED` instead, and uses up a retry.
+- **To stop properly, let `OperationCanceledException` propagate.** Pass the token everywhere, call `ThrowIfCancellationRequested()` in loops, and don't catch, wrap or convert the exception. Then a timeout is reported as `TIMED_OUT`, and a shutdown abandons the run without spending an attempt (the claim is released with the attempt given back, and the next worker re-executes the occurrence). A handler that catches the cancellation and returns `Successful = false` is recorded as `FAILED` instead, and uses up a retry.
 
 ## What gets reported
 
@@ -150,7 +152,7 @@ services.AddJobPayloadValidator<ReportPayloadValidator>( "report" );   // Pug.Sc
 | Throws any exception other than `OperationCanceledException` | Any but claim loss | `FAILED`, `Error` = the exception's `ToString()` |
 | Throws `OperationCanceledException` | None: its own, an `HttpClient` timeout for instance | `FAILED`, as above |
 | Throws `OperationCanceledException` | Timeout | `TIMED_OUT`, retried per policy |
-| Throws `OperationCanceledException` | Shutdown | Nothing. Abandoned, claim released, re-executed with the same run and attempt |
+| Throws `OperationCanceledException` | Shutdown | Nothing. Abandoned, claim released (the run `ABORTED`, the attempt given back), re-executed as a new run |
 | Anything | Claim lost | Nothing. The outcome is dropped, since the run is no longer this worker's |
 | Still running after the grace | Timeout | `TIMED_OUT`; detached |
 | Still running after the grace | Shutdown or claim lost | Nothing; detached, and its lease is left to lapse |
@@ -160,12 +162,12 @@ services.AddJobPayloadValidator<ReportPayloadValidator>( "report" );   // Pug.Sc
 
 ## Idempotency: key on `(Schedule, ScheduledFor)`
 
-Execution is **at-least-once**. The same occurrence runs again after a worker crash or a lost report (an adoption, with the same `Run` and `Attempt`), after a failure (a retry, with a new `Run` and `Attempt + 1`), and possibly at the same time as a detached or partitioned predecessor.
+Execution is **at-least-once**. The same occurrence runs again after a worker crash or a lost report (a claim again, with a new `Run` and `Attempt + 1`), after a failure (a retry, likewise), and possibly at the same time as a detached or partitioned predecessor. Every one carries the same `ScheduledFor` and `Occurrence`.
 
 - Key every external side effect (an email, a downstream write, a file name) on `(Schedule, ScheduledFor)`. Format `ScheduledFor` invariantly (`:O`). It is UTC.
 - **Don't put `Attempt` or `Run` in the key.** A retry must find what an earlier attempt already did.
 - When the work turns out to be done already, **return `Successful = true`**, so the schedule advances. A failure would retry, then record the occurrence as failed.
-- Distinct occurrences have distinct keys. A `MANUAL` run's `ScheduledFor` is the time it was claimed, so it never collides with a scheduled occurrence. The exception is a manual run during a retry's backoff, which carries the retried occurrence. Each `RUN_ALL` catch-up run has its own key.
+- Distinct occurrences have distinct keys. A `MANUAL` run's `ScheduledFor` is the time run-now was requested, an occurrence of its own. Each `RUN_ALL` catch-up run has its own key.
 - Make the "already done?" check and the side effect safe under concurrency (a unique key, a conditional write), not just sequentially.
 
 ## Owner and security context
@@ -190,5 +192,5 @@ The worker runs handlers off its poll loop, outside any request, with **no ambie
 - **Exception text lands in run history.** `Error` holds the full `ToString()`, so keep secrets out of exception messages.
 - **The payload is user data.** Validate it at registration with an `IJobPayloadValidator`, and still parse it defensively in the handler: the definition can change between runs.
 - **The payload is not secret.** Anyone with `LIST` or `GET_INFO` on the schedule can read it. Put references to secrets in it, and resolve them in the handler.
-- **A report that cannot be delivered.** The worker retries it (a refused one too, for example a missing `REPORT_COMPLETION`) until the lease runs out, then drops the outcome and the run is adopted again, without using up an attempt. A **success** it could not record is remembered by occurrence and **replayed**: when the occurrence is claimed again on the same host, the outcome is reported and the handler is not run. A failure runs the handler again. The memory is per host, in memory and bounded (24 h, 1,000 entries), and a changed job type or payload runs the job, so **handlers must still be idempotent on `(Schedule, ScheduledFor)`**.
+- **A report that cannot be delivered.** The worker retries it (a refused one too, for example a missing `REPORT_COMPLETION`) until the lease runs out, then drops the outcome; the occurrence is claimed again, as a new run that uses an attempt (the holder may re-take it once beyond `MaximumAttempts`, so a success can still be replayed). A **success** it could not record is remembered by occurrence and **replayed**: when the occurrence is claimed again on the same host, the outcome is reported and the handler is not run. A failure runs the handler again. The memory is per host, in memory and bounded (24 h, 1,000 entries), and a changed job type or payload runs the job, so **handlers must still be idempotent on `(Schedule, ScheduledFor)`**.
 - **There is no current user.** Code that calls `IScheduler` or other authorized services from a handler must run as the owner (or another explicit principal).

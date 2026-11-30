@@ -11,17 +11,24 @@ namespace Pug.Scheduling
 	// Execution-side facade behind which all due-ness, misfire, retry, and next-occurrence
 	// policy lives. Workers only see IExecutionCoordinator.
 	//
-	// Every transition (claim, adopt, skip, renew, complete) is one unit of work that locks the
-	// schedule row, decides in C# on what it locked (OccurrenceState, CompletionRules), and writes
-	// the decided values. The execution lease lives on that row (active run, holder, expiry), so
-	// the lock is what makes a claim exclusive: concurrent coordinators may read overlapping due
-	// candidates, and whichever locks a candidate second finds it taken and moves on. The store
-	// decides nothing.
+	// A schedule's position is its occurrence rows (docs/design/occurrences.md). Every transition
+	// (claim, renew, release, report) is one unit of work that locks the rows it acts on, decides in
+	// C# on what it locked (ClaimRules, ReportRules, OccurrenceRules), and writes the decided values.
+	// The execution lease lives on the occurrence row (its current run, holder and expiry), so the
+	// occurrence's lock is what makes a claim exclusive. The store decides nothing.
+	//
+	// Lock order: a transition that waits for locks takes the schedule's row before any of its
+	// occurrences' rows (release and report), or only an occurrence's row (renewal). The claim waits
+	// for nothing: it locks its candidate occurrence and then the schedule with 'skip locked', and
+	// passes the candidate over when either is held. So no two transitions can wait on each other in
+	// a cycle. Every status change and every occurrence insert holds the schedule's lock, which is
+	// what makes a decision on the schedule's other occurrences (one run at a time, at most one
+	// future occurrence) safe without locking them.
 	//
 	// Every transition reads "now" from the ISchedulingClock inside its unit, after the row lock
 	// is held: a wait for a peer's lock must not leave it stale. With the default DatabaseClock all
 	// coordinator hosts judge due-ness, misfires and lease expiry by the database's one clock, so
-	// skew between their own clocks cannot let one adopt a live run early.
+	// skew between their own clocks cannot let one put back a live claim early.
 	//
 	// Authorization lives here rather than in any hosting surface, so every transport is held to
 	// the same grants. Every call carrying a security principal requires the corresponding
@@ -34,8 +41,8 @@ namespace Pug.Scheduling
 	//
 	// Leases are held per worker, as "claimant/worker": grants belong to the group (claimant),
 	// exclusivity to the individual worker. A worker restarted under the same claimant and
-	// number presents the same holder, so it adopts its predecessor's run even while the lease
-	// is live, rather than waiting the lease out.
+	// number presents the same holder, so it re-takes its predecessor's occurrence even while the
+	// lease is live, rather than waiting the lease out.
 	public class ExecutionCoordinator : IExecutionCoordinator
 	{
 		// The worker a call acts as: its group's identity (qualifying grants), its number, and the
@@ -139,30 +146,309 @@ namespace Pug.Scheduling
 			throw new NotAuthorized();
 		}
 
-		// One transition: a write unit in which it locks the schedule row, decides, and writes.
-		// An exception rolls the whole unit back.
+		// One transition: a write unit in which it locks the rows, decides, and writes. An exception
+		// rolls the whole unit back.
 		private Task<T> InUnitAsync<T>( Func<IDataSession, Task<T>> transition ) =>
 			_applicationDataProvider.WriteAsync( ( session, apply ) => apply( session ), transition );
 
-		// A run of the schedule's occurrence started now by the caller.
-		private ScheduleRun NewRun( ScheduleInfo schedule, DateTime scheduledFor, int attempt, string trigger,
-									Caller caller, DateTime now ) =>
+		// A run of the occurrence, its attempt-th claim, started now by the caller.
+		private ScheduleRun NewRun( OccurrenceInfo occurrence, int attempt, string trigger, Caller caller, DateTime now ) =>
 			new()
 			{
 				Identifier = _identifierGenerator.GetNext(),
-				Schedule = schedule.Identifier,
-				Domain = schedule.Definition.Domain,
-				ScheduledFor = scheduledFor,
+				Schedule = occurrence.Schedule,
+				Occurrence = occurrence.Identifier,
+				Domain = occurrence.Domain,
+				ScheduledFor = occurrence.ScheduledFor,
 				Started = now,
 				Attempt = attempt,
 				Trigger = trigger,
 				ClaimedBy = caller.Holder
 			};
 
-		private ExecutionLease NewLease( string run, Caller caller, DateTime now ) =>
-			new() { Run = run, ClaimedBy = caller.Holder, Expiry = now + _options.LeaseDuration };
+		// Finishes the IN_PROGRESS occurrence's current run as ABORTED: the run was interrupted and
+		// will not be reported, because the occurrence is re-taken, put back after a lapse, released,
+		// or failed for want of an attempt. A null Finished keeps meaning "still running". The
+		// schedule's last-run summary records it, as the latest run to finish; the run started when the
+		// occurrence was claimed. The caller holds the schedule's row lock.
+		private static async Task AbortRunAsync( IDataSession session, OccurrenceInfo occurrence, DateTime now )
+		{
+			if( occurrence.Status != OccurrenceStatuses.InProgress || occurrence.Run is null )
+				return;
+
+			await session.FinishRunAsync( occurrence.Run, now, RunResults.Aborted, null ).ConfigureAwait( false );
+			await session.SetLastRunAsync(
+							occurrence.Schedule,
+							new RunSummary { Started = occurrence.ClaimedAt ?? now, Finished = now, Result = RunResults.Aborted } )
+						.ConfigureAwait( false );
+		}
+
+		// Writes an occurrence that ended (COMPLETED, FAILED or SKIPPED) and creates the schedule's
+		// next occurrence when OccurrenceRules.NextAfter calls for one. The caller holds the schedule's
+		// row lock, under which live was read. Returns the next occurrence's scheduled time, if any.
+		private async Task<DateTime?> ConcludeAsync( IDataSession session, ScheduleInfo schedule, OccurrenceInfo ended,
+													IReadOnlyCollection<OccurrenceInfo> live, DateTime now )
+		{
+			await session.UpdateOccurrenceAsync( ended ).ConfigureAwait( false );
+
+			DateTime? latest = await session.GetLatestScheduledForAsync( schedule.Identifier, OccurrenceRules.ChainTriggers )
+											.ConfigureAwait( false );
+
+			DateTime? next = OccurrenceRules.NextAfter( schedule.Definition, ended, live, latest, now );
+
+			if( next is not null )
+				await session.InsertOccurrenceAsync(
+								OccurrenceRules.New(
+										schedule.Identifier, schedule.Definition, _identifierGenerator.GetNext(), next.Value,
+										RunTriggers.Schedule, now ) )
+							.ConfigureAwait( false );
+
+			return next;
+		}
+
+		private static async Task<IReadOnlyCollection<OccurrenceInfo>> GetLiveOccurrencesAsync( IDataSession session,
+																							string schedule ) =>
+			( await session.GetOccurrencesAsync( new[] { schedule }, OccurrenceStatuses.Live ).ConfigureAwait( false ) )
+			.ToList();
 
 		// == Claim ==
+
+		// What one attempt of a claim came to. Candidate is the occurrence it examined, null when the
+		// domain had none left (or the attempt failed before reading one). Exclude: later attempts of
+		// the same claim must not read the candidate again.
+		private readonly record struct CandidateOutcome( string Candidate, ClaimedJob Job, bool Exclude, Exception Failure );
+
+		// Both a claim and a re-take hand out a fresh lease of LeaseDuration, which is the
+		// ClaimDuration the worker times its claim by; a renewal restarts the same duration.
+		private ClaimedJob ToClaimedJob( ScheduleInfo schedule, OccurrenceInfo claimed, string trigger ) =>
+			new()
+			{
+				Context = new ScheduledJobContext
+				{
+					Schedule = schedule.Identifier,
+					Run = claimed.Run,
+					Occurrence = claimed.Identifier,
+					Domain = schedule.Definition.Domain,
+					Owner = schedule.Owner,
+					JobType = schedule.Definition.JobType,
+					Payload = schedule.Definition.Payload,
+					// As stored: handlers key their side effects on (Schedule, ScheduledFor), and every
+					// claim of the occurrence reads the same stored value (#45).
+					ScheduledFor = claimed.ScheduledFor,
+					Attempt = claimed.Attempt,
+					Trigger = trigger
+				},
+				Timeout = schedule.Definition.Timeout,
+				ClaimExpiry = claimed.Lease.Expiry,
+				ClaimDuration = _options.LeaseDuration
+			};
+
+		// Starts a new run of the occurrence: its next attempt, recorded as a run, with the lease
+		// taken by the caller and the last report cleared. The job type, payload and timeout come from
+		// the schedule as locked now, not from when the occurrence was created.
+		private async Task<ClaimedJob> StartRunAsync( IDataSession session, ScheduleInfo schedule, OccurrenceInfo candidate,
+													string trigger, Caller caller, DateTime now )
+		{
+			ScheduleRun run = NewRun( candidate, candidate.Attempt + 1, trigger, caller, now );
+
+			OccurrenceInfo claimed = candidate with
+			{
+				Status = OccurrenceStatuses.InProgress,
+				Attempt = run.Attempt,
+				Run = run.Identifier,
+				Lease = new ExecutionLease
+				{
+					Run = run.Identifier, ClaimedBy = caller.Holder, Expiry = now + _options.LeaseDuration
+				},
+				ClaimedAt = now,
+				LastResult = null,
+				LastOutcome = null
+			};
+
+			await session.InsertRunAsync( run ).ConfigureAwait( false );
+			await session.UpdateOccurrenceAsync( claimed ).ConfigureAwait( false );
+
+			_logger.LogInformation(
+					"Claimant {Claimant} worker {Worker} claimed run {Run} of schedule {Schedule} " +
+					"(occurrence {Occurrence} at {ScheduledFor}, attempt {Attempt}, trigger {Trigger}).",
+					caller.Claimant, caller.Worker, run.Identifier, schedule.Identifier, claimed.Identifier,
+					claimed.ScheduledFor, claimed.Attempt, trigger );
+
+			return ToClaimedJob( schedule, claimed, trigger );
+		}
+
+		// One attempt of a claim, in one write unit: lock a candidate occurrence of the domain and its
+		// schedule, decide (ClaimRules.Decide), and write. examining receives the candidate's identifier
+		// as soon as it is read, so a caller whose unit then fails still knows which one failed.
+		private async Task<CandidateOutcome> ClaimCandidateAsync( IDataSession session, string domain, string jobType,
+																IReadOnlyCollection<string> excluded, Caller caller,
+																Action<string> examining )
+		{
+			// The candidate reads are a pre-filter, so their time needs no lock; the decision below is
+			// made at a time read again after the locks.
+			DateTime due = await _clock.GetUtcNowAsync( session ).ConfigureAwait( false );
+
+			// The two locking reads that skip instead of waiting (#14, #26), like the schedule's lock
+			// below; every other transition waits. Concurrent claims run the same reads, so each one
+			// skips the rows a peer has locked and lands on a different occurrence. Passing over a held
+			// row is safe for a claim alone: nothing is decided on it, and an occurrence still due after
+			// its holder commits is claimed at a later attempt or poll. Within the domain the held
+			// candidates are read first: the worker's own claim is re-taken at once, and a lapsed one is
+			// put back, due now, so it is then claimed in due-time order like any PENDING occurrence
+			// (behind work due before it; user decision). SQLite skips nothing: its
+			// write unit holds the database's write lock, so a peer's whole unit is waited for instead.
+			OccurrenceInfo candidate =
+				await session.GetHeldClaimCandidateAsync( domain, due, caller.Holder, jobType, excluded, RowLock.SkipLocked )
+							.ConfigureAwait( false ) ??
+				await session.GetDueClaimCandidateAsync( domain, due, jobType, excluded, RowLock.SkipLocked )
+							.ConfigureAwait( false );
+
+			if( candidate is null )
+				return new CandidateOutcome( null, null, false, null );
+
+			examining( candidate.Identifier );
+
+			ScheduleInfo schedule =
+				await session.GetScheduleAsync( candidate.Schedule, RowLock.SkipLocked ).ConfigureAwait( false );
+
+			if( schedule is null )
+			{
+				_logger.LogDebug(
+						"Occurrence {Occurrence} of schedule {Schedule} passed over by claimant {Claimant} worker {Worker}: " +
+						"another unit holds the schedule's row (a peer claiming or reporting, or a management write), " +
+						"or the schedule was deleted.",
+						candidate.Identifier, candidate.Schedule, caller.Claimant, caller.Worker );
+
+				return new CandidateOutcome( candidate.Identifier, null, true, null );
+			}
+
+			// After the locks: the decision is made on the rows as locked, at the time they were locked.
+			DateTime now = await _clock.GetUtcNowAsync( session ).ConfigureAwait( false );
+			IReadOnlyCollection<OccurrenceInfo> live =
+				await GetLiveOccurrencesAsync( session, schedule.Identifier ).ConfigureAwait( false );
+
+			ClaimDecision decision = ClaimRules.Decide( candidate, schedule, live, jobType, caller.Holder, now );
+
+			switch( decision.Action )
+			{
+				case ClaimAction.Start:
+					return new CandidateOutcome(
+							candidate.Identifier,
+							await StartRunAsync( session, schedule, candidate, decision.RunTrigger, caller, now )
+								.ConfigureAwait( false ),
+							true, null );
+
+				case ClaimAction.Retake:
+					await AbortRunAsync( session, candidate, now ).ConfigureAwait( false );
+
+					_logger.LogInformation(
+							"Claimant {Claimant} worker {Worker} re-took occurrence {Occurrence} of schedule {Schedule} it " +
+							"held (run {Run} aborted).",
+							caller.Claimant, caller.Worker, candidate.Identifier, schedule.Identifier, candidate.Run );
+
+					return new CandidateOutcome(
+							candidate.Identifier,
+							await StartRunAsync( session, schedule, candidate, decision.RunTrigger, caller, now )
+								.ConfigureAwait( false ),
+							true, null );
+
+				case ClaimAction.PutBack:
+					await AbortRunAsync( session, candidate, now ).ConfigureAwait( false );
+
+					await session.UpdateOccurrenceAsync(
+									candidate with { Status = OccurrenceStatuses.Pending, DueAt = now, Lease = null } )
+								.ConfigureAwait( false );
+
+					_logger.LogInformation(
+							"Occurrence {Occurrence} of schedule {Schedule} put back by claimant {Claimant} worker {Worker}: " +
+							"the claim of {PreviousHolder} lapsed at {PreviousExpiry} (run {Run} aborted).",
+							candidate.Identifier, schedule.Identifier, caller.Claimant, caller.Worker,
+							candidate.Lease?.ClaimedBy, candidate.Lease?.Expiry, candidate.Run );
+
+					// Not excluded: now PENDING and due, it may be claimed by the next attempt.
+					return new CandidateOutcome( candidate.Identifier, null, false, null );
+
+				case ClaimAction.Exhaust:
+				{
+					await AbortRunAsync( session, candidate, now ).ConfigureAwait( false );
+
+					DateTime? next = await ConcludeAsync(
+											session, schedule,
+											candidate with { Status = OccurrenceStatuses.Failed, Lease = null }, live, now )
+										.ConfigureAwait( false );
+
+					_logger.LogWarning(
+							"Occurrence {Occurrence} of schedule {Schedule} failed: no attempt left after {Attempt} claims " +
+							"(its worker crashed or released it); next occurrence {NextOccurrence}.",
+							candidate.Identifier, schedule.Identifier, candidate.Attempt, next );
+
+					return new CandidateOutcome( candidate.Identifier, null, true, null );
+				}
+
+				case ClaimAction.Skip:
+				{
+					// Misfire SKIP disposes of the late occurrence without running it: a SKIPPED run for
+					// the audit trail, no claim (attempt 0), and the next occurrence.
+					ScheduleRun skipped = NewRun( candidate, 0, RunTriggers.Misfire, caller, now ) with
+					{
+						Finished = now, Result = RunResults.Skipped
+					};
+
+					await session.InsertRunAsync( skipped ).ConfigureAwait( false );
+					await session.SetLastRunAsync(
+									schedule.Identifier,
+									new RunSummary { Started = now, Finished = now, Result = RunResults.Skipped } )
+								.ConfigureAwait( false );
+
+					DateTime? next = await ConcludeAsync(
+											session, schedule, candidate with { Status = OccurrenceStatuses.Skipped }, live, now )
+										.ConfigureAwait( false );
+
+					_logger.LogInformation(
+							"Skipped occurrence {Occurrence} at {ScheduledFor} of schedule {Schedule} per its misfire policy; " +
+							"next occurrence {NextOccurrence}.",
+							candidate.Identifier, candidate.ScheduledFor, schedule.Identifier, next );
+
+					return new CandidateOutcome( candidate.Identifier, null, true, null );
+				}
+
+				default:
+					_logger.LogDebug(
+							"Occurrence {Occurrence} of schedule {Schedule} no longer qualifies for claimant {Claimant} " +
+							"worker {Worker}: claimed by a peer, not due, its schedule paused or changed, or another " +
+							"occurrence of the schedule running.",
+							candidate.Identifier, schedule.Identifier, caller.Claimant, caller.Worker );
+
+					return new CandidateOutcome( candidate.Identifier, null, true, null );
+			}
+		}
+
+		// A candidate that fails to claim is logged and passed over: one broken occurrence must not
+		// keep the rest of the domain's work from being claimed. Its unit rolled back, so it stays as
+		// it was.
+		private async Task<CandidateOutcome> TryClaimCandidateAsync( string domain, string jobType,
+																	IReadOnlyCollection<string> excluded, Caller caller )
+		{
+			string candidate = null;
+
+			try
+			{
+				return await InUnitAsync(
+								session => ClaimCandidateAsync(
+										session, domain, jobType, excluded, caller, identifier => candidate = identifier ) )
+							.ConfigureAwait( false );
+			}
+			catch( Exception exception )
+			{
+				_logger.LogError(
+						exception,
+						"Claimant {Claimant} worker {Worker} failed to claim occurrence {Occurrence} in domain {Domain}; " +
+						"moving to the next candidate.",
+						caller.Claimant, caller.Worker, candidate ?? "(none read)", domain );
+
+				return new CandidateOutcome( candidate, null, true, exception );
+			}
+		}
 
 		public async Task<ClaimedJob> ClaimDueJobAsync( string claimant, int worker, string jobType )
 		{
@@ -173,42 +459,67 @@ namespace Pug.Scheduling
 
 			await CheckAuthorizationAsync( CoordinatorSecurityOperations.ClaimJobs, caller ).ConfigureAwait( false );
 
-			// A small window rather than the single oldest due schedule: losing the race for one
-			// candidate to a peer, or failing to claim it, moves on to the next instead of
-			// returning nothing while other work is due. The window is read at the clock's "now"
-			// in its own read unit; each candidate is then judged again at a fresh "now" once locked.
-			IEnumerable<string> candidates =
-				await _applicationDataProvider.ReadAsync(
-							async ( session, context ) =>
-								await session.GetDueCandidatesAsync(
-												await context.clock.GetUtcNowAsync( session ).ConfigureAwait( false ),
-												context.holder, context.jobType, context.maximumSchedules )
-											.ConfigureAwait( false ),
-							context: new
-							{
-								clock = _clock, holder = caller.Holder, jobType,
-								maximumSchedules = _options.ClaimCandidates
-							}
-						).ConfigureAwait( false );
-
+			List<string> excludedDomains = new();
+			List<string> excluded = new();
 			Exception lastFailure = null;
 			bool anyCandidateHandled = false;
+			int attempts = 0;
 
-			foreach( string candidate in candidates )
+			// The claim works one domain at a time. Until issue #54 brings the rotation, the domain is
+			// the one with the oldest claimable work, read at the clock's "now" in a read unit of its
+			// own. A domain that yields no job — nothing left there, or every candidate passed over or
+			// failed — is excluded and the next one chosen, so one domain's broken or contended work
+			// cannot keep the others from being served (D23's isolation, across domains). Each domain
+			// is chosen at most once, so the loop ends when no domain is left, or when ClaimCandidates
+			// candidates were examined, whichever comes first.
+			while( attempts < _options.ClaimCandidates )
 			{
-				( ClaimedJob job, Exception failure ) =
-					await TryClaimCandidateAsync( candidate, caller ).ConfigureAwait( false );
+				string domain =
+					await _applicationDataProvider.ReadAsync(
+								async ( session, context ) =>
+									await session.GetClaimDomainAsync(
+													await context.clock.GetUtcNowAsync( session ).ConfigureAwait( false ),
+													context.holder, context.jobType, context.excludedDomains )
+												.ConfigureAwait( false ),
+								context: new { clock = _clock, holder = caller.Holder, jobType, excludedDomains }
+							).ConfigureAwait( false );
 
-				if( job is not null )
-					return job;
+				if( domain is null )
+					break;
 
-				lastFailure = failure;
-				anyCandidateHandled |= failure is null;
+				// Each attempt is a unit of its own that examines one candidate of the domain: a candidate
+				// passed over, skipped, put back or failed moves the claim on to the next instead of
+				// returning nothing while other work is due. The domain is left once it has no
+				// candidate left.
+				while( attempts < _options.ClaimCandidates )
+				{
+					attempts++;
+
+					CandidateOutcome outcome =
+						await TryClaimCandidateAsync( domain, jobType, excluded, caller ).ConfigureAwait( false );
+
+					if( outcome.Job is not null )
+						return outcome.Job;
+
+					if( outcome.Failure is not null )
+						lastFailure = outcome.Failure;
+					else if( outcome.Candidate is not null )
+						anyCandidateHandled = true;
+
+					// No candidate read: the domain has nothing left (or the read itself failed).
+					if( outcome.Candidate is null )
+						break;
+
+					if( outcome.Exclude )
+						excluded.Add( outcome.Candidate );
+				}
+
+				excludedDomains.Add( domain );
 			}
 
-			// Every candidate failed: that is a fault, not an idle window, so it is not reported as
-			// "no work" — the worker sees the failure. A candidate passed over because a peer holds
-			// its row is handled, not failed: it returned null without an exception.
+			// Every candidate examined, in every domain, failed: that is a fault, not an idle poll, so
+			// it is not reported as "no work" — the worker sees the failure. A candidate passed over
+			// because a peer holds its schedule is handled, not failed.
 			if( lastFailure is not null && !anyCandidateHandled )
 				ExceptionDispatchInfo.Capture( lastFailure ).Throw();
 
@@ -219,208 +530,40 @@ namespace Pug.Scheduling
 			return null;
 		}
 
-		// A candidate that fails to claim is logged and passed over: one broken schedule must not
-		// keep the rest of the window from being claimed. Its unit rolled back, so it stays as it was.
-		// The failure is returned so the caller can tell a window that failed throughout from one
-		// that merely had nothing to hand out.
-		private async Task<(ClaimedJob Job, Exception Failure)> TryClaimCandidateAsync( string schedule, Caller caller )
-		{
-			try
-			{
-				return ( await InUnitAsync( session => ClaimAsync( session, schedule, caller ) ).ConfigureAwait( false ), null );
-			}
-			catch( Exception exception )
-			{
-				_logger.LogError(
-						exception,
-						"Claimant {Claimant} worker {Worker} failed to claim schedule {Schedule}; moving to the next candidate.",
-						caller.Claimant, caller.Worker, schedule );
-
-				return ( null, exception );
-			}
-		}
-
-		// Classifies the locked schedule and applies the transition it calls for. Null when there
-		// is no job to hand out: the candidate's row is held by another unit or gone, it no longer
-		// qualifies, or its occurrence was skipped.
-		private async Task<ClaimedJob> ClaimAsync( IDataSession session, string identifier, Caller caller )
-		{
-			// The one locking read that skips instead of waiting (#14); every other transition waits.
-			// Concurrent claims read the same window in the same order, so waiting would queue every
-			// coordinator behind the first candidate's holder, usually only to find it claimed.
-			// Passing over a held row is safe for a claim alone: nothing is decided on the row, the
-			// next candidate is as good, and a row still due after its holder commits is claimed at a
-			// later poll. When every candidate of the window is held, the claim reports no work and
-			// the worker polls again after its PollInterval. SQLite skips nothing: its write unit
-			// holds the database's write lock, so the claim waits for the peer's whole unit instead.
-			ScheduleInfo schedule = await session.GetScheduleAsync( identifier, RowLock.SkipLocked ).ConfigureAwait( false );
-
-			if( schedule is null )
-			{
-				_logger.LogDebug(
-						"Due candidate {Schedule} passed over by claimant {Claimant} worker {Worker}: another unit holds " +
-						"its row (a peer claiming or completing it, or a management write), or it was deleted since the due read.",
-						identifier, caller.Claimant, caller.Worker );
-
-				return null;
-			}
-
-			// After the lock: the decision is made on the row as locked, at the time it was locked.
-			DateTime now = await _clock.GetUtcNowAsync( session ).ConfigureAwait( false );
-			OccurrenceAction action = OccurrenceState.Classify( schedule, now, caller.Holder );
-
-			switch( action )
-			{
-				case OccurrenceAction.NotDue:
-					_logger.LogDebug(
-							"Due candidate {Schedule} no longer qualifies for claimant {Claimant} worker {Worker}: " +
-							"a peer claimed it, or it was advanced, paused or disabled since the due read.",
-							identifier, caller.Claimant, caller.Worker );
-
-					return null;
-
-				case OccurrenceAction.Adopt:
-					return await AdoptRunAsync( session, schedule, caller, now ).ConfigureAwait( false );
-
-				case OccurrenceAction.Skip:
-					await SkipOccurrenceAsync( session, schedule, caller, now ).ConfigureAwait( false );
-
-					return null;
-
-				default:
-					return await StartRunAsync( session, schedule, action, caller, now ).ConfigureAwait( false );
-			}
-		}
-
-		// Records a new run of the occurrence the action calls for and takes the lease on it. A run
-		// request is consumed by the claim that honors it, in the same unit.
-		private async Task<ClaimedJob> StartRunAsync( IDataSession session, ScheduleInfo schedule,
-													OccurrenceAction action, Caller caller, DateTime now )
-		{
-			ScheduleRun run = NewRun(
-					schedule, OccurrenceState.ScheduledFor( schedule, action, now ), schedule.State.Attempt,
-					OccurrenceState.Trigger( action ), caller, now );
-
-			ExecutionLease lease = NewLease( run.Identifier, caller, now );
-
-			await session.InsertRunAsync( run ).ConfigureAwait( false );
-			await session.SetExecutionAsync( schedule.Identifier, lease ).ConfigureAwait( false );
-
-			if( action == OccurrenceAction.Manual )
-				await session.SetRunRequestedAsync( schedule.Identifier, false ).ConfigureAwait( false );
-
-			// Hand out the run as stored, not as composed: handlers key their side effects on
-			// (Schedule, ScheduledFor), and an adoption of this run hands out the stored value. A
-			// manual run's occurrence is the clock's now, which a store may keep at a coarser
-			// precision (Postgres: microseconds), so the composed value could differ from the one an
-			// adopter later sees (#45).
-			ScheduleRun stored = await session.GetRunAsync( run.Identifier ).ConfigureAwait( false ) ??
-								throw new InvalidOperationException( $"Run {run.Identifier} was not stored." );
-
-			_logger.LogInformation(
-					"Claimant {Claimant} worker {Worker} claimed run {Run} of schedule {Schedule} " +
-					"(occurrence {ScheduledFor}, attempt {Attempt}, trigger {Trigger}).",
-					caller.Claimant, caller.Worker, stored.Identifier, schedule.Identifier, stored.ScheduledFor,
-					stored.Attempt, stored.Trigger );
-
-			return ToClaimedJob( schedule, stored, lease );
-		}
-
-		// Takes over the schedule's active run (a lapsed claim, or the caller's own after a
-		// restart) instead of recording its occurrence again. The run keeps its occurrence,
-		// attempt and trigger; the previous holder's renewals and completion are refused from here
-		// on.
-		private async Task<ClaimedJob> AdoptRunAsync( IDataSession session, ScheduleInfo schedule, Caller caller,
-													DateTime now )
-		{
-			ExecutionLease previous = schedule.ExecutionLease;
-
-			ScheduleRun run = await session.GetRunAsync( previous.Run ).ConfigureAwait( false );
-
-			if( run is null || run.Finished is not null )
-			{
-				await RepairExecutionAsync( session, schedule, run, now ).ConfigureAwait( false );
-
-				return null;
-			}
-
-			ExecutionLease lease = NewLease( run.Identifier, caller, now );
-
-			await session.SetExecutionAsync( schedule.Identifier, lease ).ConfigureAwait( false );
-			await session.SetRunClaimantAsync( run.Identifier, caller.Holder ).ConfigureAwait( false );
-
-			_logger.LogInformation(
-					"Claimant {Claimant} worker {Worker} adopted run {Run} of schedule {Schedule} from {PreviousHolder} " +
-					"(lease expired {PreviousExpiry}; occurrence {ScheduledFor}, attempt {Attempt}).",
-					caller.Claimant, caller.Worker, run.Identifier, schedule.Identifier, previous.ClaimedBy,
-					previous.Expiry, run.ScheduledFor, run.Attempt );
-
-			return ToClaimedJob( schedule, run with { ClaimedBy = caller.Holder }, lease );
-		}
-
-		// Every transition that finishes a run clears it from the schedule in the same unit, so a
-		// schedule naming a missing or finished run as in progress is a damaged row. It is cleared so
-		// the schedule can be claimed again, and a finished run's completion is applied as its
-		// completion would have, so its occurrence is not recorded a second time.
-		private async Task RepairExecutionAsync( IDataSession session, ScheduleInfo schedule, ScheduleRun run,
-												DateTime now )
-		{
-			_logger.LogError(
-					"Schedule {Schedule} names run {Run} as in progress, but the run is {RunState}; cleared it so the " +
-					"schedule can be claimed again.",
-					schedule.Identifier, schedule.ExecutionLease.Run, run is null ? "missing" : "finished" );
-
-			if( run is null )
-				await session.SetExecutionAsync( schedule.Identifier, null ).ConfigureAwait( false );
-			else
-				await ReleaseAndProgressAsync(
-								session, schedule, CompletionRules.Next( schedule, run, run.Result, now, run.Finished ) )
-							.ConfigureAwait( false );
-		}
-
-		// Misfire SKIP: disposes of the missed occurrence without execution — a SKIPPED run for
-		// the audit trail, and the schedule advanced past it.
-		private async Task SkipOccurrenceAsync( IDataSession session, ScheduleInfo schedule, Caller caller,
-												DateTime now )
-		{
-			DateTime occurrence = OccurrenceState.ScheduledFor( schedule, OccurrenceAction.Skip, now );
-			OccurrenceProgress progress = CompletionRules.Skipped( schedule, occurrence, now );
-
-			ScheduleRun run = NewRun(
-							schedule, occurrence, 0, OccurrenceState.Trigger( OccurrenceAction.Skip ), caller, now )
-						with { Finished = now, Result = RunResults.Skipped };
-
-			await session.InsertRunAsync( run ).ConfigureAwait( false );
-			await session.SetOccurrenceStateAsync( schedule.Identifier, progress ).ConfigureAwait( false );
-
-			_logger.LogInformation(
-					"Skipped occurrence {ScheduledFor} of schedule {Schedule} per its misfire policy; next run {NextRun}.",
-					occurrence, schedule.Identifier, progress.NextRun );
-		}
-
-		// Both the claim and the adoption hand out a fresh lease of LeaseDuration (NewLease), which
-		// is the ClaimDuration the worker times its claim by; a renewal restarts the same duration.
-		private ClaimedJob ToClaimedJob( ScheduleInfo schedule, ScheduleRun run, ExecutionLease lease ) =>
-			new()
-			{
-				Context = new ScheduledJobContext
-				{
-					Schedule = schedule.Identifier,
-					Run = run.Identifier,
-					Domain = schedule.Definition.Domain,
-					Owner = schedule.Owner,
-					JobType = schedule.Definition.JobType,
-					Payload = schedule.Definition.Payload,
-					ScheduledFor = run.ScheduledFor,
-					Attempt = run.Attempt,
-					Trigger = run.Trigger
-				},
-				Timeout = schedule.Definition.Timeout,
-				ClaimExpiry = lease.Expiry,
-				ClaimDuration = _options.LeaseDuration
-			};
-
 		// == Renew ==
+
+		// Extends the lease to LeaseDuration from now while the caller holds the run's occurrence
+		// (OccurrenceRules.IsHeldBy). Locks only the occurrence's row: a renewal changes no status, so
+		// it needs no schedule lock, and the heartbeat never contends with the schedule's other
+		// transitions. False tells the worker to abandon the run.
+		private async Task<bool> RenewAsync( IDataSession session, string run, Caller caller )
+		{
+			ScheduleRun record = await session.GetRunAsync( run ).ConfigureAwait( false );
+
+			// Waits for a concurrent holder of the row, never skips it: a held row would read as
+			// missing, and the worker would abandon a run it still owns.
+			OccurrenceInfo occurrence = record is null
+											? null
+											: await session.GetOccurrenceAsync( record.Occurrence, RowLock.Wait )
+														.ConfigureAwait( false );
+
+			if( occurrence is null || !OccurrenceRules.IsHeldBy( occurrence, run, caller.Holder ) )
+			{
+				_logger.LogWarning(
+						"Refused renewal of run {Run}: claimant {Claimant} worker {Worker} no longer holds it " +
+						"(its occurrence is {OccurrenceState}).",
+						run, caller.Claimant, caller.Worker,
+						occurrence is null ? "gone" : $"{occurrence.Status}, run {occurrence.Run}, held by {occurrence.Lease?.ClaimedBy}" );
+
+				return false;
+			}
+
+			DateTime now = await _clock.GetUtcNowAsync( session ).ConfigureAwait( false );
+
+			await session.SetLeaseExpiryAsync( occurrence.Identifier, now + _options.LeaseDuration ).ConfigureAwait( false );
+
+			return true;
+		}
 
 		public async Task<bool> RenewClaimAsync( string run, string claimant, int worker )
 		{
@@ -433,13 +576,50 @@ namespace Pug.Scheduling
 			return await InUnitAsync( session => RenewAsync( session, run, caller ) ).ConfigureAwait( false );
 		}
 
-		// Extends the lease to LeaseDuration from now while the schedule still names this run and
-		// this holder. Expiry is not checked: a lapsed lease nobody adopted is still the holder's own
-		// (as a restarted holder re-takes its own live one). False tells the worker to abandon the run.
-		private Task<bool> RenewAsync( IDataSession session, string run, Caller caller ) =>
-			SetHeldLeaseExpiryAsync( session, run, caller, "renewal", _options.LeaseDuration );
-
 		// == Abandon ==
+
+		// Releases the claim (D27): the run is finished as ABORTED, and the occurrence returns to
+		// PENDING, due now, with the attempt given back, since the worker stopped the handler and the
+		// run did not count. Locks the schedule, then the occurrence, as a status change must. False
+		// when the caller does not hold the run.
+		private async Task<bool> AbandonAsync( IDataSession session, string run, Caller caller )
+		{
+			ScheduleRun record = await session.GetRunAsync( run ).ConfigureAwait( false );
+
+			ScheduleInfo schedule = record is null
+										? null
+										: await session.GetScheduleAsync( record.Schedule, RowLock.Wait ).ConfigureAwait( false );
+
+			OccurrenceInfo occurrence = schedule is null
+											? null
+											: await session.GetOccurrenceAsync( record.Occurrence, RowLock.Wait )
+														.ConfigureAwait( false );
+
+			if( occurrence is null || !OccurrenceRules.IsHeldBy( occurrence, run, caller.Holder ) )
+			{
+				_logger.LogWarning(
+						"Refused release of run {Run}: claimant {Claimant} worker {Worker} does not hold it.",
+						run, caller.Claimant, caller.Worker );
+
+				return false;
+			}
+
+			DateTime now = await _clock.GetUtcNowAsync( session ).ConfigureAwait( false );
+
+			await AbortRunAsync( session, occurrence, now ).ConfigureAwait( false );
+
+			await session.UpdateOccurrenceAsync(
+							occurrence with
+							{
+								Status = OccurrenceStatuses.Pending,
+								DueAt = now,
+								Attempt = Math.Max( occurrence.Attempt - 1, 0 ),
+								Lease = null
+							} )
+						.ConfigureAwait( false );
+
+			return true;
+		}
 
 		public async Task<bool> AbandonClaimAsync( string run, string claimant, int worker )
 		{
@@ -453,51 +633,88 @@ namespace Pug.Scheduling
 
 			if( abandoned )
 				_logger.LogInformation(
-						"Claimant {Claimant} worker {Worker} abandoned run {Run}; a peer may adopt it at its next claim.",
+						"Claimant {Claimant} worker {Worker} released run {Run}; its occurrence is due again now.",
 						caller.Claimant, caller.Worker, run );
 
 			return abandoned;
 		}
 
-		// Expires the lease now, leaving the run and its holder in place: the next claim by any
-		// worker classifies the run as an adoption (D9), and the holder's own late completion is
-		// still accepted until then (a lapsed claim nobody adopted is the holder's own).
-		private Task<bool> AbandonAsync( IDataSession session, string run, Caller caller ) =>
-			SetHeldLeaseExpiryAsync( session, run, caller, "abandonment", TimeSpan.Zero );
+		// == Complete ==
 
-		// Locks the schedule whose active run is run and, only if the caller holds it, rewrites
-		// the lease to expire the given span after now, read once the lock is held. Expiry is not
-		// checked: a lapsed lease nobody adopted is still the holder's own (as a restarted holder
-		// re-takes its own live one). False means the claim is not held.
-		private async Task<bool> SetHeldLeaseExpiryAsync( IDataSession session, string run, Caller caller,
-														string action, TimeSpan expiresIn )
+		// What a completion recorded, for the caller's log.
+		private readonly record struct Completion( string Schedule, OccurrenceInfo Occurrence, DateTime? NextOccurrence );
+
+		// Records the report of a run the caller holds: finishes the run, applies ReportRules.Next to its
+		// occurrence, and on a conclusion creates the schedule's next occurrence. The run must exist
+		// (UnknownRunException otherwise, as for a schedule deleted mid-run) and its occurrence must be
+		// held by the reporter with this run current (ClaimNotHeldException otherwise: already reported,
+		// put back after a lapse, re-taken, or never the reporter's). A lapsed claim that no claim has
+		// reached since is still the reporter's own and is accepted.
+		private async Task<Completion> CompleteAsync( IDataSession session, string run, Caller caller, string result,
+													JobOutcome outcome )
 		{
-			// Waits for a concurrent holder of the row, never skips it: a held row would read as no
-			// active run, and the worker would abandon a run it still owns.
-			ScheduleInfo schedule = await session.GetScheduleByActiveRunAsync( run, RowLock.Wait ).ConfigureAwait( false );
+			ScheduleRun record = await session.GetRunAsync( run ).ConfigureAwait( false ) ??
+								throw new UnknownRunException( run );
 
-			ExecutionLease lease = schedule?.ExecutionLease;
+			// Both wait for a concurrent holder of the row, never skip it: a held row would read as
+			// missing, and a report the reporter is entitled to would be refused.
+			ScheduleInfo schedule = await session.GetScheduleAsync( record.Schedule, RowLock.Wait ).ConfigureAwait( false ) ??
+									throw new UnknownRunException( run );
 
-			if( lease?.ClaimedBy != caller.Holder )
+			OccurrenceInfo occurrence =
+				await session.GetOccurrenceAsync( record.Occurrence, RowLock.Wait ).ConfigureAwait( false );
+
+			if( occurrence is null || record.Finished is not null ||
+				!OccurrenceRules.IsHeldBy( occurrence, run, caller.Holder ) )
 			{
 				_logger.LogWarning(
-						"Refused {Action} of run {Run}: claimant {Claimant} worker {Worker} no longer holds it " +
-						"(the run is {RunState}).",
-						action, run, caller.Claimant, caller.Worker,
-						lease is null ? "not in progress" : $"held by {lease.ClaimedBy}" );
+						"Refused completion of run {Run} of schedule {Schedule} reported by claimant {Claimant} " +
+						"worker {Worker}: the run is {RunState}.",
+						run, record.Schedule, caller.Claimant, caller.Worker,
+						record.Finished is not null
+							? $"finished ({record.Result})"
+							: $"not its occurrence's current claim ({occurrence?.Status}, run {occurrence?.Run}, " +
+							$"held by {occurrence?.Lease?.ClaimedBy})" );
 
-				return false;
+				throw new ClaimNotHeldException( run );
 			}
 
+			// Read once the rows are locked: it stamps the run's finish and anchors a retry's due time
+			// and the next occurrence.
 			DateTime now = await _clock.GetUtcNowAsync( session ).ConfigureAwait( false );
 
-			await session.SetExecutionAsync( schedule.Identifier, lease with { Expiry = now + expiresIn } )
+			if( occurrence.Lease.Expiry <= now )
+				_logger.LogWarning(
+						"Claimant {Claimant} worker {Worker} reported completion of run {Run} of schedule {Schedule} " +
+						"after its claim had lapsed; accepted because no claim has reached the occurrence since.",
+						caller.Claimant, caller.Worker, run, schedule.Identifier );
+
+			( string status, DateTime dueAt ) = ReportRules.Next( occurrence, schedule.Definition.RetryPolicy, result, now );
+
+			OccurrenceInfo reported = occurrence with
+			{
+				Status = status, DueAt = dueAt, Lease = null, LastResult = result, LastOutcome = outcome
+			};
+
+			await session.FinishRunAsync( run, now, result, outcome ).ConfigureAwait( false );
+			await session.SetLastRunAsync(
+							schedule.Identifier, new RunSummary { Started = record.Started, Finished = now, Result = result } )
 						.ConfigureAwait( false );
 
-			return true;
-		}
+			if( status == OccurrenceStatuses.Pending )
+			{
+				await session.UpdateOccurrenceAsync( reported ).ConfigureAwait( false );
 
-		// == Complete ==
+				return new Completion( schedule.Identifier, reported, null );
+			}
+
+			IReadOnlyCollection<OccurrenceInfo> live =
+				await GetLiveOccurrencesAsync( session, schedule.Identifier ).ConfigureAwait( false );
+
+			DateTime? next = await ConcludeAsync( session, schedule, reported, live, now ).ConfigureAwait( false );
+
+			return new Completion( schedule.Identifier, reported, next );
+		}
 
 		public async Task ReportCompletionAsync( string run, string claimant, int worker, string result, JobOutcome outcome )
 		{
@@ -505,104 +722,30 @@ namespace Pug.Scheduling
 
 			ValidateRun( run );
 
-			// SKIPPED is the coordinator's own classification; workers report executed runs.
+			// SKIPPED and ABORTED are the coordinator's own classifications; workers report executed runs.
 			if( result != RunResults.Succeeded && result != RunResults.Failed && result != RunResults.TimedOut )
 				throw new ArgumentException( $"Unknown or non-reportable run result '{result}'.", nameof(result) );
 
 			await CheckAuthorizationAsync( CoordinatorSecurityOperations.ReportCompletion, caller )
 				.ConfigureAwait( false );
 
-			(string schedule, ScheduleRun completed, OccurrenceProgress progress) =
-				await InUnitAsync( session => CompleteAsync( session, run, caller, result, outcome ) )
-					.ConfigureAwait( false );
+			Completion completion =
+				await InUnitAsync( session => CompleteAsync( session, run, caller, result, outcome ) ).ConfigureAwait( false );
 
-			_logger.LogInformation(
-					"Recorded completion of run {Run} of schedule {Schedule} by claimant {Claimant} worker {Worker}: " +
-					"{Result}; next run {NextRun} (attempt {Attempt}).",
-					run, schedule, caller.Claimant, caller.Worker, result, progress.NextRun, progress.Attempt );
+			OccurrenceInfo occurrence = completion.Occurrence;
 
-			if( progress.Attempt > 0 )
+			if( occurrence.Status == OccurrenceStatuses.Pending )
 				_logger.LogInformation(
-						"Scheduled retry {Attempt} of schedule {Schedule} (occurrence {ScheduledFor}) for {NextRun}.",
-						progress.Attempt, schedule, completed.ScheduledFor, progress.NextRun );
-		}
-
-		// Resolves the run being completed and records its completion; returns what the caller logs.
-		private async Task<(string Schedule, ScheduleRun Run, OccurrenceProgress Progress)> CompleteAsync(
-			IDataSession session, string run, Caller caller, string result, JobOutcome outcome )
-		{
-			(ScheduleInfo locked, ScheduleRun record) =
-				await ResolveCompletionAsync( session, run, caller ).ConfigureAwait( false );
-
-			// Read once the schedule is locked (by the resolution above): it stamps the run's finish
-			// and anchors its next occurrence or retry.
-			DateTime now = await _clock.GetUtcNowAsync( session ).ConfigureAwait( false );
-
-			if( locked.ExecutionLease.Expiry <= now )
-				_logger.LogWarning(
-						"Claimant {Claimant} worker {Worker} reported completion of run {Run} of schedule {Schedule} " +
-						"after its claim had lapsed; accepted because no peer adopted the run.",
-						caller.Claimant, caller.Worker, run, locked.Identifier );
-
-			OccurrenceProgress next =
-				await RecordCompletionAsync( session, locked, record, result, outcome, now ).ConfigureAwait( false );
-
-			return ( locked.Identifier, record, next );
-		}
-
-		// The locked schedule and the run being completed, if the reporter holds the run. The run
-		// must exist (UnknownRunException otherwise, as for a schedule deleted mid-run), be the
-		// schedule's active run, and be held by the reporter (ClaimNotHeldException otherwise:
-		// already finished, or adopted by a peer). A lapsed claim nobody adopted is still the
-		// reporter's own and is accepted.
-		private async Task<(ScheduleInfo, ScheduleRun)> ResolveCompletionAsync( IDataSession session, string run,
-																				Caller caller )
-		{
-			// Waits for a concurrent holder of the row, never skips it: a held row would read as a
-			// run no longer active, and a completion the reporter is entitled to would be refused.
-			ScheduleInfo schedule = await session.GetScheduleByActiveRunAsync( run, RowLock.Wait ).ConfigureAwait( false );
-
-			ScheduleRun record = await session.GetRunAsync( run ).ConfigureAwait( false );
-
-			if( record is null )
-				throw new UnknownRunException( run );
-
-			ExecutionLease lease = schedule?.ExecutionLease;
-
-			if( lease is null || lease.ClaimedBy != caller.Holder || record.Finished is not null )
-			{
-				_logger.LogWarning(
-						"Refused completion of run {Run} of schedule {Schedule} reported by claimant {Claimant} " +
-						"worker {Worker}: the run is {RunState}.",
-						run, record.Schedule, caller.Claimant, caller.Worker,
-						lease is null || record.Finished is not null ? "not in progress" : $"held by {lease.ClaimedBy}" );
-
-				throw new ClaimNotHeldException( run );
-			}
-
-			return ( schedule, record );
-		}
-
-		// Finishes the run, releases the schedule's lease, and progresses its occurrence, all in
-		// the completing unit.
-		private async Task<OccurrenceProgress> RecordCompletionAsync( IDataSession session, ScheduleInfo schedule,
-																	ScheduleRun run, string result, JobOutcome outcome,
-																	DateTime now )
-		{
-			OccurrenceProgress progress = CompletionRules.Next( schedule, run, result, now );
-
-			await session.FinishRunAsync( run.Identifier, now, result, outcome ).ConfigureAwait( false );
-			await ReleaseAndProgressAsync( session, schedule, progress ).ConfigureAwait( false );
-
-			return progress;
-		}
-
-		// Releases the schedule's lease and writes its progressed occurrence.
-		private static async Task ReleaseAndProgressAsync( IDataSession session, ScheduleInfo schedule,
-															OccurrenceProgress progress )
-		{
-			await session.SetExecutionAsync( schedule.Identifier, null ).ConfigureAwait( false );
-			await session.SetOccurrenceStateAsync( schedule.Identifier, progress ).ConfigureAwait( false );
+						"Recorded completion of run {Run} of schedule {Schedule} by claimant {Claimant} worker {Worker}: " +
+						"{Result}; retry of occurrence {Occurrence} at {ScheduledFor} due at {DueAt} (after attempt {Attempt}).",
+						run, completion.Schedule, caller.Claimant, caller.Worker, result, occurrence.Identifier,
+						occurrence.ScheduledFor, occurrence.DueAt, occurrence.Attempt );
+			else
+				_logger.LogInformation(
+						"Recorded completion of run {Run} of schedule {Schedule} by claimant {Claimant} worker {Worker}: " +
+						"{Result}; occurrence {Occurrence} {Status}; next occurrence {NextOccurrence}.",
+						run, completion.Schedule, caller.Claimant, caller.Worker, result, occurrence.Identifier,
+						occurrence.Status, completion.NextOccurrence );
 		}
 	}
 }

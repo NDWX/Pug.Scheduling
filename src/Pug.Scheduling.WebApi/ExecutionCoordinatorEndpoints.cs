@@ -71,7 +71,7 @@ public static class ExecutionCoordinatorEndpoints
 		group.MapPost( "JobRuns/{run}/abandonment", AbandonClaim )
 			.WithName( "AbandonJobRunClaim" )
 			.WithTags( "ExecutionCoordinator" )
-			.WithSummary( "Release a claimed job run so a peer can adopt it immediately" )
+			.WithSummary( "Release a claimed job run so its occurrence can be claimed again immediately" )
 			// The body is the coordinator's own answer: false means the claim was not held (nothing
 			// was released), which is an expected outcome, not a request failure.
 			.Produces<bool>( StatusCodes.Status200OK )

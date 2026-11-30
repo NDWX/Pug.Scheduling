@@ -59,7 +59,7 @@ public abstract class SchedulerTests<TScheduleDatabase>
 
 		ScheduleInfo registered = await scheduler.GetScheduleAsync( identifier );
 
-		Assert.Equal( registeredAt.AddHours( 1 ), registered.State.NextRun );
+		Assert.Equal( registeredAt.AddHours( 1 ), Assert.Single( registered.Occurrences ).ScheduledFor );
 		Assert.Equal( registeredAt, registered.Registration.Timestamp );
 
 		clock.Advance( TimeSpan.FromDays( 1 ) );
@@ -70,7 +70,11 @@ public abstract class SchedulerTests<TScheduleDatabase>
 
 		ScheduleInfo updated = await scheduler.GetScheduleAsync( identifier );
 
-		Assert.Equal( registeredAt.AddDays( 1 ).AddHours( 2 ), updated.State.NextRun );
+		// The first occurrence came due during the day and is kept (work owed); the new recurrence's
+		// first follows it.
+		Assert.Equal(
+				new[] { registeredAt.AddHours( 1 ), registeredAt.AddDays( 1 ).AddHours( 2 ) },
+				updated.Occurrences.Select( occurrence => occurrence.ScheduledFor ) );
 		Assert.Equal( registeredAt.AddDays( 1 ), updated.LastUpdate!.Timestamp );
 	}
 
@@ -97,14 +101,20 @@ public abstract class SchedulerTests<TScheduleDatabase>
 
 		Assert.True( schedule.State.Enabled );
 		Assert.False( schedule.State.Paused );
-		Assert.Equal( 0, schedule.State.Attempt );
-		Assert.NotNull( schedule.State.NextRun );
 
-		Assert.True( Math.Abs( ( schedule.State.NextRun.Value - DateTime.UtcNow.AddHours( 1 ) ).TotalSeconds ) < 30 );
+		// The first occurrence is stored with the schedule: PENDING, at the recurrence's first time.
+		OccurrenceInfo first = Assert.Single( schedule.Occurrences );
+
+		Assert.Equal( OccurrenceStatuses.Pending, first.Status );
+		Assert.Equal( RunTriggers.Schedule, first.Trigger );
+		Assert.Equal( 0, first.Attempt );
+		Assert.Equal( first.ScheduledFor, first.DueAt );
+		Assert.Null( first.Lease );
+		Assert.Equal( DateTimeKind.Utc, first.ScheduledFor.Kind );
+		Assert.True( Math.Abs( ( first.ScheduledFor - DateTime.UtcNow.AddHours( 1 ) ).TotalSeconds ) < 30 );
 
 		Assert.Equal( OwnerUser, schedule.Registration.Actor.Identifier );
 		Assert.Null( schedule.LastUpdate );
-		Assert.Null( schedule.ExecutionLease );
 	}
 
 	[Fact]
@@ -116,6 +126,9 @@ public abstract class SchedulerTests<TScheduleDatabase>
 		IEnumerable<ScheduleInfo> owned = await _scheduler.GetSchedulesAsync( Domain, owner: User( OwnerUser ) );
 
 		Assert.Contains( owned, schedule => schedule.Identifier == mine );
+
+		// A listed schedule carries its live occurrences.
+		Assert.Single( owned.Single( schedule => schedule.Identifier == mine ).Occurrences );
 		Assert.DoesNotContain( owned, schedule => schedule.Identifier == theirs );
 
 		IEnumerable<ScheduleInfo> byJobType = await _scheduler.GetSchedulesAsync( Domain, jobType: "test" );
@@ -138,7 +151,7 @@ public abstract class SchedulerTests<TScheduleDatabase>
 		Assert.Equal( TimeSpan.FromMinutes( 5 ), schedule.Definition.Recurrence.Interval );
 		Assert.NotNull( schedule.LastUpdate );
 
-		Assert.True( Math.Abs( ( schedule.State.NextRun!.Value - DateTime.UtcNow.AddMinutes( 5 ) ).TotalSeconds ) < 30 );
+		Assert.True( Math.Abs( ( Assert.Single( schedule.Occurrences ).ScheduledFor - DateTime.UtcNow.AddMinutes( 5 ) ).TotalSeconds ) < 30 );
 	}
 
 	[Fact]
@@ -167,18 +180,19 @@ public abstract class SchedulerTests<TScheduleDatabase>
 	}
 
 	[Fact]
-	public async Task RunNowRaisesARequestWithoutMovingTheNextRun()
+	public async Task RunNowAddsAManualOccurrenceWithoutMovingTheNext()
 	{
 		string identifier = await _scheduler.RegisterAsync( NewDefinition() );
 
-		DateTime? nextRun = ( await _scheduler.GetScheduleAsync( identifier ) ).State.NextRun;
+		OccurrenceInfo next = Assert.Single( ( await _scheduler.GetScheduleAsync( identifier ) ).Occurrences );
 
 		await _scheduler.RunNowAsync( identifier );
 
 		ScheduleInfo schedule = await _scheduler.GetScheduleAsync( identifier );
 
-		Assert.Equal( nextRun, schedule.State.NextRun );
-		Assert.True( schedule.State.RunRequested );
+		Assert.Contains( next, schedule.Occurrences );
+		Assert.Single( schedule.Occurrences, occurrence => occurrence.Trigger == RunTriggers.Manual &&
+															occurrence.Status == OccurrenceStatuses.Pending );
 	}
 
 	[Fact]

@@ -39,18 +39,25 @@ misfire handling, retry scheduling, and next-occurrence computation all live beh
 coordinator — a worker sees none of it, and binds the same interface whether it runs in-process or
 against a remote scheduler.
 
-Exclusivity comes from the execution state on the schedule's own row (active run, holder, lease
-expiry): every claim, renewal and completion is one transaction that locks the row, decides, and
-writes. Leases are short (2 minutes by default) and heartbeat-renewed, so a crashed worker's
-occurrence is adopted again once its lease lapses: execution is **at-least-once**, and handlers
-should key side effects on `(Schedule, ScheduledFor)`. Due-ness, misfires and lease expiry are
+A schedule's position is a set of **occurrence** rows: each records that the schedule must run at a
+given time (`ScheduledFor`), with its own status (`PENDING`, `IN_PROGRESS`, `COMPLETED`, `FAILED`,
+`SKIPPED`), due time, attempt count, lease and last report. `ScheduleInfo.Occurrences` lists the live
+ones. Registration stores the first occurrence; each conclusion (`COMPLETED`, or `FAILED` with no
+attempt left) creates the next, unless another occurrence of the recurrence is still live (design:
+`docs/design/occurrences.md`). Exclusivity comes from the lease on the occurrence row (its current
+run, holder and expiry): every claim, renewal and report is one transaction that locks the rows,
+decides, and writes. Every claim records a new run and uses one of the occurrence's attempts, so a
+worker that keeps crashing on the same handler uses them up and the occurrence fails. Leases are
+short (2 minutes by default) and heartbeat-renewed, so a crashed worker's occurrence is put back and
+claimed again once its lease lapses (its interrupted run is finished as `ABORTED`): execution is
+**at-least-once**, and handlers should key side effects on `(Schedule, ScheduledFor)`. Due-ness, misfires and lease expiry are
 judged by the database's clock, read inside each transition after its row lock, so clock skew
 between scheduler hosts does not matter. A handler must honour
 its cancellation token: one that does not is detached after `CancellationGrace` and may still be
 running when its occurrence is retried. On a graceful shutdown a worker whose handler has stopped
 releases its claim (`AbandonClaimAsync`, grant `ABANDON_CLAIM`, bounded by `WorkerOptions.AbandonTimeout`,
-default 5 s), so a peer adopts the run at once instead of after the lease; a detached handler's
-claim is left to lapse.
+default 5 s), so the occurrence is due again at once, with its attempt given back, instead of after
+the lease; a detached handler's claim is left to lapse.
 
 A worker times its claim itself: each claim carries `ClaimDuration` (the coordinator's
 `LeaseDuration`), and the worker treats a claim no renewal confirmed within that duration, less a
@@ -67,7 +74,7 @@ out, and a refused claim every `WorkerOptions.RefusedPollRetryInterval` (1 min),
 `WorkerInfo.Fault` = `CLAIM_REFUSED`. Each case logs an Error naming the grant: alert on them, since a
 grant that really is missing keeps the occurrence claimed (and, for `RENEW_CLAIM`, cuts and repeats
 every run longer than the window, the lease less 0.5 s) until it is granted. After a run whose report was not recorded, the
-worker waits `PollInterval` before claiming again, so it does not adopt its own run straight back.
+worker waits `PollInterval` before claiming again, so it does not re-take its own occurrence straight back.
 
 A single completion report is bounded only by the coordinator's transport and store, so keep their
 timeouts finite (HttpClient's 100 s default, Npgsql's 30 s command timeout, SQLite's busy timeout),
@@ -77,13 +84,20 @@ and allow for one report in flight in the worker host's shutdown budget.
 before #35 sends no `ClaimDuration`, which a new worker reads as zero, and it then fails every run it
 claims without executing it.
 
-Run-now (`POST schedules/{identifier}/run`) only raises a request marker; it never moves the next
-occurrence. It is refused with `RunInProgressException` (409) while a run of the schedule is in
-progress, live or lapsed, and a manual run is not retried if it fails.
+Run-now (`POST schedules/{identifier}/run`) creates a `MANUAL` occurrence, due now; it never moves
+the schedule's other occurrences, and its conclusion creates none. It is accepted while a run is in
+progress (the manual occurrence waits for it: one run of a schedule at a time) and is retried on
+failure like any occurrence. It is refused with `RunNowRefusedException` (409, reason `PAUSED`, or
+`MANUAL_PENDING` while an earlier manual occurrence is still pending). Manual occurrences have no
+priority of their own: claims take due work oldest first.
+
+A definition update that changes the recurrence replaces the future occurrence with the new
+recurrence's first; one that keeps the recurrence keeps the occurrences. Occurrences already due,
+running or waiting for a retry are kept either way, and run with the new definition.
 
 ## Hosting the scheduler
 
-The host registers the schedule store (the only store: execution state lives on its schedule rows,
+The host registers the schedule store (the only store: execution state lives on its occurrence rows,
 and there is no separate lease provider), then the framework:
 
 ```csharp
@@ -106,7 +120,9 @@ services.AddSchedulingWorkers( new WorkerOptions { Workers = 4 } );   // omit wh
 
 The store exposes `GetSchemaUpgradeScripts()`; run them in the order given (schema version, then
 sequence) with DbUp or your migration tool of choice before first use. DbUp sorts by script name, so
-give each script group its own `RunGroupOrder` to keep that order.
+give each script group its own `RunGroupOrder` to keep that order. The schema is one version since
+occurrences became rows (#53); a database created by the earlier scripts must be dropped and
+recreated.
 
 **Clock.** `AddScheduling` registers `DatabaseClock` as `ISchedulingClock`: every time the facades
 decide on or record (due-ness, lease expiry, run and audit timestamps) is the database's
@@ -158,7 +174,7 @@ back:
 | 400 `BadRequestResultInfo` | `ArgumentException` | invalid definition, including a sub-second duration or a `Timeout` over `TimerBounds.Maximum` (about 49.7 days) |
 | 403 | `NotAuthorized` | any operation without the grant |
 | 404 | `UnknownScheduleException` / `UnknownRunException` | unknown schedule or run |
-| 409 `RunInProgressResultInfo` | `RunInProgressException` | run-now while a run is active |
+| 409 `RunNowRefusedResultInfo` | `RunNowRefusedException` | run-now while paused, or while a manual run is pending |
 | 409 | `ClaimNotHeldException` | completion by a worker that does not hold the run |
 
 401 stays the transport's `AuthenticationException`; any other failure status (a 503 from a proxy,
@@ -238,7 +254,7 @@ services.AddSchedulingWorkers(
 
 Worker numbers run 1..N across all groups in registration order, and each worker holds its claims
 as `claimant/number`. `Claimant` defaults to the machine name, so a restarted host presents the
-same holders, re-takes its own claims and adopts its unfinished runs. **Two worker processes on one
+same holders and re-takes its own claimed occurrences (each as a new run). **Two worker processes on one
 machine must therefore set distinct claimants.** The management endpoints address workers by
 number: `GET workers`, `GET workers/{worker}`, `POST workers/{worker}/pause|resume`. `WorkerInfo`
 reports `Paused` (an operator's) and `Fault` (`CLAIM_REFUSED` while the coordinator refuses its

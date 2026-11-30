@@ -6,8 +6,9 @@ using static System.String;
 
 namespace Pug.Scheduling.Data.Postgres
 {
-	// The schedule store: schedule + run-history tables. The execution lease of a schedule's active
-	// run lives on the schedule row (schema v3). Durations are stored as whole seconds.
+	// The schedule store: the schedule, occurrence and run-history tables. A schedule's position is
+	// its occurrence rows, each holding its own status, attempts, lease and last report
+	// (docs/design/occurrences.md). Durations are stored as whole seconds.
 	public class DapperData : ApplicationData<IDataSession>
 	{
 		public DapperData( string location, DbProviderFactory dataProvider ) : base( location, dataProvider )
@@ -19,6 +20,12 @@ namespace Pug.Scheduling.Data.Postgres
 			return new DapperDataSession( databaseSession );
 		}
 
+		// One schema version. Versions 1 to 3 of the unreleased packages were collapsed into it when
+		// occurrences became rows (issue #53); the script names are new, so a database migrated by the
+		// earlier scripts is not mistaken for this one and must be dropped and recreated.
+		//
+		// Status literals in the partial indexes are those of OccurrenceStatuses: the claim's reads in
+		// DapperDataSessionBase state the same literals, so the planner can match the indexes.
 		protected override IEnumerable<SchemaVersion> InitializeUpgradeScripts()
 		{
 			return new[]
@@ -27,7 +34,7 @@ namespace Pug.Scheduling.Data.Postgres
 						1, new[]
 						{
 							new UpgradeScript(
-									"Schedule table", Empty,
+									"Schedule store: schedule table", Empty,
 									@"create table schedule(
 											    identifier character varying not null primary key,
 											    domain character varying not null,
@@ -48,22 +55,56 @@ namespace Pug.Scheduling.Data.Postgres
 											    timeoutSeconds bigint not null,
 											    enabled boolean not null,
 											    paused boolean not null,
-											    nextRun timestamp with time zone,
-											    runRequested boolean not null default false,
-											    attempt integer not null,
 											    lastRun character varying,
 											    registration character varying not null,
 											    lastUpdate character varying
 											);
-											create index ixScheduleDue on schedule(nextRun) where enabled and not paused;
 											create index ixScheduleDomain on schedule(domain, owner);",
 									@"drop table schedule;"
 								),
+							// The claim reads PENDING occurrences per domain by due time (ixOccurrenceDue,
+							// with the job-type variant), the stage-1 domain choice reads them across
+							// domains (ixOccurrenceOldestDue), and IN_PROGRESS ones through their own small
+							// partial index. leaseExpiry is in no index and no index predicate, so a
+							// heartbeat is a heap-only (HOT) update; the fill factor leaves the page room
+							// for one. 'trigger' is a keyword, hence occurrenceTrigger.
 							new UpgradeScript(
-									"Schedule run table", Empty,
+									"Schedule store: occurrence table", Empty,
+									@"create table occurrence(
+											    identifier character varying not null primary key,
+											    schedule character varying not null,
+											    domain character varying not null,
+											    jobType character varying not null,
+											    scheduledFor timestamp with time zone not null,
+											    dueAt timestamp with time zone not null,
+											    occurrenceTrigger character varying not null,
+											    status character varying not null,
+											    attempt integer not null,
+											    run character varying,
+											    holder character varying,
+											    claimedAt timestamp with time zone,
+											    leaseExpiry timestamp with time zone,
+											    lastResult character varying,
+											    lastOutcome character varying,
+											    created timestamp with time zone not null
+											) with (fillfactor = 90);
+											create unique index uxOccurrence on occurrence(schedule, scheduledFor);
+											create index ixOccurrenceSchedule on occurrence(schedule, status);
+											create index ixOccurrenceDue on occurrence(domain, dueAt) where status = 'PENDING';
+											create index ixOccurrenceJobTypeDue on occurrence(domain, jobType, dueAt) where status = 'PENDING';
+											create index ixOccurrenceOldestDue on occurrence(dueAt) where status = 'PENDING';
+											create index ixOccurrenceInProgress on occurrence(domain) where status = 'IN_PROGRESS';",
+									@"drop table occurrence;"
+								),
+							// One run per claim of an occurrence: (schedule, scheduledFor, attempt) is unique
+							// among the runs that were not ABORTED. An aborted run of a released claim gave
+							// its attempt back, so the next claim records the same attempt again.
+							new UpgradeScript(
+									"Schedule store: run table", Empty,
 									@"create table scheduleRun(
 											    identifier character varying not null primary key,
 											    schedule character varying not null,
+											    occurrence character varying not null,
 											    domain character varying not null,
 											    scheduledFor timestamp with time zone not null,
 											    started timestamp with time zone not null,
@@ -71,84 +112,13 @@ namespace Pug.Scheduling.Data.Postgres
 											    attempt integer not null,
 											    runTrigger character varying not null,
 											    result character varying,
-											    outcome character varying
+											    outcome character varying,
+											    claimedBy character varying
 											);
-											create unique index uxScheduleRunFire on scheduleRun(schedule, scheduledFor, attempt);
+											create unique index uxScheduleRunFire on scheduleRun(schedule, scheduledFor, attempt)
+												where result is null or result <> 'ABORTED';
 											create index ixScheduleRunSchedule on scheduleRun(schedule, started desc);",
 									@"drop table scheduleRun;"
-								)
-						}
-					),
-				new SchemaVersion(
-						2, new[]
-						{
-							// Serves claims restricted to one job type: the due index alone would
-							// scan every due schedule of other types to find them.
-							new UpgradeScript(
-									"Schedule table job-type due index", Empty,
-									@"create index ixScheduleJobTypeDue on schedule(jobType, nextRun) where enabled and not paused;",
-									@"drop index ixScheduleJobTypeDue;"
-								),
-							new UpgradeScript(
-									"Schedule table job-type due index — run claimant", Empty,
-									@"alter table scheduleRun add column claimedBy character varying;",
-									@"alter table scheduleRun drop column claimedBy;"
-								)
-						}
-					),
-				new SchemaVersion(
-						3, new[]
-						{
-							// The execution lease moves onto the schedule row (it had its own store),
-							// with the retried occurrence; the due indexes now exclude schedules with
-							// a run in progress. leaseExpiry is in no index, so a heartbeat is a HOT
-							// update; the fill factor leaves the page room for one.
-							new UpgradeScript(
-									"Schedule table v3 execution state", Empty,
-									@"alter table schedule
-												add column occurrence timestamp with time zone,
-												add column activeRun character varying,
-												add column holder character varying,
-												add column leaseExpiry timestamp with time zone;
-											alter table schedule set (fillfactor = 90);
-											drop index ixScheduleDue;
-											drop index ixScheduleJobTypeDue;
-											create index ixScheduleDue on schedule(nextRun)
-												where enabled and not paused and activeRun is null;
-											create index ixScheduleJobTypeDue on schedule(jobType, nextRun)
-												where enabled and not paused and activeRun is null;
-											create index ixScheduleRequested on schedule(identifier)
-												where enabled and not paused and activeRun is null and runRequested;
-											create index ixScheduleActive on schedule(activeRun) where activeRun is not null;",
-									@"drop index ixScheduleActive;
-											drop index ixScheduleRequested;
-											drop index ixScheduleJobTypeDue;
-											drop index ixScheduleDue;
-											create index ixScheduleDue on schedule(nextRun) where enabled and not paused;
-											create index ixScheduleJobTypeDue on schedule(jobType, nextRun) where enabled and not paused;
-											alter table schedule reset (fillfactor);
-											alter table schedule
-												drop column leaseExpiry,
-												drop column holder,
-												drop column activeRun,
-												drop column occurrence;"
-								),
-							// A pending retry keeps the occurrence of its latest run. The latest
-							// unfinished run becomes the active run, lapsed (expiry at the epoch),
-							// so the next claim adopts it; its run request, raised during the run,
-							// is taken as satisfied by it.
-							new UpgradeScript(
-									"Schedule table v3 execution state backfill", Empty,
-									@"update schedule set occurrence = latest.scheduledFor
-											from (select distinct on (schedule) schedule, scheduledFor from scheduleRun
-												order by schedule, started desc) latest
-											where latest.schedule = schedule.identifier and schedule.attempt > 0;
-											update schedule set activeRun = unfinished.identifier, holder = unfinished.claimedBy,
-												leaseExpiry = 'epoch', runRequested = false
-											from (select distinct on (schedule) schedule, identifier, claimedBy from scheduleRun
-												where finished is null order by schedule, started desc) unfinished
-											where unfinished.schedule = schedule.identifier;",
-									Empty
 								)
 						}
 					)

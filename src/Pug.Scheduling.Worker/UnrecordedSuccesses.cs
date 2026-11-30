@@ -16,7 +16,7 @@ namespace Pug.Scheduling.Worker
 	/// A replay re-sends the original outcome, <see cref="JobOutcome.Details"/> included: it is the
 	/// true result of the work that was done, not a new one.
 	///
-	/// Limits: in memory, so a restart forgets everything; per host, so an occurrence adopted by a
+	/// Limits: in memory, so a restart forgets everything; per host, so an occurrence claimed again by a
 	/// worker of another host runs again; and per coordinator instance (one store per coordinator
 	/// the host's worker groups use), since a group bound to another scheduler may see colliding
 	/// schedule identifiers.
@@ -154,7 +154,7 @@ namespace Pug.Scheduling.Worker
 		// The occurrence key, normalized so that the same occurrence matches however it came back:
 		// UTC (a Local value is converted, an Unspecified one taken as UTC), truncated to whole
 		// microseconds — Postgres stores microseconds, so a first claim may carry 100 ns ticks that
-		// the adopting claim, read back from the store, no longer has.
+		// a later claim, read back from the store, no longer has.
 		private readonly record struct Occurrence( string Schedule, long ScheduledForTicks )
 		{
 			public static Occurrence Of( ScheduledJobContext context )

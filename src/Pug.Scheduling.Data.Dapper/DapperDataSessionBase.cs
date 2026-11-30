@@ -8,11 +8,14 @@ using Pug.Scheduling.Models;
 namespace Pug.Scheduling.Data.Dapper
 {
 	// The schedule store's SQL and row mapping, shared by every Dapper provider. A provider
-	// subclasses it with its dialect: the boolean predicates (written as in its partial indexes),
-	// the clause that locks a row read in each RowLock mode, its current-time expression, and how
-	// stored timestamps are read back. Everything else - statements, parameters, the flat row
-	// shape and its composition into ScheduleInfo - is written once here. The schema scripts stay
-	// with each provider's DapperData.
+	// subclasses it with its dialect: the clause that locks a row read in each RowLock mode, how a
+	// list parameter is matched, its current-time expression, and how stored timestamps are read back. Everything else -
+	// statements, parameters, the flat row shapes and their composition into the models - is written
+	// once here. The schema scripts stay with each provider's DapperData.
+	//
+	// Occurrence statuses appear in the SQL as literals (interpolated from OccurrenceStatuses), not
+	// as parameters: a partial index on a status is used only when the query states the same literal,
+	// on Postgres under a generic plan and on SQLite always.
 	//
 	// Storage primitives only: no statement here decides anything (see IDataSession).
 	public abstract class DapperDataSessionBase : ApplicationDataSession, IDataSession
@@ -30,18 +33,17 @@ namespace Pug.Scheduling.Data.Dapper
 
 		// == Dialect ==
 
-		// Predicate on the schedule table selecting enabled, unpaused schedules. Written exactly as
-		// in the provider's partial due indexes, so the planner can match them.
-		protected abstract string EnabledNotPausedPredicate { get; }
-
-		// Predicate on the schedule table selecting schedules with a run requested, written as in
-		// the provider's partial request index.
-		protected abstract string RunRequestedPredicate { get; }
-
 		// Appended to a row read to lock the row in the given mode (see RowLock) until the unit
 		// ends: empty for RowLock.None, and empty in every mode when the provider's write unit
 		// already serializes writers (SQLite's BEGIN IMMEDIATE).
 		protected abstract string LockingReadClause( RowLock rowLock );
+
+		// A predicate true when expression equals an element of the list parameter (a collection of
+		// strings). Dapper hands a list to Npgsql as one array parameter, which Postgres matches with
+		// '= any', and expands it into one parameter per element for other providers, which SQL
+		// matches with 'in'. The list must not be empty: Dapper expands an empty one into a subquery
+		// whose parameter has no type.
+		protected abstract string InList( string expression, string parameter );
 
 		// SQL expression for the database's current time at the best precision it offers, read at
 		// evaluation rather than fixed at transaction start (see IDataSession.GetCurrentTimeAsync).
@@ -72,7 +74,7 @@ namespace Pug.Scheduling.Data.Dapper
 			return string.IsNullOrEmpty( clause ) ? string.Empty : " " + clause;
 		}
 
-		// == Row shape ==
+		// == Row shapes ==
 
 		// Flat row shape of the schedule table; composed into the sectioned ScheduleInfo model.
 		private sealed class ScheduleRow
@@ -96,26 +98,44 @@ namespace Pug.Scheduling.Data.Dapper
 			public long timeoutSeconds { get; set; }
 			public bool enabled { get; set; }
 			public bool paused { get; set; }
-			public DateTime? nextRun { get; set; }
-			public bool runRequested { get; set; }
-			public int attempt { get; set; }
-			public DateTime? occurrence { get; set; }
 			public RunSummary? lastRun { get; set; }
 			public ActionContext<Reference> registration { get; set; } = null!;
 			public ActionContext<Reference>? lastUpdate { get; set; }
-			public string? activeRun { get; set; }
+		}
+
+		// Flat row shape of the occurrence table; composed into OccurrenceInfo.
+		private sealed class OccurrenceRow
+		{
+			public string identifier { get; set; } = null!;
+			public string schedule { get; set; } = null!;
+			public string domain { get; set; } = null!;
+			public string jobType { get; set; } = null!;
+			public DateTime scheduledFor { get; set; }
+			public DateTime dueAt { get; set; }
+			public string occurrenceTrigger { get; set; } = null!;
+			public string status { get; set; } = null!;
+			public int attempt { get; set; }
+			public string? run { get; set; }
 			public string? holder { get; set; }
+			public DateTime? claimedAt { get; set; }
 			public DateTime? leaseExpiry { get; set; }
+			public string? lastResult { get; set; }
+			public JobOutcome? lastOutcome { get; set; }
+			public DateTime created { get; set; }
 		}
 
 		private const string ScheduleColumns =
 			@"identifier, domain, ownerType, owner, name, jobType, payload, cronExpression, intervalSeconds,
 				timeZone, notBefore, notAfter, misfireHandling, misfireThresholdSeconds, maxAttempts,
-				retryBackoffSeconds, timeoutSeconds, enabled, paused, nextRun, runRequested, attempt, occurrence,
-				lastRun, registration, lastUpdate, activeRun, holder, leaseExpiry";
+				retryBackoffSeconds, timeoutSeconds, enabled, paused, lastRun, registration, lastUpdate";
+
+		// Qualified with the alias o, which every occurrence read gives the table.
+		private const string OccurrenceColumns =
+			@"o.identifier, o.schedule, o.domain, o.jobType, o.scheduledFor, o.dueAt, o.occurrenceTrigger, o.status,
+				o.attempt, o.run, o.holder, o.claimedAt, o.leaseExpiry, o.lastResult, o.lastOutcome, o.created";
 
 		private const string RunColumns =
-			@"identifier, schedule, domain, scheduledFor, started, finished, attempt,
+			@"identifier, schedule, occurrence, domain, scheduledFor, started, finished, attempt,
 				runTrigger as Trigger, result, outcome, claimedBy";
 
 		private ScheduleInfo Compose( ScheduleRow row ) =>
@@ -151,26 +171,38 @@ namespace Pug.Scheduling.Data.Dapper
 					},
 					Timeout = TimeSpan.FromSeconds( row.timeoutSeconds )
 				},
-				State = new ScheduleState
-				{
-					Enabled = row.enabled,
-					Paused = row.paused,
-					NextRun = ReadTimestamp( row.nextRun ),
-					RunRequested = row.runRequested,
-					Attempt = row.attempt,
-					Occurrence = ReadTimestamp( row.occurrence ),
-					LastRun = row.lastRun
-				},
-				ExecutionLease = row.activeRun is null
-									? null
-									: new ExecutionLease
-									{
-										Run = row.activeRun,
-										ClaimedBy = row.holder!,
-										Expiry = ReadTimestamp( row.leaseExpiry ) ?? DateTime.MinValue
-									},
+				State = new ScheduleState { Enabled = row.enabled, Paused = row.paused, LastRun = row.lastRun },
 				Registration = row.registration,
 				LastUpdate = row.lastUpdate
+			};
+
+		// The lease is the holder column with its expiry: the coordinator sets both when it claims the
+		// occurrence and clears both when the claim ends.
+		private OccurrenceInfo Compose( OccurrenceRow row ) =>
+			new()
+			{
+				Identifier = row.identifier,
+				Schedule = row.schedule,
+				Domain = row.domain,
+				JobType = row.jobType,
+				ScheduledFor = ReadTimestamp( row.scheduledFor ),
+				DueAt = ReadTimestamp( row.dueAt ),
+				Trigger = row.occurrenceTrigger,
+				Status = row.status,
+				Attempt = row.attempt,
+				Run = row.run,
+				Lease = row.holder is null
+							? null
+							: new ExecutionLease
+							{
+								Run = row.run!,
+								ClaimedBy = row.holder,
+								Expiry = ReadTimestamp( row.leaseExpiry ) ?? DateTime.MinValue
+							},
+				ClaimedAt = ReadTimestamp( row.claimedAt ),
+				LastResult = row.lastResult,
+				LastOutcome = row.lastOutcome,
+				Created = ReadTimestamp( row.created )
 			};
 
 		// The definition columns' parameter values, shared by insert and definition update.
@@ -192,8 +224,7 @@ namespace Pug.Scheduling.Data.Dapper
 						values(@identifier, @domain, @ownerType, @owner, @name, @jobType, @payload, @cronExpression,
 							@intervalSeconds, @timeZone, @notBefore, @notAfter, @misfireHandling,
 							@misfireThresholdSeconds, @maxAttempts, @retryBackoffSeconds, @timeoutSeconds,
-							@enabled, @paused, @nextRun, @runRequested, @attempt, @occurrence, @lastRun, @registration,
-							@lastUpdate, @activeRun, @holder, @leaseExpiry);",
+							@enabled, @paused, @lastRun, @registration, @lastUpdate);",
 					new
 					{
 						identifier = schedule.Identifier,
@@ -215,16 +246,9 @@ namespace Pug.Scheduling.Data.Dapper
 						timeoutSeconds = (long)schedule.Definition.Timeout.TotalSeconds,
 						enabled = schedule.State.Enabled,
 						paused = schedule.State.Paused,
-						nextRun = schedule.State.NextRun,
-						runRequested = schedule.State.RunRequested,
-						attempt = schedule.State.Attempt,
-						occurrence = schedule.State.Occurrence,
 						lastRun = schedule.State.LastRun,
 						registration = schedule.Registration,
-						lastUpdate = schedule.LastUpdate,
-						activeRun = schedule.ExecutionLease?.Run,
-						holder = schedule.ExecutionLease?.ClaimedBy,
-						leaseExpiry = schedule.ExecutionLease?.Expiry
+						lastUpdate = schedule.LastUpdate
 					}
 				);
 		}
@@ -234,16 +258,6 @@ namespace Pug.Scheduling.Data.Dapper
 			ScheduleRow? row = await Connection.QueryFirstOrDefaultAsync<ScheduleRow?>(
 									$"select {ScheduleColumns} from schedule where identifier = @identifier{LockClause( rowLock )};",
 									new { identifier }
-								).ConfigureAwait( false );
-
-			return row is null ? null : Compose( row );
-		}
-
-		public async Task<ScheduleInfo?> GetScheduleByActiveRunAsync( string run, RowLock rowLock = RowLock.None )
-		{
-			ScheduleRow? row = await Connection.QueryFirstOrDefaultAsync<ScheduleRow?>(
-									$"select {ScheduleColumns} from schedule where activeRun = @run{LockClause( rowLock )};",
-									new { run }
 								).ConfigureAwait( false );
 
 			return row is null ? null : Compose( row );
@@ -268,82 +282,37 @@ namespace Pug.Scheduling.Data.Dapper
 			return rows.Select( Compose ).ToList();
 		}
 
-		public async Task<IEnumerable<string>> GetDueCandidatesAsync( DateTime now, string holder, string? jobType,
-																	int maximumSchedules )
-		{
-			// Mirrors OccurrenceState.Classify, coarsely: an idle schedule with a run requested or
-			// its next occurrence elapsed, or one whose active run's lease lapsed or is the caller's
-			// own (restart takeover). One branch per case, each written to match a partial index and
-			// bounded on its own, so a large backlog is read in index order and cut at the limit. The
-			// three cases or-ed in one statement are a full scan on SQLite, and on Postgres a bitmap
-			// scan that reads and sorts every due row. A schedule both requested and elapsed comes
-			// from two branches, hence 'union'.
-			//
-			// The job-type filter is appended rather than written '@jobType is null or …': a null
-			// parameter carries no type, which Npgsql rejects, and the unfiltered read keeps the
-			// plain due-index plans.
-			string candidates = "select identifier, runRequested, nextRun from schedule where " +
-								EnabledNotPausedPredicate +
-								( jobType is null ? string.Empty : " and jobType = @jobType" );
-
-			IEnumerable<string> identifiers = await Connection.QueryAsync<string>(
-													$@"select identifier from (
-															select * from (
-																{candidates} and activeRun is null and {RunRequestedPredicate}
-																limit @maximumSchedules
-															) requested
-															union
-															select * from (
-																{candidates} and activeRun is null and nextRun <= @now
-																order by nextRun limit @maximumSchedules
-															) due
-															union
-															select * from (
-																{candidates} and activeRun is not null
-																	and (leaseExpiry <= @now or holder = @holder)
-																order by nextRun limit @maximumSchedules
-															) active
-														) candidates
-														order by runRequested desc, coalesce(nextRun, @now), identifier
-														limit @maximumSchedules;",
-													new { now, holder, jobType, maximumSchedules }
-												).ConfigureAwait( false );
-
-			return identifiers.ToList();
-		}
-
-		public Task UpdateDefinitionAsync( string schedule, ScheduleDefinition definition, DateTime? nextRun,
+		public Task UpdateDefinitionAsync( string schedule, ScheduleDefinition definition,
 											ActionContext<Reference> lastUpdate )
 		{
 			return Connection.ExecuteAsync(
-					@"update schedule set
-							name = @name, jobType = @jobType, payload = @payload,
-							cronExpression = @cronExpression, intervalSeconds = @intervalSeconds,
-							timeZone = @timeZone, notBefore = @notBefore, notAfter = @notAfter,
-							misfireHandling = @misfireHandling, misfireThresholdSeconds = @misfireThresholdSeconds,
-							maxAttempts = @maxAttempts, retryBackoffSeconds = @retryBackoffSeconds,
-							timeoutSeconds = @timeoutSeconds, nextRun = @nextRun, lastUpdate = @lastUpdate
-						where identifier = @identifier;",
-					new
-					{
-						identifier = schedule,
-						name = definition.Name,
-						jobType = definition.JobType,
-						payload = definition.Payload,
-						cronExpression = definition.Recurrence.CronExpression,
-						intervalSeconds = IntervalSeconds( definition.Recurrence ),
-						timeZone = definition.Recurrence.TimeZone,
-						notBefore = definition.Recurrence.NotBefore,
-						notAfter = definition.Recurrence.NotAfter,
-						misfireHandling = definition.MisfirePolicy.Handling,
-						misfireThresholdSeconds = (long)definition.MisfirePolicy.Threshold.TotalSeconds,
-						maxAttempts = definition.RetryPolicy.MaximumAttempts,
-						retryBackoffSeconds = (long)definition.RetryPolicy.Backoff.TotalSeconds,
-						timeoutSeconds = (long)definition.Timeout.TotalSeconds,
-						nextRun,
-						lastUpdate
-					}
-				);
+						@"update schedule set
+								name = @name, jobType = @jobType, payload = @payload,
+								cronExpression = @cronExpression, intervalSeconds = @intervalSeconds,
+								timeZone = @timeZone, notBefore = @notBefore, notAfter = @notAfter,
+								misfireHandling = @misfireHandling, misfireThresholdSeconds = @misfireThresholdSeconds,
+								maxAttempts = @maxAttempts, retryBackoffSeconds = @retryBackoffSeconds,
+								timeoutSeconds = @timeoutSeconds, lastUpdate = @lastUpdate
+							where identifier = @identifier;",
+						new
+						{
+							identifier = schedule,
+							name = definition.Name,
+							jobType = definition.JobType,
+							payload = definition.Payload,
+							cronExpression = definition.Recurrence.CronExpression,
+							intervalSeconds = IntervalSeconds( definition.Recurrence ),
+							timeZone = definition.Recurrence.TimeZone,
+							notBefore = definition.Recurrence.NotBefore,
+							notAfter = definition.Recurrence.NotAfter,
+							misfireHandling = definition.MisfirePolicy.Handling,
+							misfireThresholdSeconds = (long)definition.MisfirePolicy.Threshold.TotalSeconds,
+							maxAttempts = definition.RetryPolicy.MaximumAttempts,
+							retryBackoffSeconds = (long)definition.RetryPolicy.Backoff.TotalSeconds,
+							timeoutSeconds = (long)definition.Timeout.TotalSeconds,
+							lastUpdate
+						}
+					);
 		}
 
 		public Task SetPausedAsync( string schedule, bool paused )
@@ -354,47 +323,24 @@ namespace Pug.Scheduling.Data.Dapper
 				);
 		}
 
-		public Task SetRunRequestedAsync( string schedule, bool requested )
+		public Task SetLastRunAsync( string schedule, RunSummary lastRun )
 		{
 			return Connection.ExecuteAsync(
-					"update schedule set runRequested = @requested where identifier = @schedule;",
-					new { schedule, requested }
-				);
-		}
-
-		public Task SetExecutionAsync( string schedule, ExecutionLease? lease )
-		{
-			return Connection.ExecuteAsync(
-					@"update schedule set activeRun = @activeRun, holder = @holder, leaseExpiry = @leaseExpiry
-						where identifier = @schedule;",
-					new { schedule, activeRun = lease?.Run, holder = lease?.ClaimedBy, leaseExpiry = lease?.Expiry }
-				);
-		}
-
-		public Task SetOccurrenceStateAsync( string schedule, OccurrenceProgress progress )
-		{
-			return Connection.ExecuteAsync(
-					@"update schedule set attempt = @attempt, occurrence = @occurrence, nextRun = @nextRun,
-							lastRun = @lastRun, runRequested = @runRequested
-						where identifier = @schedule;",
-					new
-					{
-						schedule,
-						attempt = progress.Attempt,
-						occurrence = progress.Occurrence,
-						nextRun = progress.NextRun,
-						lastRun = progress.LastRun,
-						runRequested = progress.RunRequested
-					}
+					"update schedule set lastRun = @lastRun where identifier = @schedule;",
+					new { schedule, lastRun }
 				);
 		}
 
 		public async Task DeleteAsync( string schedule )
 		{
-			// Run history goes with the schedule; explicit deletes rather than relying on
-			// provider-specific foreign-key cascade enforcement.
+			// Run history and occurrences go with the schedule; explicit deletes rather than relying
+			// on provider-specific foreign-key cascade enforcement.
 			await Connection.ExecuteAsync(
 						"delete from scheduleRun where schedule = @schedule;", new { schedule } )
+					.ConfigureAwait( false );
+
+			await Connection.ExecuteAsync(
+						"delete from occurrence where schedule = @schedule;", new { schedule } )
 					.ConfigureAwait( false );
 
 			await Connection.ExecuteAsync(
@@ -402,19 +348,253 @@ namespace Pug.Scheduling.Data.Dapper
 					.ConfigureAwait( false );
 		}
 
+		// == Occurrences ==
+
+		public Task InsertOccurrenceAsync( OccurrenceInfo occurrence )
+		{
+			return Connection.ExecuteAsync(
+					@"insert into occurrence(identifier, schedule, domain, jobType, scheduledFor, dueAt, occurrenceTrigger,
+							status, attempt, run, holder, claimedAt, leaseExpiry, lastResult, lastOutcome, created)
+						values(@identifier, @schedule, @domain, @jobType, @scheduledFor, @dueAt, @trigger,
+							@status, @attempt, @run, @holder, @claimedAt, @leaseExpiry, @lastResult, @lastOutcome, @created);",
+					new
+					{
+						identifier = occurrence.Identifier,
+						schedule = occurrence.Schedule,
+						domain = occurrence.Domain,
+						jobType = occurrence.JobType,
+						scheduledFor = occurrence.ScheduledFor,
+						dueAt = occurrence.DueAt,
+						trigger = occurrence.Trigger,
+						status = occurrence.Status,
+						attempt = occurrence.Attempt,
+						run = occurrence.Run,
+						holder = occurrence.Lease?.ClaimedBy,
+						claimedAt = occurrence.ClaimedAt,
+						leaseExpiry = occurrence.Lease?.Expiry,
+						lastResult = occurrence.LastResult,
+						lastOutcome = occurrence.LastOutcome,
+						created = occurrence.Created
+					}
+				);
+		}
+
+		public async Task<OccurrenceInfo?> GetOccurrenceAsync( string identifier, RowLock rowLock = RowLock.None )
+		{
+			OccurrenceRow? row = await Connection.QueryFirstOrDefaultAsync<OccurrenceRow?>(
+										$"select {OccurrenceColumns} from occurrence o where o.identifier = @identifier{LockClause( rowLock )};",
+										new { identifier }
+									).ConfigureAwait( false );
+
+			return row is null ? null : Compose( row );
+		}
+
+		// The most schedules one read of GetOccurrencesAsync passes. SQLite takes at most 32,766
+		// parameters in a statement, and the expansion of a list (InList) uses one per element.
+		private const int ScheduleBatch = 500;
+
+		public async Task<IEnumerable<OccurrenceInfo>> GetOccurrencesAsync( IReadOnlyCollection<string> schedules,
+																			IReadOnlyCollection<string> statuses )
+		{
+			List<OccurrenceInfo> occurrences = new();
+
+			// An empty list selects nothing, and cannot be passed (InList).
+			if( statuses.Count == 0 )
+				return occurrences;
+
+			// In batches, so a listing of a domain's schedules stays within SQLite's parameter limit. A
+			// schedule's occurrences all come from one batch, so each schedule's stay in order.
+			foreach( string[] batch in schedules.Chunk( ScheduleBatch ) )
+			{
+				IEnumerable<OccurrenceRow> rows = await Connection.QueryAsync<OccurrenceRow>(
+														$@"select {OccurrenceColumns} from occurrence o
+															where {InList( "o.schedule", "@batch" )} and {InList( "o.status", "@statuses" )}
+															order by o.schedule, o.scheduledFor;",
+														new { batch, statuses }
+													).ConfigureAwait( false );
+
+				occurrences.AddRange( rows.Select( Compose ) );
+			}
+
+			return occurrences;
+		}
+
+		public async Task<DateTime?> GetLatestScheduledForAsync( string schedule, IReadOnlyCollection<string> triggers )
+		{
+			// An empty list selects nothing, and cannot be passed (InList).
+			if( triggers.Count == 0 )
+				return null;
+
+			// Read as a row, not a scalar: a scalar max over SQLite's text column would come back as a
+			// string. The unique (schedule, scheduledFor) index serves it.
+			OccurrenceRow? row = await Connection.QueryFirstOrDefaultAsync<OccurrenceRow?>(
+									$@"select {OccurrenceColumns} from occurrence o
+										where o.schedule = @schedule and {InList( "o.occurrenceTrigger", "@triggers" )}
+										order by o.scheduledFor desc limit 1;",
+									new { schedule, triggers }
+								).ConfigureAwait( false );
+
+			return row is null ? null : ReadTimestamp( row.scheduledFor );
+		}
+
+		// The claim's pre-filter (see IDataSession.GetClaimDomainAsync), as conditions on an occurrence
+		// aliased o. Its schedule is enabled and not paused (parameters @enabled and @paused, true and
+		// false: written as parameters so the comparison is the same SQL on both providers, which store
+		// booleans differently).
+		private const string ClaimableSchedule =
+			"exists (select 1 from schedule s where s.identifier = o.schedule and s.enabled = @enabled and s.paused = @paused)";
+
+		// ... and, for a PENDING occurrence, no other occurrence of its schedule is running.
+		private static readonly string NoRunningSibling =
+			$"not exists (select 1 from occurrence r where r.schedule = o.schedule and r.status = '{OccurrenceStatuses.InProgress}')";
+
+		// The held candidates: IN_PROGRESS, and held by the caller or with a lapsed lease. The 'or' is
+		// read through the IN_PROGRESS partial index, which holds about one row per working worker,
+		// so it is no scan of the table on SQLite.
+		private static readonly string HeldCandidates =
+			$"o.status = '{OccurrenceStatuses.InProgress}' and (o.holder = @holder or o.leaseExpiry <= @now) and {ClaimableSchedule}";
+
+		private static readonly string DueCandidates =
+			$"o.status = '{OccurrenceStatuses.Pending}' and o.dueAt <= @now and {ClaimableSchedule} and {NoRunningSibling}";
+
+		// The job-type filter and the exclusions are appended rather than written '@jobType is null or
+		// …': a null parameter carries no type, which Npgsql rejects, and the unfiltered read keeps the
+		// plain index plans. An empty exclusion list is left out (InList).
+		private string Filters( string? jobType, IReadOnlyCollection<string> excluded, string excludedColumn ) =>
+			( jobType is null ? string.Empty : " and o.jobType = @jobType" ) +
+			( excluded.Count == 0 ? string.Empty : $" and not {InList( excludedColumn, "@excluded" )}" );
+
+		public Task<string?> GetClaimDomainAsync( DateTime now, string holder, string? jobType,
+												IReadOnlyCollection<string> excludedDomains )
+		{
+			// Two branches, each bounded on its own index: the held one on the IN_PROGRESS partial index
+			// (the caller's own first, then the oldest lapse), the due one on the PENDING partial index
+			// ordered by due time. The ordering is the claim's priority rule (IDataSession): the caller's
+			// own claim ranks first; otherwise the older of a lapse (by its expiry) and a due time wins.
+			// Postgres allows no locking clause with 'union', and this read locks nothing anyway.
+			string filters = Filters( jobType, excludedDomains, "o.domain" );
+
+			return Connection.QueryFirstOrDefaultAsync<string?>(
+					$@"select domain from (
+							select * from (
+								select o.domain, case when o.holder = @holder then 0 else 1 end as rank, o.leaseExpiry as since
+								from occurrence o
+								where {HeldCandidates}{filters}
+								order by rank, o.leaseExpiry limit 1
+							) held
+							union all
+							select * from (
+								select o.domain, 1 as rank, o.dueAt as since
+								from occurrence o
+								where {DueCandidates}{filters}
+								order by o.dueAt limit 1
+							) due
+						) candidates
+						order by rank, since
+						limit 1;",
+					new { now, holder, jobType, excluded = excludedDomains, enabled = true, paused = false }
+				);
+		}
+
+		public async Task<OccurrenceInfo?> GetHeldClaimCandidateAsync( string domain, DateTime now, string holder,
+																		string? jobType, IReadOnlyCollection<string> excluded,
+																		RowLock rowLock )
+		{
+			// The priority rule (IDataSession): the caller's own claim first, then the oldest lapse.
+			OccurrenceRow? row = await Connection.QueryFirstOrDefaultAsync<OccurrenceRow?>(
+										$@"select {OccurrenceColumns} from occurrence o
+											where o.domain = @domain and {HeldCandidates}{Filters( jobType, excluded, "o.identifier" )}
+											order by case when o.holder = @holder then 0 else 1 end, o.leaseExpiry
+											limit 1{LockClause( rowLock )};",
+										new { domain, now, holder, jobType, excluded, enabled = true, paused = false }
+									).ConfigureAwait( false );
+
+			return row is null ? null : Compose( row );
+		}
+
+		public async Task<OccurrenceInfo?> GetDueClaimCandidateAsync( string domain, DateTime now, string? jobType,
+																	IReadOnlyCollection<string> excluded, RowLock rowLock )
+		{
+			// The priority rule (IDataSession): oldest due time first; a MANUAL occurrence has no
+			// priority of its own.
+			OccurrenceRow? row = await Connection.QueryFirstOrDefaultAsync<OccurrenceRow?>(
+										$@"select {OccurrenceColumns} from occurrence o
+											where o.domain = @domain and {DueCandidates}{Filters( jobType, excluded, "o.identifier" )}
+											order by o.dueAt
+											limit 1{LockClause( rowLock )};",
+										new { domain, now, jobType, excluded, enabled = true, paused = false }
+									).ConfigureAwait( false );
+
+			return row is null ? null : Compose( row );
+		}
+
+		public Task UpdateOccurrenceAsync( OccurrenceInfo occurrence )
+		{
+			return Connection.ExecuteAsync(
+					@"update occurrence set
+							status = @status, dueAt = @dueAt, attempt = @attempt, run = @run, holder = @holder,
+							claimedAt = @claimedAt, leaseExpiry = @leaseExpiry, lastResult = @lastResult,
+							lastOutcome = @lastOutcome
+						where identifier = @identifier;",
+					new
+					{
+						identifier = occurrence.Identifier,
+						status = occurrence.Status,
+						dueAt = occurrence.DueAt,
+						attempt = occurrence.Attempt,
+						run = occurrence.Run,
+						holder = occurrence.Lease?.ClaimedBy,
+						claimedAt = occurrence.ClaimedAt,
+						leaseExpiry = occurrence.Lease?.Expiry,
+						lastResult = occurrence.LastResult,
+						lastOutcome = occurrence.LastOutcome
+					}
+				);
+		}
+
+		public Task SetLeaseExpiryAsync( string occurrence, DateTime expiry )
+		{
+			return Connection.ExecuteAsync(
+					"update occurrence set leaseExpiry = @expiry where identifier = @occurrence;",
+					new { occurrence, expiry }
+				);
+		}
+
+		public Task DeleteOccurrencesAsync( IReadOnlyCollection<string> identifiers )
+		{
+			// An empty list deletes nothing, and cannot be passed (InList).
+			if( identifiers.Count == 0 )
+				return Task.CompletedTask;
+
+			return Connection.ExecuteAsync(
+					$"delete from occurrence where {InList( "identifier", "@identifiers" )};", new { identifiers } );
+		}
+
+		public Task SetOccurrencesJobTypeAsync( IReadOnlyCollection<string> occurrences, string jobType )
+		{
+			// An empty list changes nothing, and cannot be passed (InList).
+			if( occurrences.Count == 0 )
+				return Task.CompletedTask;
+
+			return Connection.ExecuteAsync(
+					$"update occurrence set jobType = @jobType where {InList( "identifier", "@occurrences" )};",
+					new { occurrences, jobType } );
+		}
+
 		// == Runs ==
 
 		public Task InsertRunAsync( ScheduleRun run )
 		{
 			return Connection.ExecuteAsync(
-					@"insert into scheduleRun(identifier, schedule, domain, scheduledFor, started, finished,
+					@"insert into scheduleRun(identifier, schedule, occurrence, domain, scheduledFor, started, finished,
 							attempt, runTrigger, result, outcome, claimedBy)
-						values(@identifier, @schedule, @domain, @scheduledFor, @started, @finished,
+						values(@identifier, @schedule, @occurrence, @domain, @scheduledFor, @started, @finished,
 							@attempt, @trigger, @result, @outcome, @claimedBy);",
 					new
 					{
 						identifier = run.Identifier,
 						schedule = run.Schedule,
+						occurrence = run.Occurrence,
 						domain = run.Domain,
 						scheduledFor = run.ScheduledFor,
 						started = run.Started,
@@ -463,14 +643,6 @@ namespace Pug.Scheduling.Data.Dapper
 			return Connection.ExecuteAsync(
 					"update scheduleRun set finished = @finished, result = @result, outcome = @outcome where identifier = @run;",
 					new { run, finished, result, outcome }
-				);
-		}
-
-		public Task SetRunClaimantAsync( string run, string claimedBy )
-		{
-			return Connection.ExecuteAsync(
-					"update scheduleRun set claimedBy = @claimedBy where identifier = @run;",
-					new { run, claimedBy }
 				);
 		}
 	}

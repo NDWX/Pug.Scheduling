@@ -13,5 +13,10 @@ namespace Pug.Scheduling.Models
 		// The run was declined without executing because of the misfire SKIP handling: the
 		// occurrence was missed and passed over.
 		public const string Skipped = "SKIPPED";
+
+		// The run was interrupted and will not be reported: its claim lapsed and its occurrence was put
+		// back, its worker re-took the occurrence after a restart, or its worker released the claim on
+		// shutdown. Recorded by the execution coordinator, never reported by a worker.
+		public const string Aborted = "ABORTED";
 	}
 }

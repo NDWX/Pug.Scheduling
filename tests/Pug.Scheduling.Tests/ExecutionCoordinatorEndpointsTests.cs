@@ -249,11 +249,13 @@ public class ExecutionCoordinatorEndpointsTests : IClassFixture<SchedulingApiFix
 	[Fact]
 	public async Task AbandonmentReleasesTheClaimAndReportsWhetherItWasHeld()
 	{
-		await RegisterDueScheduleAsync( "Abandoned schedule" );
+		string identifier = await RegisterDueScheduleAsync( "Abandoned schedule" );
 
 		using HttpClient client = _fixture.CreateClient( Worker );
 
 		ClaimedJob job = await ClaimAsync( client, Worker );
+
+		Assert.Equal( identifier, job.Context.Schedule );
 
 		// A sibling worker does not hold the claim: false, not an error status.
 		HttpResponseMessage sibling = await client.PostAsync(
@@ -268,6 +270,20 @@ public class ExecutionCoordinatorEndpointsTests : IClassFixture<SchedulingApiFix
 
 		Assert.Equal( HttpStatusCode.OK, abandonment.StatusCode );
 		Assert.True( await SchedulingApiFixture.ReadAsync<bool>( abandonment ) );
+
+		// Released: the occurrence is due again at once, with its attempt given back. The schedule is
+		// deleted so that the next test of the class does not claim it.
+		using HttpClient ownerClient = _fixture.CreateClient( Owner );
+
+		ScheduleInfo schedule = await SchedulingApiFixture.ReadAsync<ScheduleInfo>(
+				await ownerClient.GetAsync( $"/schedules/{identifier}" ) );
+
+		OccurrenceInfo released = Assert.Single( schedule.Occurrences, occurrence => occurrence.Identifier == job.Context.Occurrence );
+
+		Assert.Equal( OccurrenceStatuses.Pending, released.Status );
+		Assert.Equal( 0, released.Attempt );
+
+		Assert.True( ( await ownerClient.DeleteAsync( $"/schedules/{identifier}" ) ).IsSuccessStatusCode );
 	}
 
 	[Fact]
@@ -344,13 +360,16 @@ public class ExecutionCoordinatorEndpointsTests : IClassFixture<SchedulingApiFix
 		Assert.True( run.Outcome.Successful );
 		Assert.NotNull( run.Finished );
 
-		// The claim was released; a manual run leaves the schedule's next occurrence alone.
+		// The claim was released; the manual occurrence concluded without creating another, and the
+		// recurrence's own occurrence was left alone.
 		ScheduleInfo schedule = await SchedulingApiFixture.ReadAsync<ScheduleInfo>(
 				await ownerClient.GetAsync( $"/schedules/{identifier}" ) );
 
-		Assert.Null( schedule.ExecutionLease );
-		Assert.False( schedule.State.RunRequested );
-		Assert.Equal( 0, schedule.State.Attempt );
+		OccurrenceInfo next = Assert.Single( schedule.Occurrences );
+
+		Assert.Equal( RunTriggers.Schedule, next.Trigger );
+		Assert.Null( next.Lease );
+		Assert.Equal( 0, next.Attempt );
 	}
 
 	[Fact]

@@ -6,7 +6,7 @@ namespace Pug.Scheduling.Models
 {
 	// User-authored portion of a schedule: what job it runs, and when. The owning principal is
 	// assigned at registration and lives on ScheduleInfo, not here; runtime execution state
-	// lives in ScheduleState/ExecutionLease, never here.
+	// lives in ScheduleState and the schedule's occurrences (OccurrenceInfo), never here.
 	[DataContract]
 	public record ScheduleDefinition
 	{

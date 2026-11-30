@@ -84,7 +84,7 @@ public abstract class SchedulingClockTests<TScheduleDatabase>
 		ScheduleInfo schedule = await scheduler.GetScheduleAsync( identifier );
 
 		Assert.InRange( schedule.Registration.Timestamp, before, after );
-		Assert.Equal( schedule.Registration.Timestamp + TimeSpan.FromHours( 1 ), schedule.State.NextRun );
+		Assert.Equal( schedule.Registration.Timestamp + TimeSpan.FromHours( 1 ), Assert.Single( schedule.Occurrences ).ScheduledFor );
 	}
 }
 

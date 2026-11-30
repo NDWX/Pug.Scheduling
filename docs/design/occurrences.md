@@ -1,6 +1,6 @@
 # Design: occurrences stored as rows
 
-Status: draft for discussion. Not implemented. Agreed in conversation from 2026-11-22 to 2026-12-01.
+Status: stage 1 implemented (issue #53; `docs/DECISIONS.md` D30), with the resolutions in section 15. Stages 2 and 3 not implemented. Agreed in conversation from 2026-11-22 to 2026-12-01.
 
 ## 1. Why
 
@@ -92,7 +92,7 @@ The next occurrence is created only when **no future occurrence of the schedule 
    - **When:** for `allowMultipleInstances` off, at the conclusion; for `allowMultipleInstances` on, at the first claim instead (rule 3).
    - **Its scheduled time:** for RUN_ALL, the occurrence after the concluded occurrence's scheduled time, which may be in the past, so a backlog is worked through one occurrence at a time. For FIRE_ONCE and SKIP, the first occurrence after now.
    - **Its status:** PAUSED if the schedule is paused, otherwise PENDING.
-3. **At the first claim of an occurrence,** when the schedule allows multiple instances. A retry or an adoption is not a first claim.
+3. **At the first claim of an occurrence,** when the schedule allows multiple instances. A retry, a re-take or a claim after a put-back is not a first claim.
 4. **At a cancellation,** when the schedule is not disabled. No action cancels an occurrence directly today, but the rule stands.
 5. **At an enable** (section 8.4), **after a definition update** (section 8.6), and **as part of staging on resume** (section 8.2).
 
@@ -176,8 +176,8 @@ The caller chooses to **cancel** (the default) or **keep** the schedule's pendin
 
 ### 8.6 Definition update
 
-- All future occurrences are deleted: if they conflict with the new definition, they should never have existed.
-- The next occurrence is then created as for a new schedule, observing the disabled and paused flags.
+- **When the recurrence changed** (any of its fields, the window included), all future occurrences are deleted: they conflict with the new definition, so they should never have existed. The next occurrence is then created as for a new schedule, observing the disabled and paused flags.
+- **When the recurrence is unchanged**, the occurrences are kept (amended in stage 1: recreating them would move an interval schedule's next run to now plus the interval on any edit, a payload change for instance).
 - Past live occurrences (for example a staged RUN_ALL backlog) and running ones are kept. They run with the new definition, because the job type, payload and timeout are read from the schedule at claim.
 
 ### 8.7 Delete
@@ -235,3 +235,22 @@ Open points for the design pass:
 - **Issue #17** (registration state, enable and disable): covered by sections 5 and 8.
 - **Issue #52** (keeping owed work across a disable): covered by section 8.3.
 - **Issue #26** (claims returning no job while due work remains): the domain design's "try the next domain" and the `skip locked` read cover it.
+
+## 15. Resolutions made in stage 1
+
+Decided while implementing stage 1 (issue #53; `docs/DECISIONS.md` D30):
+
+- **Attempts are one-based:** the attempt count is the number of claims; an attempt is left while it is below `MaximumAttempts`. `ScheduleRun.Attempt` and `ScheduledJobContext.Attempt` carry the same count.
+- **A claim with no attempt left fails the occurrence** (a conclusion): a put-back after a lapse with none left, or any claim beyond the limit. The one exception: the worker that holds an occurrence may re-take it once at the limit, so it can replay an unrecorded success or report a failure.
+- **Interrupted runs are finished as `ABORTED`** when their occurrence is re-taken, put back or released, so a run record without a finish time is always one still running.
+- **Releasing a claim on shutdown** (the worker's abandonment) returns the occurrence to PENDING, due now, and gives the attempt back.
+- **A MANUAL occurrence is outside the recurrence:** its conclusion creates no next occurrence (continuing from its time would start a second chain and shift an interval's grid), and it is never classified as a misfire. It has no claim priority. Run now is refused while the schedule is paused or while another MANUAL occurrence is PENDING, and accepted while a run is in progress.
+- **"Future"** means a scheduled time later than now.
+- **The run trigger:** a first claim carries the occurrence's trigger (MISFIRE when late under FIRE_ONCE or RUN_ALL); every later claim carries RETRY.
+- **Locks:** the schedule row is locked before any occurrence row. The claim locks its candidate occurrence and then the schedule with `skip locked`, so it never waits; renewal locks only the occurrence (heartbeats never contend with the schedule's other transitions); release and report lock the schedule, then the occurrence.
+- **The claim's stage-1 domain** is the domain of the oldest claimable work, the caller's own claims first, until the rotation of the domain design. A domain that yields no job is left for the next one within the same claim.
+- **The guard against two chains** (section 5) is stronger than "no future occurrence exists": nothing is created while another live non-MANUAL occurrence exists, future or past, and the next occurrence follows the chain's latest scheduled time, concluded occurrences included. Otherwise, after a recurrence change, an old occurrence concluding once the new recurrence's first was due (or concluded) would continue the old chain onto times the schedule already had.
+- **"Claimed before"** means the occurrence has a last run: a release gives the attempt back, so the attempt count cannot tell.
+- **A changed job type** is copied onto the live occurrences only; concluded ones keep the job type they ran under.
+- **An aborted run** (re-take, put-back, release) updates the schedule's last-run summary like any finished run.
+- **In stage 1, a paused schedule's occurrences stay PENDING** and the claim leaves them by reading the schedule's flag; the PAUSED and PAUSING statuses come with stage 2.

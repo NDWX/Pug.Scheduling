@@ -83,19 +83,6 @@ public sealed class SchedulingApiFixture : IAsyncLifetime
 
 	internal static JsonSerializerOptions JsonOptions { get; } = new( JsonSerializerDefaults.Web );
 
-	// Puts a run of the schedule in progress directly in the store (no worker needed): the state in
-	// which run-now is refused.
-	internal Task MarkRunInProgressAsync( string schedule ) =>
-		_scheduleDatabase.ApplicationData.WriteAsync(
-				( session, context ) => session.SetExecutionAsync(
-						context,
-						new Models.ExecutionLease
-						{
-							Run = $"run-in-progress-{Guid.NewGuid():N}", ClaimedBy = "elsewhere/1",
-							Expiry = DateTime.UtcNow.AddMinutes( 2 )
-						} ),
-				schedule );
-
 	public async Task InitializeAsync()
 	{
 		await _scheduleDatabase.InitializeAsync();

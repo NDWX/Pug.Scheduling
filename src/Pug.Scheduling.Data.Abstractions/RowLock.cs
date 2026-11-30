@@ -1,8 +1,8 @@
 namespace Pug.Scheduling.Data.Abstractions
 {
-	// How a schedule read locks the row it returns (IDataSession.GetScheduleAsync,
-	// GetScheduleByActiveRunAsync). A lock is held until the unit of work ends, so the unit can act
-	// on what it read; only a write unit (UnitsOfWork.WriteAsync) may take one.
+	// How a read locks the row it returns (IDataSession.GetScheduleAsync, GetOccurrenceAsync and the
+	// claim's candidate reads). A lock is held until the unit of work ends, so the unit can act on
+	// what it read; only a write unit (UnitsOfWork.WriteAsync) may take one.
 	//
 	// A storage primitive, not policy: which mode a transition uses is decided by its caller. A
 	// provider whose write unit already serializes writers (SQLite's BEGIN IMMEDIATE) takes no row

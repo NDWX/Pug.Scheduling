@@ -9,7 +9,7 @@ Pug.Scheduling is a library. The host embeds two singleton facades: **`ISchedule
 
 The host supplies what the library never chooses for itself:
 
-1. a **store**, migrated (it is the only store: execution leases live on its schedule rows);
+1. a **store**, migrated (it is the only store: execution leases live on its occurrence rows);
 2. an **`ISecurityManager`** that resolves the current caller and decides grants;
 3. an **`IdentifierGenerator`** for schedule and run identifiers;
 4. **authentication** for the HTTP surface, and **logging** (`ILogger<T>`);
@@ -149,8 +149,9 @@ These defaults are copied into each definition and stored with it. Every schedul
   }
   ```
 
-  DbUp records scripts by name, and these names are generic (`Schedule table`, …), so a journal of the store's own avoids colliding with another component's scripts. The tables are plain-named (`schedule`, `scheduleRun`): give the store its own database or schema if the names could clash.
-- **Postgres:** Npgsql enlists in the units' `TransactionScope`s itself; don't turn that off (`Enlist=false`). Several hosts may share one Postgres store: claims lock schedule rows (`for update skip locked`), and the database clock judges every lease.
+  DbUp records scripts by name, and these names are generic (`Schedule store: schedule table`, …), so a journal of the store's own avoids colliding with another component's scripts. The tables are plain-named (`schedule`, `occurrence`, `scheduleRun`): give the store its own database or schema if the names could clash.
+- **One schema version since occurrences became rows (#53).** The packages are pre-release, so the earlier versions 1 to 3 were collapsed into it under new script names; a database created by the earlier scripts must be dropped and recreated.
+- **Postgres:** Npgsql enlists in the units' `TransactionScope`s itself; don't turn that off (`Enlist=false`). Several hosts may share one Postgres store: claims lock occurrence and schedule rows with `for update skip locked`, so concurrent claims pass over each other's rows, and the database clock judges every lease.
 - **SQLite:**
   - Enable WAL once after migrating (`PRAGMA journal_mode=WAL;`; it persists in the file). Every write unit takes the database write lock up front (`BEGIN IMMEDIATE`). In WAL mode, reads block no writer.
   - Writers wait for that lock. Microsoft.Data.Sqlite retries a busy database until the command timeout, `Default Timeout` in the connection string (30 s by default). `PRAGMA busy_timeout` affects only the connection that runs it.
@@ -215,21 +216,21 @@ Routes, relative to each base path. An unauthenticated caller gets **401**; an a
 | `PUT schedules/{identifier}` (body `ScheduleDefinition`) | 200 | 400, 404 |
 | `DELETE schedules/{identifier}` | 200 | 404 |
 | `POST schedules/{identifier}/pause` · `/resume` | 200 | 404 |
-| `POST schedules/{identifier}/run` | 202 (request recorded) | 404; 409 `RunInProgressResultInfo` while a run is in progress |
+| `POST schedules/{identifier}/run` | 202 (manual occurrence recorded) | 404; 409 `RunNowRefusedResultInfo` while paused or while a manual run is pending |
 | `GET schedules/{identifier}/runs?from=&to=` | 200 `ScheduleRun[]` | 404 |
 | `POST executionCoordinator/JobRunClaims` (body `JobRunClaimRequest { Claimant, Worker, JobType }`) | 200 `ClaimedJob`; 204 nothing due | 400 |
 | `POST executionCoordinator/JobRuns/{run}/leaseRenewal?claimant=&worker=` | 200 `bool` (false: claim lost) | 400 |
 | `POST executionCoordinator/JobRuns/{run}/abandonment?claimant=&worker=` | 200 `bool` (false: not held) | 400 |
 | `POST executionCoordinator/JobRuns/{run}/completion?claimant=&worker=` (body `JobRunCompletion { Result, Outcome }`) | 200 | 400; 404 unknown run; 409 claim not held |
 
-The exception mapping is fixed: `ArgumentException` 400 (`BadRequestResultInfo`), `NotAuthorized` 403, `UnknownScheduleException` / `UnknownRunException` 404, `RunInProgressException` / `ClaimNotHeldException` 409. `Pug.Scheduling.Client` maps them back, so remote callers see the same exceptions (401 stays the transport's `AuthenticationException`). The worker management routes are in `scheduling-workers`.
+The exception mapping is fixed: `ArgumentException` 400 (`BadRequestResultInfo`), `NotAuthorized` 403, `UnknownScheduleException` / `UnknownRunException` 404, `RunNowRefusedException` / `ClaimNotHeldException` 409. `Pug.Scheduling.Client` maps them back, so remote callers see the same exceptions (401 stays the transport's `AuthenticationException`). The worker management routes are in `scheduling-workers`.
 
 ## The clock
 
 Every time the facades decide on or record is read from **`ISchedulingClock`** inside the deciding transaction, after its row lock. That covers due-ness, misfire, lease expiry, retry and next-occurrence times, and run and audit timestamps.
 
 - **`DatabaseClock`** (the default `AddScheduling` registers) reads the database's time: Postgres `clock_timestamp()`; SQLite `strftime( …, 'now' )`, which is the SQLite host's own clock. On Postgres, every coordinator host judges leases by one clock, so skew between hosts does not matter.
-- **`TimeProviderClock( TimeProvider )`** is opt-in, for tests (with a fake `TimeProvider`) and single-host deployments. Register it as `ISchedulingClock`, before or after `AddScheduling`. With several hosts, each judges leases by its own clock: a host whose clock runs ahead treats live leases as lapsed and adopts runs that are still executing. `LeaseDuration` must then exceed the skew.
+- **`TimeProviderClock( TimeProvider )`** is opt-in, for tests (with a fake `TimeProvider`) and single-host deployments. Register it as `ISchedulingClock`, before or after `AddScheduling`. With several hosts, each judges leases by its own clock: a host whose clock runs ahead treats live leases as lapsed and puts back occurrences that are still executing. `LeaseDuration` must then exceed the skew.
 - **A registered `TimeProvider` is ignored by the facades.** Only an `ISchedulingClock` registration changes their clock. Workers use a registered `TimeProvider` only to stamp `WorkerInfo.LastPoll`.
 - **Forward jumps:** on any clock, a forward step (an NTP correction on the database server, say) shortens every live lease by the size of the step. Workers time their claims on their own clocks with only a 0.5 s tolerance, so keep `LeaseDuration` comfortably above a renewal's round trip plus any step you expect.
 
@@ -241,7 +242,7 @@ Every time the facades decide on or record is read from **`ISchedulingClock`** i
 | **Scheduler + coordinator, remote workers** | `AddScheduling`, job types; `MapSchedulingEndpoints` and `MapExecutionCoordinatorEndpoints`; a service identity per worker group, granted the coordinator operations on its claimant | worker hosts bind `ExecutionCoordinatorClient` (`scheduling-workers`) and reference no store |
 | **API-only** | `AddScheduling`, job types; `MapSchedulingEndpoints` only, no workers | jobs execute in hosts on the same Postgres store with in-process workers, or in remote workers through a coordinator host |
 
-These combine: several scheduler or coordinator hosts on one Postgres store are safe, because every transition locks the schedule row and judges by the database clock. On SQLite, keep everything in one host.
+These combine: several scheduler or coordinator hosts on one Postgres store are safe, because every transition locks the rows it acts on (the schedule's, then the occurrence's) and judges by the database clock. On SQLite, keep everything in one host.
 
 ## Pitfalls
 
@@ -257,7 +258,7 @@ These combine: several scheduler or coordinator hosts on one Postgres store are 
 - **Cookie authentication on the API.** Its 401 and 403 become redirects, which the clients can't map back to exceptions. Authenticate the endpoints with a bearer or API-key scheme.
 - **Authorizing on the operation alone.** `GET_INFO`, `PAUSE` and `RESUME` are both schedule and worker operations. Match on the resource type as well.
 - **Expecting a `TimeProvider` registration to move the facades' clock.** It doesn't; register `ISchedulingClock`.
-- **`TimeProviderClock` on several hosts.** Skew adopts live runs. Keep `DatabaseClock` unless there is one host.
+- **`TimeProviderClock` on several hosts.** Skew puts back live runs. Keep `DatabaseClock` unless there is one host.
 - **A `LeaseDuration` too short for the workers' network.** Workers renew at least three times per window (`HeartbeatInterval`, capped at a third of the lease less 0.5 s) and give up a claim no renewal confirmed within it, so a lease near the 10 s minimum loses claims to two slow renewals, and the occurrence is executed again.
 - **Coordinator calls without finite timeouts.** Workers do not bound a single completion report, so a coordinator call that hangs holds its worker. Keep the store's timeouts finite (Npgsql's command timeout, 30 s by default; SQLite's busy timeout) and, for remote workers, the transport's (HttpClient, 100 s by default).
 - **Upgrading worker hosts first.** A coordinator older than the worker may send no `ClaimDuration`, which a new worker reads as zero: it fails every run it claims without executing it. Upgrade the scheduler hosts first.

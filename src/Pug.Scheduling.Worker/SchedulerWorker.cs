@@ -337,7 +337,7 @@ namespace Pug.Scheduling.Worker
 				{
 					// One attended job at a time: the next claim waits for this one to finish or
 					// be detached, and for its report to be settled. Polling while the claim is still
-					// held would adopt this very run again (D20).
+					// held would re-take this very occurrence again (D20).
 					// Work executes it, from claim to settled report; the worker only counts it.
 					Interlocked.Increment( ref _activeJobs );
 
@@ -365,9 +365,9 @@ namespace Pug.Scheduling.Worker
 						continue;
 
 					// Otherwise (abandoned, not held, dropped unconfirmed or refused, or failed for an
-					// unusable claim) the schedule row may still name this worker as holder, and the
-					// next claim would adopt the same run straight away (D20). Waiting PollInterval
-					// bounds such self-adoption loops — a claim the worker cannot time, a proxy's 404
+					// unusable claim) the occurrence may still name this worker as holder, and the
+					// next claim would re-take it straight away (D20), as a new run using an attempt.
+					// Waiting PollInterval bounds such self-re-take loops — a claim the worker cannot time, a proxy's 404
 					// read as an unknown run — to one execution per PollInterval at worst. Like the
 					// no-work wait, a state change (resume, a detached handler ending) or the host
 					// stopping cuts it short; the signal is captured now, so only a change after

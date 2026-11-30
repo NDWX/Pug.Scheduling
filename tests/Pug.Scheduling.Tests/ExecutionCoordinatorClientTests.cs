@@ -94,8 +94,11 @@ public class ExecutionCoordinatorClientTests : IClassFixture<SchedulingApiFixtur
 
 		ScheduleInfo schedule = await _scheduler.GetScheduleAsync( identifier );
 
-		Assert.Null( schedule.ExecutionLease );
-		Assert.False( schedule.State.RunRequested );
+		// The manual occurrence concluded and created nothing; the recurrence's own is untouched.
+		OccurrenceInfo next = Assert.Single( schedule.Occurrences );
+
+		Assert.Equal( RunTriggers.Schedule, next.Trigger );
+		Assert.Null( next.Lease );
 	}
 
 	[Fact]

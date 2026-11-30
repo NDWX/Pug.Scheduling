@@ -9,13 +9,15 @@ namespace Pug.Scheduling.Data.Abstractions
 	// IExecutionCoordinator) and never by API consumers (they go through IScheduler).
 	//
 	// Storage primitives only: sessions read, lock and write by identifier, and no member encodes
-	// a rule. Due-ness, adoption, misfire, retry, manual-run rules, run-now refusal and when the
-	// next occurrence may change are all decided by the callers, which compose primitives into
-	// units of work (UnitsOfWork): every provider makes a unit one local transaction. A unit that
-	// acts on what it read locks the row first (RowLock), decides, and writes the decided values.
+	// a rule. Due-ness, the claim, misfire, retry, creating the next occurrence and run-now refusal
+	// are all decided by the callers, which compose primitives into units of work (UnitsOfWork):
+	// every provider makes a unit one local transaction. A unit that acts on what it read locks the
+	// rows first (RowLock), decides, and writes the decided values.
 	//
-	// The execution lease lives on the schedule row (active run, holder, expiry) and is written
-	// only by the execution coordinator's transitions.
+	// A schedule's position is its occurrence rows (docs/design/occurrences.md); each occurrence
+	// holds its own status, attempts, lease and last report, written only by the scheduler's and the
+	// execution coordinator's transitions. A transition that waits for locks takes the schedule's
+	// row before any of its occurrences' rows, so no two transitions wait on each other in a cycle.
 	public interface IDataSession : IApplicationDataSession
 	{
 		// == Clock ==
@@ -29,49 +31,97 @@ namespace Pug.Scheduling.Data.Abstractions
 
 		// == Schedules ==
 
+		// Inserts the schedule row. ScheduleInfo.Occurrences is not stored: occurrences are inserted
+		// with InsertOccurrenceAsync.
 		Task InsertAsync( ScheduleInfo schedule );
 
-		// The schedule, or null when there is none - or, with RowLock.SkipLocked, when another unit
-		// holds its row. rowLock other than None holds the row's lock until the unit of work ends,
-		// so the unit can act on what it read (a write unit only). SQLite takes no row lock in any
-		// mode: its write unit holds the database write lock from its first statement.
+		// The schedule (ScheduleInfo.Occurrences null), or null when there is none - or, with
+		// RowLock.SkipLocked, when another unit holds its row. rowLock other than None holds the
+		// row's lock until the unit of work ends, so the unit can act on what it read (a write unit
+		// only). SQLite takes no row lock in any mode: its write unit holds the database write lock
+		// from its first statement.
 		Task<ScheduleInfo?> GetScheduleAsync( string identifier, RowLock rowLock = RowLock.None );
 
-		// The schedule whose active run is the given run, or null when no schedule has it active
-		// (the run finished, or it and its schedule were deleted). rowLock as for GetScheduleAsync.
-		Task<ScheduleInfo?> GetScheduleByActiveRunAsync( string run, RowLock rowLock = RowLock.None );
-
-		// Lists schedules within a domain, optionally filtered by owner principal (type and
-		// identifier) and/or job type. Never crosses domains.
+		// Lists schedules within a domain (ScheduleInfo.Occurrences null), optionally filtered by
+		// owner principal (type and identifier) and/or job type. Never crosses domains.
 		Task<IEnumerable<ScheduleInfo>> GetSchedulesAsync( string domain, Reference? owner = null, string? jobType = null );
 
-		// Identifiers of at most maximumSchedules enabled, unpaused schedules (of jobType, when not
-		// null) that may have work for holder at now: idle with a run requested or an elapsed next
-		// occurrence, or with an active run whose lease expired or is holder's own. Requested ones
-		// first, then by next occurrence.
-		//
-		// A coarse pre-filter for index use only, mirroring OccurrenceState.Classify in
-		// Pug.Scheduling: it may return candidates that no longer qualify by the time they are
-		// locked, and the caller decides on the locked row.
-		Task<IEnumerable<string>> GetDueCandidatesAsync( DateTime now, string holder, string? jobType, int maximumSchedules );
-
-		// Replaces the schedule's definition columns, its next occurrence, and the row's
-		// lastUpdate stamp (reserved for definition updates).
-		Task UpdateDefinitionAsync( string schedule, ScheduleDefinition definition, DateTime? nextRun, ActionContext<Reference> lastUpdate );
+		// Replaces the schedule's definition columns and the row's lastUpdate stamp (reserved for
+		// definition updates). The occurrences' copies of the job type are written separately
+		// (SetOccurrencesJobTypeAsync), for the occurrences the caller chooses.
+		Task UpdateDefinitionAsync( string schedule, ScheduleDefinition definition, ActionContext<Reference> lastUpdate );
 
 		Task SetPausedAsync( string schedule, bool paused );
 
-		Task SetRunRequestedAsync( string schedule, bool requested );
+		// Sets the schedule's summary of its last finished or skipped run (ScheduleState.LastRun).
+		Task SetLastRunAsync( string schedule, RunSummary lastRun );
 
-		// Sets the schedule's execution lease columns (active run, holder, expiry) to lease, or
-		// clears them when lease is null.
-		Task SetExecutionAsync( string schedule, ExecutionLease? lease );
-
-		// Sets the schedule's occurrence-progress columns to progress.
-		Task SetOccurrenceStateAsync( string schedule, OccurrenceProgress progress );
-
-		// Deletes the schedule's run history, then the schedule.
+		// Deletes the schedule's run history, then its occurrences, then the schedule.
 		Task DeleteAsync( string schedule );
+
+		// == Occurrences ==
+
+		Task InsertOccurrenceAsync( OccurrenceInfo occurrence );
+
+		// The occurrence, or null when there is none - or, with RowLock.SkipLocked, when another unit
+		// holds its row. rowLock as for GetScheduleAsync.
+		Task<OccurrenceInfo?> GetOccurrenceAsync( string identifier, RowLock rowLock = RowLock.None );
+
+		// The occurrences of the given schedules whose status is one of statuses, each schedule's in
+		// scheduled-time order. No lock: a unit that decides on them holds their schedule's row lock,
+		// which every status change and every occurrence insert holds too. Any number of schedules:
+		// the session reads them in batches, within the providers' limits on parameters.
+		Task<IEnumerable<OccurrenceInfo>> GetOccurrencesAsync( IReadOnlyCollection<string> schedules,
+																IReadOnlyCollection<string> statuses );
+
+		// The latest scheduled time among the schedule's occurrences of one of triggers, whatever
+		// their status (concluded ones included), or null when it has none. No lock, as for
+		// GetOccurrencesAsync.
+		Task<DateTime?> GetLatestScheduledForAsync( string schedule, IReadOnlyCollection<string> triggers );
+
+		// The domain, other than excludedDomains, of the oldest work a claim by holder (of jobType,
+		// when not null) may find at now: an IN_PROGRESS occurrence that holder holds comes first;
+		// otherwise the oldest of an IN_PROGRESS occurrence whose lease lapsed (by its expiry) and a due
+		// PENDING occurrence (by its due time). Null when there is none. A plain read; issue #54
+		// replaces this choice with a rotation over the domains.
+		//
+		// The claim's queries (this one and the two candidate reads below) are a coarse pre-filter
+		// mirroring ClaimRules.Decide in Pug.Scheduling, for index use only: an occurrence is
+		// considered only when its schedule is enabled and not paused, and a PENDING one only when
+		// no other occurrence of its schedule is IN_PROGRESS. They may return an occurrence that no
+		// longer qualifies by the time it is locked; the caller decides on the locked rows.
+		//
+		// Their ordering is the claim's priority rule, which lives here rather than in C# because it
+		// decides which row is read and locked: the claiming worker's own claim first; then the older
+		// of a lapsed lease (by its expiry) and a due PENDING occurrence (by its due time) when choosing
+		// a domain; within a domain, the held candidates before the due ones, and due ones by due time.
+		Task<string?> GetClaimDomainAsync( DateTime now, string holder, string? jobType,
+											IReadOnlyCollection<string> excludedDomains );
+
+		// One IN_PROGRESS occurrence of the domain (of jobType, when not null) that holder holds or
+		// whose lease lapsed at now, the held one first, then the oldest expiry; none of excluded.
+		// Null when there is none - or when every such row is held by another unit, with
+		// RowLock.SkipLocked. rowLock holds the returned row's lock until the unit ends.
+		Task<OccurrenceInfo?> GetHeldClaimCandidateAsync( string domain, DateTime now, string holder, string? jobType,
+														IReadOnlyCollection<string> excluded, RowLock rowLock );
+
+		// One PENDING occurrence of the domain (of jobType, when not null) due at now, the oldest due
+		// time first; none of excluded. Null, and rowLock, as for GetHeldClaimCandidateAsync.
+		Task<OccurrenceInfo?> GetDueClaimCandidateAsync( string domain, DateTime now, string? jobType,
+														IReadOnlyCollection<string> excluded, RowLock rowLock );
+
+		// Writes the occurrence's changeable columns as given: status, due time, attempt, run, lease
+		// (holder and expiry), claim time and last report (result and outcome).
+		Task UpdateOccurrenceAsync( OccurrenceInfo occurrence );
+
+		// Sets only the expiry of the occurrence's lease: the heartbeat's write. No index covers the
+		// column, so on Postgres the update stays a heap-only tuple (HOT) update.
+		Task SetLeaseExpiryAsync( string occurrence, DateTime expiry );
+
+		Task DeleteOccurrencesAsync( IReadOnlyCollection<string> identifiers );
+
+		// Sets the copy of the job type (OccurrenceInfo.JobType) on the given occurrences.
+		Task SetOccurrencesJobTypeAsync( IReadOnlyCollection<string> occurrences, string jobType );
 
 		// == Runs ==
 
@@ -83,11 +133,7 @@ namespace Pug.Scheduling.Data.Abstractions
 		// start timestamp.
 		Task<IEnumerable<ScheduleRun>> GetRunsAsync( string schedule, DateTime? from = null, DateTime? to = null );
 
-		// Records the run's terminal state: finished timestamp, worker classification, handler
-		// outcome.
+		// Records the run's terminal state: finished timestamp, result, handler outcome.
 		Task FinishRunAsync( string run, DateTime finished, string result, JobOutcome? outcome );
-
-		// Records the worker that last claimed the run (ScheduleRun.ClaimedBy, an audit field).
-		Task SetRunClaimantAsync( string run, string claimedBy );
 	}
 }

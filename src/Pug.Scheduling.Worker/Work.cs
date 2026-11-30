@@ -416,7 +416,7 @@ namespace Pug.Scheduling.Worker
 		// was sent. The claim is lost — loseClaim stops the run, and the heartbeat ends — when:
 		// - the coordinator answers false (no longer held);
 		// - the lease deadline arrives with no confirmed renewal (lapsed): renewals failed, hung or
-		//   were refused for the whole window, so a peer may already have adopted the run.
+		//   were refused for the whole window, so a peer may already have put the occurrence back.
 		// Any other failure is unconfirmed: logged and retried at the next beat. That includes a
 		// refusal (NotAuthorized): a fail-closed security provider refuses during an outage exactly as
 		// a missing grant does, so it is retried within the lease rather than acted on.
@@ -658,15 +658,15 @@ namespace Pug.Scheduling.Worker
 		// Reports the run's outcome (D29), and returns whether it was recorded. What the coordinator
 		// answers decides what follows:
 		// - recorded: done;
-		// - not held (ClaimNotHeldException, UnknownRunException): the run was adopted, finished or
-		//   deleted; the outcome is dropped;
+		// - not held (ClaimNotHeldException, UnknownRunException): the occurrence was put back or
+		//   claimed again, or the run finished or was deleted; the outcome is dropped;
 		// - anything else, a refusal (NotAuthorized) included: retried every PollInterval until the
 		//   lease deadline, then dropped with an Error. A refusal is retried rather than acted on,
 		//   because a fail-closed security provider refuses during an outage exactly as a missing
 		//   grant does; no claim is released and the worker never pauses.
 		//
-		// The lease deadline ends the retries because past it a peer may adopt the run and refuse the
-		// report (until then a lapsed holder's report is still accepted). TIMED_OUT reports get the same window: the
+		// The lease deadline ends the retries because past it a peer's claim may put the occurrence
+		// back and the report be refused (until then a lapsed holder's report is still accepted). TIMED_OUT reports get the same window: the
 		// coordinator never compares a run with its timeout, so a late report is as good as an
 		// early one. The pump claims nothing while retrying, then waits PollInterval after a
 		// dropped report; a dropped success is remembered by the caller and replayed rather than
@@ -676,7 +676,7 @@ namespace Pug.Scheduling.Worker
 		// PollInterval, the wait is the whole remainder and the attempt after it is the last: the
 		// deadline is not re-read, since a timer may fire a little before the Stopwatch deadline and
 		// the remainder would then read tiny-positive and spin. The first attempt is made even past
-		// the deadline: the coordinator accepts a lapsed holder's report until a peer adopts the run
+		// the deadline: the coordinator accepts a lapsed holder's report until a claim puts the occurrence back
 		// (D23). The host stopping ends the retries at once; a single attempt in flight is bounded
 		// only by the coordinator's own call (the transport's and the store's timeouts), which a
 		// host's shutdown budget must allow for.
@@ -764,7 +764,7 @@ namespace Pug.Scheduling.Worker
 			}
 		}
 
-		// Best effort: releases the claim so a peer adopts the run without waiting for the lease,
+		// Best effort: releases the claim so a peer can claim the occurrence without waiting for the lease,
 		// bounded by AbandonTimeout. A failure only means the lease lapses on its own.
 		private async Task TryAbandonClaimAsync()
 		{
@@ -776,7 +776,7 @@ namespace Pug.Scheduling.Worker
 				_logger.LogInformation(
 						"Worker {Claimant}/{Worker} released its claim on run {Run} of schedule {Schedule}: {Released}.",
 						_options.Claimant, _worker, _job.Context.Run, _job.Context.Schedule,
-						released ? "peers may adopt it now" : "it was no longer held" );
+						released ? "its occurrence is due again now" : "it was no longer held" );
 			}
 			catch( Exception exception )
 			{
@@ -915,10 +915,10 @@ namespace Pug.Scheduling.Worker
 				// A null report means abandoned (claim lost, or host stopping) with no outcome.
 				if( report is null )
 				{
-					// The host is stopping and the claim was not lost: release it, so a peer adopts the
-					// run without waiting out the lease (D27). Only a stopped handler's claim: a
+					// The host is stopping and the claim was not lost: release it, so a peer claims the
+					// occurrence without waiting out the lease (D27). Only a stopped handler's claim: a
 					// detached one is still running, so its claim must lapse rather than let a peer
-					// adopt the run while the old handler still works on it. A claim no longer held has
+					// run the occurrence while the old handler still works on it. A claim no longer held has
 					// nothing to release; a lapsed one is left to its lease.
 					if( finished && cancellation.HostStopping && !cancellation.ClaimLost )
 						await TryAbandonClaimAsync().ConfigureAwait( false );
