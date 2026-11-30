@@ -183,5 +183,5 @@ They follow the same rules as due schedules: a dedicated claim takes them only f
 ## 13. Related work
 
 - **Issue #26** (claims return no job while due schedules remain): this design covers contention between tenants and the "try the next domain" fallback. Issue #26 keeps the `for update skip locked` read of the candidates within a domain.
-- **The occurrence design** (stored occurrences, discussed on 2026-11-22 and set aside): if occurrences become rows, the same domain filter, exclusions, grants and rotation apply to the occurrence table, with an index on `(domain, status, dueAt)`.
+- **The occurrence design** (`docs/design/occurrences.md`, issue #53): occurrences become rows, so the claim reads the `occurrence` table, and the domain filter, exclusions, grants and rotation apply to it, with an index on `(domain, status, dueAt)`. That work comes first, and this design (issue #54) builds on it.
 - **Issue #52** (keeping owed work across a disable): independent of this design.
