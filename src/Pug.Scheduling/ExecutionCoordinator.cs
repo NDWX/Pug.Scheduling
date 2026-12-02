@@ -22,8 +22,8 @@ namespace Pug.Scheduling
 	// for nothing: it locks its candidate occurrence and then the schedule with 'skip locked', and
 	// passes the candidate over when either is held. So no two transitions can wait on each other in
 	// a cycle. Every status change and every occurrence insert holds the schedule's lock, which is
-	// what makes a decision on the schedule's other occurrences (one run at a time, at most one
-	// future occurrence) safe without locking them.
+	// what makes a decision on the schedule's other occurrences (the instance limit, the chain's one
+	// head) safe without locking them. The domain's settings (the instance limit) are a plain read.
 	//
 	// Every transition reads "now" from the ISchedulingClock inside its unit, after the row lock
 	// is held: a wait for a peer's lock must not leave it stale. With the default DatabaseClock all
@@ -183,18 +183,19 @@ namespace Pug.Scheduling
 						.ConfigureAwait( false );
 		}
 
-		// Writes an occurrence that ended (COMPLETED, FAILED or SKIPPED) and creates the schedule's
-		// next occurrence when OccurrenceRules.NextAfter calls for one. The caller holds the schedule's
-		// row lock, under which live was read. Returns the next occurrence's scheduled time, if any.
-		private async Task<DateTime?> ConcludeAsync( IDataSession session, ScheduleInfo schedule, OccurrenceInfo ended,
-													IReadOnlyCollection<OccurrenceInfo> live, DateTime now )
+		// Moves the schedule's chain on from current: creates the schedule's next occurrence when
+		// OccurrenceRules.NextAfter calls for one. Shared by a conclusion (ConcludeAsync) and by the first
+		// claim of an occurrence of a schedule that allows multiple instances (ClaimDecision.AdvancesChain).
+		// The caller holds the schedule's row lock, under which live was read. Returns the next
+		// occurrence's scheduled time, if any.
+		private async Task<DateTime?> AdvanceChainAsync( IDataSession session, ScheduleInfo schedule,
+														OccurrenceInfo current, IReadOnlyCollection<OccurrenceInfo> live,
+														DateTime now )
 		{
-			await session.UpdateOccurrenceAsync( ended ).ConfigureAwait( false );
-
 			DateTime? latest = await session.GetLatestScheduledForAsync( schedule.Identifier, OccurrenceRules.ChainTriggers )
 											.ConfigureAwait( false );
 
-			DateTime? next = OccurrenceRules.NextAfter( schedule, ended, live, latest, now );
+			DateTime? next = OccurrenceRules.NextAfter( schedule, current, live, latest, now );
 
 			if( next is not null )
 				await session.InsertOccurrenceAsync(
@@ -204,6 +205,17 @@ namespace Pug.Scheduling
 							.ConfigureAwait( false );
 
 			return next;
+		}
+
+		// Writes an occurrence that ended (COMPLETED, FAILED or SKIPPED; its Ended set) and moves the
+		// schedule's chain on from it (AdvanceChainAsync). The caller holds the schedule's row lock,
+		// under which live was read. Returns the next occurrence's scheduled time, if any.
+		private async Task<DateTime?> ConcludeAsync( IDataSession session, ScheduleInfo schedule, OccurrenceInfo ended,
+													IReadOnlyCollection<OccurrenceInfo> live, DateTime now )
+		{
+			await session.UpdateOccurrenceAsync( ended ).ConfigureAwait( false );
+
+			return await AdvanceChainAsync( session, schedule, ended, live, now ).ConfigureAwait( false );
 		}
 
 		private static async Task<IReadOnlyCollection<OccurrenceInfo>> GetLiveOccurrencesAsync( IDataSession session,
@@ -300,7 +312,8 @@ namespace Pug.Scheduling
 			OccurrenceInfo candidate =
 				await session.GetHeldClaimCandidateAsync( domain, due, caller.Holder, jobType, excluded, RowLock.SkipLocked )
 							.ConfigureAwait( false ) ??
-				await session.GetDueClaimCandidateAsync( domain, due, jobType, excluded, RowLock.SkipLocked )
+				await session.GetDueClaimCandidateAsync(
+								domain, due, jobType, DomainSettings.DefaultMaximumInstances, excluded, RowLock.SkipLocked )
 							.ConfigureAwait( false );
 
 			if( candidate is null )
@@ -327,16 +340,37 @@ namespace Pug.Scheduling
 			IReadOnlyCollection<OccurrenceInfo> live =
 				await GetLiveOccurrencesAsync( session, schedule.Identifier ).ConfigureAwait( false );
 
-			ClaimDecision decision = ClaimRules.Decide( candidate, schedule, live, jobType, caller.Holder, now );
+			// The domain's instance limit, for the decision; the candidate read applied the same limit as a
+			// pre-filter. A plain read, never locked or skipped: an administrator changing it neither
+			// blocks the claim nor is blocked by it, and the claim acts on the value committed when it read it.
+			int maximumInstances =
+				DomainSettingsRules.Effective( await session.GetDomainSettingsAsync( domain ).ConfigureAwait( false ), domain )
+									.MaximumInstances.Value;
+
+			ClaimDecision decision =
+				ClaimRules.Decide( candidate, schedule, live, jobType, caller.Holder, maximumInstances, now );
 
 			switch( decision.Action )
 			{
 				case ClaimAction.Start:
-					return new CandidateOutcome(
-							candidate.Identifier,
-							await StartRunAsync( session, schedule, candidate, decision.RunTrigger, caller, now )
-								.ConfigureAwait( false ),
-							true, null );
+				{
+					ClaimedJob job = await StartRunAsync( session, schedule, candidate, decision.RunTrigger, caller, now )
+											.ConfigureAwait( false );
+
+					// The first claim of a multi-instance schedule's occurrence moves its chain on now, so the
+					// next occurrence can start while this one runs.
+					if( decision.AdvancesChain )
+					{
+						DateTime? next = await AdvanceChainAsync( session, schedule, candidate, live, now ).ConfigureAwait( false );
+
+						_logger.LogDebug(
+								"Schedule {Schedule} allows multiple instances: the first claim of occurrence {Occurrence} " +
+								"created its next occurrence {NextOccurrence}.",
+								schedule.Identifier, candidate.Identifier, next );
+					}
+
+					return new CandidateOutcome( candidate.Identifier, job, true, null );
+				}
 
 				case ClaimAction.Retake:
 					await AbortRunAsync( session, candidate, now ).ConfigureAwait( false );
@@ -374,7 +408,7 @@ namespace Pug.Scheduling
 
 					DateTime? next = await ConcludeAsync(
 											session, schedule,
-											candidate with { Status = OccurrenceStatuses.Failed, Lease = null }, live, now )
+											candidate with { Status = OccurrenceStatuses.Failed, Lease = null, Ended = now }, live, now )
 										.ConfigureAwait( false );
 
 					_logger.LogWarning(
@@ -401,7 +435,7 @@ namespace Pug.Scheduling
 								.ConfigureAwait( false );
 
 					DateTime? next = await ConcludeAsync(
-											session, schedule, candidate with { Status = OccurrenceStatuses.Skipped }, live, now )
+											session, schedule, candidate with { Status = OccurrenceStatuses.Skipped, Ended = now }, live, now )
 										.ConfigureAwait( false );
 
 					_logger.LogInformation(
@@ -422,7 +456,9 @@ namespace Pug.Scheduling
 										: OccurrenceStatuses.Cancelled;
 
 					await AbortRunAsync( session, candidate, now ).ConfigureAwait( false );
-					await session.UpdateOccurrenceAsync( candidate with { Status = status, Lease = null } ).ConfigureAwait( false );
+					await session.UpdateOccurrenceAsync(
+									candidate with { Status = status, Lease = null, Ended = OccurrenceRules.EndedAt( status, now ) } )
+								.ConfigureAwait( false );
 
 					_logger.LogInformation(
 							"Occurrence {Occurrence} of schedule {Schedule} is {Status}: its run {Run}, held by " +
@@ -445,8 +481,8 @@ namespace Pug.Scheduling
 				default:
 					_logger.LogDebug(
 							"Occurrence {Occurrence} of schedule {Schedule} no longer qualifies for claimant {Claimant} " +
-							"worker {Worker}: claimed by a peer, not due, its schedule's job type changed, or another " +
-							"occurrence of the schedule running.",
+							"worker {Worker}: claimed by a peer, not due, its schedule's job type changed, or the " +
+							"schedule's instance limit reached.",
 							candidate.Identifier, schedule.Identifier, caller.Claimant, caller.Worker );
 
 					return new CandidateOutcome( candidate.Identifier, null, true, null );
@@ -509,7 +545,8 @@ namespace Pug.Scheduling
 								async ( session, context ) =>
 									await session.GetClaimDomainAsync(
 													await context.clock.GetUtcNowAsync( session ).ConfigureAwait( false ),
-													context.holder, context.jobType, context.excludedDomains )
+													context.holder, context.jobType, DomainSettings.DefaultMaximumInstances,
+													context.excludedDomains )
 												.ConfigureAwait( false ),
 								context: new { clock = _clock, holder = caller.Holder, jobType, excludedDomains }
 							).ConfigureAwait( false );
@@ -649,7 +686,8 @@ namespace Pug.Scheduling
 								Status = status,
 								DueAt = now,
 								Attempt = Math.Max( occurrence.Attempt - 1, 0 ),
-								Lease = null
+								Lease = null,
+								Ended = OccurrenceRules.EndedAt( status, now )
 							} )
 						.ConfigureAwait( false );
 
@@ -728,7 +766,8 @@ namespace Pug.Scheduling
 
 			OccurrenceInfo reported = occurrence with
 			{
-				Status = status, DueAt = dueAt, Lease = null, LastResult = result, LastOutcome = outcome
+				Status = status, DueAt = dueAt, Lease = null, LastResult = result, LastOutcome = outcome,
+				Ended = OccurrenceRules.EndedAt( status, now )
 			};
 
 			await session.FinishRunAsync( run, now, result, outcome ).ConfigureAwait( false );

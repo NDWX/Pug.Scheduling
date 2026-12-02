@@ -38,8 +38,14 @@ namespace Pug.Scheduling.Models
 		// The statuses that are not terminal: an occurrence in one of them still owes work.
 		public static IReadOnlyCollection<string> Live { get; } = new[] { Pending, Paused, InProgress, Pausing, Cancelling };
 
+		// The terminal statuses: the occurrence owes no more work, and its status never changes again (but
+		// for enable's revival of a future, never-claimed CANCELLED occurrence). Entering one records
+		// OccurrenceInfo.Ended, from which retention measures the occurrence's age.
+		public static IReadOnlyCollection<string> Terminal { get; } = new[] { Completed, Failed, Cancelled, Skipped };
+
 		// The statuses of an occurrence whose run is under way: it holds a lease, its run can be
-		// renewed and reported, and it counts for "one run of a schedule at a time".
+		// renewed and reported, and it counts toward the schedule's instance limit (one run at a time, or
+		// the domain's DomainSettings.MaximumInstances when the schedule allows multiple instances).
 		public static IReadOnlyCollection<string> Running { get; } = new[] { InProgress, Pausing, Cancelling };
 	}
 }

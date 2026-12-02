@@ -52,7 +52,9 @@ namespace Pug.Scheduling.Abstractions
 		// is created from the new recurrence, as at registration (PAUSED while paused; none while
 		// disabled); an unchanged recurrence keeps them. Occurrences already due, running or waiting
 		// for a retry are kept, and run with the new definition: the job type, payload and timeout
-		// are read from the schedule at each claim. Domain is immutable: a definition carrying a
+		// are read from the schedule at each claim. Turning AllowMultipleInstances on while the
+		// schedule's current occurrence runs creates its next occurrence at once, which may then start
+		// beside it; turning it off stops no run, and new starts wait until none runs. Domain is immutable: a definition carrying a
 		// different value is rejected (the schedule's Owner is not part of the definition and can
 		// never change). Updates the schedule's LastUpdate.
 		Task UpdateDefinitionAsync( string identifier, ScheduleDefinition definition );
@@ -80,7 +82,8 @@ namespace Pug.Scheduling.Abstractions
 		// it does not reach is not inserted. A paused occurrence claimed before always runs and does not
 		// use up the count. The count is needed when the pause was longer than
 		// SchedulerOptions.LongPauseThreshold and anything was missed, or when more occurrences were
-		// missed than SchedulerOptions.MaximumResumeOccurrences; it is ignored when nothing was missed.
+		// missed than the domain's cap (DomainSettings.MaximumResumeOccurrences, 1,000 by default), which
+		// it may not exceed; it is ignored when nothing was missed.
 		// A missing (when needed), negative or too large count is an ArgumentException (400) stating the
 		// pause's length, the threshold and the cap. While disabled, a resume only releases what the
 		// pause held, and needs no count. Resuming a schedule that is not paused changes nothing.
@@ -106,7 +109,9 @@ namespace Pug.Scheduling.Abstractions
 		// due at now, which a worker claims like any other due occurrence. It leaves the schedule's
 		// other occurrences alone, and creates no next occurrence when it concludes. It is retried on
 		// failure like any occurrence. While a run of the schedule is in progress, the manual
-		// occurrence waits for that run to end (one run of a schedule at a time). Throws
+		// occurrence waits for that run to end (one run of a schedule at a time), unless the schedule
+		// allows multiple instances (ScheduleDefinition.AllowMultipleInstances) and fewer than the
+		// domain's DomainSettings.MaximumInstances run. Throws
 		// RunNowRefusedException when the schedule is disabled or paused, or when an earlier manual
 		// occurrence of it is still pending (not yet claimed, or waiting for a retry).
 		Task RunNowAsync( string identifier );

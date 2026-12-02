@@ -38,17 +38,17 @@ namespace Pug.Scheduling
 			new( transitions.ToDictionary( transition => transition.Key, transition => transition.Value ),
 				Array.Empty<OccurrenceCreation>(), Array.Empty<OccurrenceInfo>() );
 
-		// Whether, once transitions apply, a live occurrence of the recurrence (not MANUAL) remains: the
-		// head of the schedule's chain (OccurrenceRules.NextAfter). Without one, the action creates the
+		// Whether, once transitions apply, an occurrence still holds the schedule's chain
+		// (OccurrenceRules.HoldsChain under definition): its head. Without one, the action creates the
 		// next occurrence itself.
-		private static bool ChainHeadRemains( IEnumerable<OccurrenceInfo> live,
+		private static bool ChainHeadRemains( IEnumerable<OccurrenceInfo> live, ScheduleDefinition definition,
 											IReadOnlyDictionary<string, string> transitions ) =>
 			live.Any(
-					occurrence => occurrence.Trigger != RunTriggers.Manual &&
-								OccurrenceStatuses.Live.Contains(
-										transitions.TryGetValue( occurrence.Identifier, out string status )
-											? status
-											: occurrence.Status ) );
+					occurrence => OccurrenceRules.HoldsChain(
+							transitions.TryGetValue( occurrence.Identifier, out string status )
+								? occurrence with { Status = status }
+								: occurrence,
+							definition ) );
 
 		// The first occurrence after now on the recurrence's grid: after latest, the schedule's latest
 		// occurrence of the recurrence (concluded ones included), so an interval keeps its phase; from
@@ -134,12 +134,13 @@ namespace Pug.Scheduling
 		// use up the count; neither does a MANUAL one, nor one scheduled after now, which was never
 		// missed. A count is needed (ArgumentException without one) when the pause (now less
 		// LastPaused's time) was longer than longPauseThreshold and anything was missed, or when more
-		// were missed than maximum. A negative count, or one above maximum, is an ArgumentException;
-		// each message states the pause's length, the threshold and the cap. When nothing was missed, a
-		// count is ignored.
+		// were missed than maximum, the domain's cap (DomainSettings.MaximumResumeOccurrences, as
+		// DomainSettingsRules.Effective gives it). A negative count, or one above maximum, is an
+		// ArgumentException; each message states the pause's length, the threshold and the cap. When
+		// nothing was missed, a count is ignored.
 		//
-		// When no occurrence of the recurrence remains live and none was inserted, the next one after
-		// now is created.
+		// When nothing holds the schedule's chain any more (OccurrenceRules.HoldsChain) and nothing was
+		// inserted, the next one after now is created.
 		public static ManagementChange Resume( ScheduleInfo schedule, IReadOnlyCollection<OccurrenceInfo> live,
 												DateTime? latest, DateTime now, int? count, TimeSpan longPauseThreshold,
 												int maximum )
@@ -187,7 +188,7 @@ namespace Pug.Scheduling
 							$"Resuming this RUN_ALL schedule after a pause of {paused} " +
 							( missed > maximum ? $"that missed more than {maximum} occurrences " : $"that missed {missed} occurrences " ) +
 							$"needs the number of missed occurrences to run, from 0 to {maximum} " +
-							$"(the long-pause threshold is {longPauseThreshold}, the cap {maximum}).",
+							$"(the long-pause threshold is {longPauseThreshold}, the domain's cap {maximum}).",
 							"occurrences" );
 
 				// The oldest missed occurrences that do not run: none without a count (it was not needed,
@@ -205,7 +206,7 @@ namespace Pug.Scheduling
 							.Select( time => new OccurrenceCreation( time, RunTriggers.Misfire, OccurrenceStatuses.Pending ) ) );
 			}
 
-			if( creations.Count == 0 && !ChainHeadRemains( live, transitions ) )
+			if( creations.Count == 0 && !ChainHeadRemains( live, definition, transitions ) )
 			{
 				DateTime? next = NextFromNow( definition.Recurrence, latest, now );
 
@@ -249,8 +250,9 @@ namespace Pug.Scheduling
 		// wait again: PENDING, or PAUSED while paused (OccurrenceRules.StatusFor). This is the one
 		// change of a terminal status: such an occurrence ran nothing, and a disable followed soon by an
 		// enable should not lose it. One whose time has passed stays CANCELLED, so the disabled period
-		// is skipped. When nothing was revived and no occurrence of the recurrence is still live (work
-		// a disable kept), the next one after both latest and now is created on the recurrence's grid.
+		// is skipped. When nothing was revived and nothing holds the schedule's chain any more
+		// (OccurrenceRules.HoldsChain: work a disable kept may), the next one after both latest and now
+		// is created on the recurrence's grid.
 		public static ManagementChange Enable( ScheduleInfo schedule, IReadOnlyCollection<OccurrenceInfo> live,
 												IReadOnlyCollection<OccurrenceInfo> future, DateTime? latest,
 												DateTime now )
@@ -261,9 +263,7 @@ namespace Pug.Scheduling
 			bool paused = schedule.State.Paused;
 
 			List<string> revived =
-				future.Where(
-							occurrence => occurrence.Status == OccurrenceStatuses.Cancelled && occurrence.Run is null &&
-										occurrence.ScheduledFor > now )
+				future.Where( occurrence => OccurrenceRules.IsRevivable( occurrence, now ) )
 					.Select( occurrence => occurrence.Identifier )
 					.ToList();
 
@@ -278,7 +278,7 @@ namespace Pug.Scheduling
 
 			List<OccurrenceCreation> creations = new();
 
-			if( revived.Count == 0 && !ChainHeadRemains( live, transitions ) )
+			if( revived.Count == 0 && !ChainHeadRemains( live, schedule.Definition, transitions ) )
 			{
 				DateTime? next = NextFromNow( schedule.Definition.Recurrence, latest, now );
 

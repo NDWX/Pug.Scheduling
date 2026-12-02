@@ -163,7 +163,8 @@ public sealed class SchedulingApiFixture : IAsyncLifetime
 					{
 						endpoints.MapSchedulingEndpoints( _schedulingOptions ),
 						endpoints.MapExecutionCoordinatorEndpoints( _coordinatorOptions ),
-						endpoints.MapSchedulerWorkerEndpoints( _workerOptions )
+						endpoints.MapSchedulerWorkerEndpoints( _workerOptions ),
+						endpoints.MapSchedulingAdministrationEndpoints()
 					};
 
 					foreach( RouteGroupBuilder group in groups )

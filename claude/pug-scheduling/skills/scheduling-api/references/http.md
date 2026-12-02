@@ -39,13 +39,15 @@ A `ScheduleDefinition`:
   "recurrence": { "cronExpression": "0 7 * * MON", "timeZone": "Australia/Melbourne" },
   "misfirePolicy": { "handling": "FIRE_ONCE", "threshold": "00:30:00" },
   "retryPolicy": { "maximumAttempts": 3, "backoff": "00:05:00" },
-  "timeout": "00:15:00"
+  "timeout": "00:15:00",
+  "allowMultipleInstances": false
 }
 ```
 
 - `payload` is a JSON **string** holding the job's JSON document, not a nested object.
 - For an interval, send `"interval": "01:00:00"` instead of `cronExpression`. Add `"notBefore"` / `"notAfter"` (UTC, with a `Z`) for a window.
 - Omit `misfirePolicy`, `retryPolicy` or `timeout` to get the host's defaults. On `PUT` this **resets** them.
+- `allowMultipleInstances` (default false) lets up to the domain's `maximumInstances` occurrences run at once.
 
 A 400 carries `BadRequestResultInfo`:
 
@@ -64,3 +66,14 @@ A 409 from `run` carries `RunNowRefusedResultInfo`:
 `reason` is `DISABLED`, `PAUSED`, or `MANUAL_PENDING` (an earlier manual run has not been claimed yet, or waits for a retry). On a deleted schedule every action route (`run` included; `PUT` too) answers 409 with `ScheduleDeletedResultInfo`, `{ "schedule": "s-1", "reason": "DELETED" }`; the reason tells it from a refused run-now.
 
 403 and 404 have no body.
+
+## The administration API
+
+What `MapSchedulingAdministrationEndpoints()` serves: a domain's settings. Routes are relative to its base path, `schedulingDomains` by default (`SchedulingAdministrationEndpointOptions.BasePath`). The domain is a query value (URL-encoded), as for `GET schedules?domain=`, so a domain may hold any character, `/` included. The same gate applies (401 without authentication, 403 without a principal, plus the host's policies); the grants are `GET_DOMAIN_SETTINGS` and `SET_DOMAIN_SETTINGS` on the domain.
+
+| Route | Input | Success | Failure |
+|---|---|---|---|
+| `GET {base}/settings?domain=` | `domain` is required | 200 `DomainSettings { domain, maximumInstances, maximumResumeOccurrences, lastUpdate }`; null values are the defaults (3 and 1,000) | 400 (`domain` missing or blank), 403 |
+| `PUT {base}/settings?domain=` | `domain` is required. Body: `DomainSettingsRequest { maximumInstances?, maximumResumeOccurrences? }`; null restores the default | 200 | 400 (`domain` missing or blank; missing body; or a value outside 1–100 / 1–100,000, `requestArgument` `settings`), 403 |
+
+A domain needs no registration, so neither route answers 404 for a domain: one never configured reads back with null values.

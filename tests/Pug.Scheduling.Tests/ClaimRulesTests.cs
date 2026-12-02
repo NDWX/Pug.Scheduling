@@ -7,8 +7,9 @@ namespace Pug.Scheduling.Tests;
 public class ClaimRulesTests
 {
 	private static ClaimDecision Decide( OccurrenceInfo candidate, ScheduleInfo? schedule = null,
-										IReadOnlyCollection<OccurrenceInfo>? live = null, string? jobType = null ) =>
-		ClaimRules.Decide( candidate, schedule ?? Schedule(), live ?? new[] { candidate }, jobType, Holder, Now );
+										IReadOnlyCollection<OccurrenceInfo>? live = null, string? jobType = null,
+										int maximumInstances = DomainSettings.DefaultMaximumInstances ) =>
+		ClaimRules.Decide( candidate, schedule ?? Schedule(), live ?? new[] { candidate }, jobType, Holder, maximumInstances, Now );
 
 	// The action is an object: xunit needs public signatures, and ClaimAction is internal.
 	[Theory]

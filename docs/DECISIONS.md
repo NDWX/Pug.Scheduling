@@ -183,7 +183,7 @@ the marker) — deliberate.
 
 **Amended (#53, D30, user decision):** the `RunRequested` marker is gone. Run-now creates a `MANUAL`
 occurrence, scheduled for and due at now. It is **accepted while a run is in progress** (the manual
-occurrence waits: one run of a schedule at a time), and refused with `RunNowRefusedException`
+occurrence waits: one run of a schedule at a time; amended by D32, the instance limit), and refused with `RunNowRefusedException`
 (`RunNowRefusals`: `PAUSED`, `MANUAL_PENDING` while an earlier manual occurrence is PENDING,
 `DISABLED` reserved; 409 `RunNowRefusedResultInfo`). A manual occurrence is retried like any other,
 has no claim priority (due-time order), never accelerates a pending retry, and its conclusion
@@ -1051,7 +1051,7 @@ keep their earlier meaning until stage 2; schedules cannot be disabled yet (`ena
   `scheduleRun.occurrence` is the lookup (run → occurrence by primary keys).
 - **Locks:** schedule row, then occurrence row, for every waiting transition; every status change and
   every occurrence insert holds the schedule's lock, which makes decisions on the schedule's other
-  occurrences (one run at a time, one live head of the chain) safe without locking them. The claim never
+  occurrences (one run at a time, one live head of the chain; both amended by D32) safe without locking them. The claim never
   waits: per attempt (one write unit each, up to `ClaimCandidates`) it reads one candidate with
   `limit 1 … for update skip locked`, excluding those already tried, then locks the schedule with
   `SkipLocked`; a held schedule or a failing candidate is logged and excluded (D23's isolation kept).
@@ -1083,8 +1083,8 @@ keep their earlier meaning until stage 2; schedules cannot be disabled yet (`ena
   backoff after the n-th claim is `Backoff × 2^(n−1)`, as before.
 - **Report (`ReportRules.Next`):** success ⇒ COMPLETED; failure with an attempt left ⇒ PENDING, due
   now + backoff; otherwise FAILED. A conclusion creates the next occurrence (`OccurrenceRules.NextAfter`).
-  The recurrence's occurrences form one chain per schedule with one live head: nothing is created while
-  another live non-MANUAL occurrence exists (it is the head: after a recurrence change, the new
+  The recurrence's occurrences form one chain per schedule with one live head (amended by D32:
+  `OccurrenceRules.HoldsChain`): nothing is created while another live non-MANUAL occurrence exists (it is the head: after a recurrence change, the new
   recurrence's first ends the old chain, whether it is still future or already due), after a MANUAL one
   (it is outside the chain: continuing from it would fork the chain and shift an interval's grid), or
   past `NotAfter`. Otherwise the chain continues after its **latest** scheduled time, concluded
@@ -1122,6 +1122,17 @@ keep their earlier meaning until stage 2; schedules cannot be disabled yet (`ena
 - `ixOccurrenceInProgress` became `ixOccurrenceRunning`, over IN_PROGRESS, PAUSING and CANCELLING;
 - delete is soft; the hard `DeleteAsync` storage primitive stays for retention and tests.
 
+**Amended (#53 stage 3, D32):**
+- "one run at a time" became the schedule's **instance limit**: still one run at a time by default,
+  up to the domain's `DomainSettings.MaximumInstances` for a schedule with `AllowMultipleInstances`;
+  the due read's `not exists` running-sibling pre-filter applies to single-instance occurrences, and a
+  count of running siblings against `@maximumInstances` to multi-instance ones;
+- "nothing is created while another live non-MANUAL occurrence exists" became
+  `OccurrenceRules.HoldsChain`: for a multi-instance schedule only a never-claimed occurrence holds
+  the chain, and its first claim creates the next occurrence;
+- the known cost "concluded occurrences accumulate until stage 3's retention" is resolved by the
+  opt-in retention (D32).
+
 ## D31 — The management actions on occurrence rows (#53, stage 2)
 
 Stage 2 gives pause, resume, delete and the new enable and disable the behaviour of
@@ -1132,7 +1143,7 @@ of issue #17. A design pass found contradictions and gaps in 8.1–8.4 and 8.7; 
 - **Statuses.** `OccurrenceStatuses` gains PAUSED, PAUSING, CANCELLING and CANCELLED. `Live` is
   PENDING, PAUSED, IN_PROGRESS, PAUSING, CANCELLING; `Running` (IN_PROGRESS, PAUSING, CANCELLING) is
   what holds a lease, renews and reports (`OccurrenceRules.IsHeldBy`), and counts for one run of a
-  schedule at a time.
+  schedule at a time (amended by D32: the schedule's instance limit).
 - **Invariants**, kept by every management action under the schedule's lock
   (`ManagementRules`): paused ⇒ no PENDING or IN_PROGRESS; not paused ⇒ no PAUSED or PAUSING;
   enabled and not deleted ⇒ no CANCELLING (a delete leaves the enabled flag as it was); deleted ⇒
@@ -1178,7 +1189,8 @@ of issue #17. A design pass found contradictions and gaps in 8.1–8.4 and 8.7; 
     resumed on 14 December at 08:00, `occurrences=1` runs 7 December.
   - A count is required when the pause (resume time less `LastPaused`'s time) exceeds
     `SchedulerOptions.LongPauseThreshold` (7 days) and anything was missed, or when more were missed
-    than `SchedulerOptions.MaximumResumeOccurrences` (1,000; stage 3's per-domain setting replaces it).
+    than `SchedulerOptions.MaximumResumeOccurrences` (1,000; stage 3's per-domain setting replaces it,
+    and the option is removed: see D32).
     A count given when nothing was missed is ignored. A missing (when required), negative or too large
     count is an `ArgumentException` (400, parameter `occurrences`) stating the pause's length, the
     threshold and the cap.
@@ -1228,6 +1240,138 @@ of issue #17. A design pass found contradictions and gaps in 8.1–8.4 and 8.7; 
   out. Schema version 1 edited in place (unreleased): `schedule.lastPaused`, `lastEnabled`, `deleted`;
   `ixOccurrenceRunning`.
 
+**Amended (#53 stage 3, D32):**
+- the resume cap is the domain's `DomainSettings.MaximumResumeOccurrences` (1,000 by default, from 1
+  to 100,000), read in the resume's unit; `SchedulerOptions.MaximumResumeOccurrences` is removed;
+- `Running` counts toward the schedule's instance limit (one, or the domain's maximum for a
+  multi-instance schedule) rather than for "one run of a schedule at a time";
+- `ManagementRules`' chain-head check (enable, resume) is `OccurrenceRules.HoldsChain`, so under
+  `AllowMultipleInstances` a running occurrence no longer counts as the head;
+- a status change records the occurrence's end (`SetOccurrenceStatusAsync( ids, status, ended )`);
+  enable's revival of a CANCELLED occurrence clears it.
+
+## D32 — Several instances, per-domain settings and retention (#53, stage 3)
+
+Stage 3 of issue #53 delivers the rest of the occurrence design (`docs/design/occurrences.md`,
+sections 4.3, 5 rule 3, 6 "Instances" and 12; the resolutions are its section 17). The approved plan
+decided the shape; the user decided the retention trigger, what "older than" measures, the deleted
+schedules' own retention period and the separate administration facade (marked below).
+
+- **Several instances.** `ScheduleDefinition.AllowMultipleInstances` (false by default).
+  - **Who holds the chain** is one rule, `OccurrenceRules.HoldsChain( occurrence, definition )`: live,
+    not MANUAL, and (flag off) any live status or (flag on) never claimed. It replaces the separate
+    checks of `NextAfter`, `ManagementRules`' chain head and the definition update.
+  - **Invariant:** a next occurrence is created only by a transition after which nothing holds the
+    chain, always after the chain's latest scheduled time.
+  - **The chain advances** at a conclusion, a skip or an exhaust, as before, and, with the flag on, at
+    the first claim of an occurrence of the recurrence: `ClaimRules.Decide` sets
+    `ClaimDecision.AdvancesChain` on a `Start` of a never-claimed non-MANUAL occurrence, and the
+    coordinator runs the creation step a conclusion uses (`AdvanceChainAsync`, shared). A RUN_ALL
+    backlog is worked through concurrently.
+  - **The instance limit** at the claim: running others (IN_PROGRESS, PAUSING, CANCELLING, MANUAL
+    ones included) at or above the limit (1, or the domain's `MaximumInstances` with the flag on) ⇒
+    `PassOver`. A lowered limit stops no run; it only refuses new starts until fewer run. The domain's
+    settings are read once per claim unit, a plain read, never skip-locked.
+  - **Toggling** (plan decision): turned on by a definition update while the current occurrence runs,
+    `DefinitionRules.Update` moves the chain on at once (`NextAfter` with no current occurrence) when
+    nothing holds it, so concurrency starts now rather than after the run. Turned off, nothing is
+    created and nothing stopped; the next occurrence waits until no run is left.
+  - **Pre-filter:** `occurrence.allowMultipleInstances` is copied from the schedule like `domain` and
+    `jobType`; `SetOccurrencesJobTypeAsync` became `SetOccurrenceCopiesAsync`, rewriting both copies
+    on every occurrence a definition update keeps that can become live: the live ones and the
+    revivable ones (`OccurrenceRules.IsRevivable`: CANCELLED, never claimed, scheduled after now),
+    since a revived occurrence with an old job type would never be claimed and would stall the chain
+    (found in review). Both claim reads, the domain choice and the due read, keep the `not exists`
+    running sibling for single-instance occurrences and, for multi-instance ones, compare the count of
+    running siblings with `coalesce( (select d.maximumInstances from domainSettings d where d.domain =
+    o.domain), @defaultMaximumInstances )`, the caller passing `DomainSettings.DefaultMaximumInstances`.
+    The pre-filter thus mirrors the rule exactly: a domain whose due work is all at its limit is never
+    chosen (a coarser first version let such a domain use up the claim's `ClaimCandidates`, found in
+    review). The coordinator still reads the settings and passes the effective limit to
+    `ClaimRules.Decide`, the authority.
+  - **Unchanged:** `ReportRules`; run now (one MANUAL PENDING or PAUSED occurrence); re-take,
+    put-back and finish; the worker's replay of unrecorded successes, keyed by
+    `( Schedule, ScheduledFor )`, which is unique per occurrence; D20's re-take, because the held read
+    runs first.
+- **Per-domain settings.** The `domainSettings( domain, maximumInstances, maximumResumeOccurrences,
+  lastUpdate )` table; a null column or a missing row means the default.
+  - **Defaults are constants** on the `DomainSettings` model (plan decision): 3 instances and 1,000
+    resume occurrences, since every host sharing a store must agree on them, as on the clock.
+    `SchedulerOptions.MaximumResumeOccurrences` is removed; `LongPauseThreshold` stays a host option.
+  - **Bounds** (plan decision): `MaximumInstances` 1 to 100; `MaximumResumeOccurrences` 1 to 100,000
+    (`DomainSettingsRules.Validate`; `ArgumentException`, 400, parameter `settings`).
+    `DomainSettingsRules.Effective` fills the defaults in.
+  - **Storage:** `IDataSession.GetDomainSettingsAsync( domain )` (plain read) and
+    `SetDomainSettingsAsync( settings )`, one upsert statement (`insert … on conflict (domain) do
+    update`) on both providers.
+  - **Facade** (user decision): `ISchedulingAdministration` (`GetDomainSettingsAsync`,
+    `SetDomainSettingsAsync( DomainSettings )`), implemented by `SchedulingAdministration :
+    SchedulerBase` and registered by `AddScheduling`. Security operations
+    `AdministrationSecurityOperations.GetDomainSettings`/`SetDomainSettings` (`GET_DOMAIN_SETTINGS`,
+    `SET_DOMAIN_SETTINGS`) on `SecurityObjectTypes.SchedulingDomain` (`SCHEDULING_DOMAIN`), qualified by
+    the domain; no owner rule. A domain never configured reads back with null values; no domain is
+    unknown, so nothing answers 404.
+  - **HTTP:** `MapSchedulingAdministrationEndpoints( SchedulingAdministrationEndpointOptions )`,
+    `GET` and `PUT {base}/settings?domain=`, base path `ApiBasePaths.SchedulingDomains`
+    (`schedulingDomains`); the PUT body is `DomainSettingsRequest` (WebApi.Models); the same
+    `ApiAccess` gate and `FacadeResults` translation as every API. Client:
+    `SchedulingAdministrationClient`, failures through `ApiFailures`. The domain is a query value, as
+    in `GET schedules?domain=`, not a route segment: ASP.NET Core does not decode an escaped `/` in a
+    route value, so a domain holding `/` could not be addressed. A missing or blank domain is 400.
+  - **Resume:** `ManageAsync` reads the domain's settings inside its unit and passes the effective cap
+    to `ManagementRules.Resume`.
+- **Retention.**
+  - **Trigger** (user decision): `IScheduleRetention.RemoveExpiredAsync( CancellationToken )`,
+    implemented by `ScheduleRetention`, and an opt-in hosted service registered by
+    `AddScheduleRetention( ScheduleRetentionOptions )` that sweeps at start-up and then `Interval` after
+    each sweep ends. In-process only: no route and no security operation.
+  - **Options:** `ScheduleRetentionOptions { RetentionPeriod = 30 days, DeletedScheduleRetentionPeriod
+    = 90 days, Interval = 1 hour }` (plan decision), with `Validate()`: both periods at least 1 day, the
+    interval positive and within `TimerBounds`.
+  - **Age** (user decision): measured from when the occurrence ended, the new `occurrence.ended`
+    column, set when it enters `OccurrenceStatuses.Terminal` (COMPLETED, FAILED, CANCELLED, SKIPPED).
+    The C# callers decide it (`OccurrenceRules.EndedAt`): `UpdateOccurrenceAsync` writes
+    `OccurrenceInfo.Ended`, `SetOccurrenceStatusAsync( ids, status, ended )` takes it; enable's revival
+    clears it.
+  - **One sweep:** a plain read pages through the schedules with occurrences that ended before the
+    cutoff (`GetSchedulesWithEndedOccurrencesAsync`, identifier order, so a schedule that keeps rows is
+    read once per sweep); per schedule, batches of 500. Each batch is decided first on a plain read of
+    the ended occurrences older than the cutoff and the chain's latest time (`RetentionRules.Removable`);
+    only when it finds something removable does a write unit lock the schedule (`RowLock.Wait`), read
+    and decide again, then `DeleteRunsAsync( occurrenceIds )` and `DeleteOccurrencesAsync`. So a
+    schedule whose old rows are all kept is never locked (found in review). The rows a batch keeps are
+    excluded from the next batches (`GetEndedOccurrencesAsync( …, excluded, limit )`), so kept rows at
+    the head of the order never hide removable ones. One schedule's failure is logged at Error with its
+    identifier and the sweep moves on; cancellation ends it.
+  - **Never removed:** live occurrences; the chain's latest non-MANUAL occurrence (removing it would
+    let `NextAfter`, enable or a RUN_ALL resume re-create a removed `( Schedule, ScheduledFor )` and run
+    its work again); future, never-claimed CANCELLED occurrences (enable revives them); the
+    schedule's `LastRun`, on the schedule row.
+  - **Deleted schedules** (user decision: their own retention period): a second step pages through the
+    deleted schedules (`GetDeletedSchedulesAsync`); one deleted before the deleted-schedule cutoff is,
+    decided first on a plain read of its live occurrences and then again under its lock
+    (`RetentionRules.ScheduleRemovable`: nothing live, a CANCELLING run keeping it), removed with all its runs and occurrences by the
+    existing `DeleteAsync`. How long ago it was deleted is read from `ScheduleState.Deleted` in C#, not
+    filtered in SQL: the mark is stored as JSON. Design section 4.2 is amended (section 17).
+- **Schema:** the collapsed version 1, under new script names (`Schedule store, stage 3: …`) on both
+  providers: `schedule.allowMultipleInstances` (not null, default false) and `ixScheduleDeleted`
+  (`identifier`, where `deleted is not null`); `occurrence.allowMultipleInstances` and
+  `occurrence.ended` with `ixOccurrenceEnded (schedule, ended) where ended is not null`;
+  `ixScheduleRunOccurrence` on `scheduleRun(occurrence)`; the `domainSettings` table. A database
+  created by earlier scripts must be dropped and recreated. Heartbeats stay HOT updates: `leaseExpiry`
+  is still in no index.
+- **Verified plans** (Postgres 17, generic plans, 2,000 schedules × 50 occurrences; SQLite
+  `EXPLAIN QUERY PLAN`): the due read stays on `ixOccurrenceDue (domain, dueAt)` (or
+  `ixOccurrenceJobTypeDue`) under `LockRows` with `limit 1`, both sibling subqueries
+  `ixOccurrenceSchedule` index-only probes, the domain's limit a one-row `domainSettings` lookup
+  evaluated only for multi-instance candidates; the domain choice on `ixOccurrenceOldestDue`, with the
+  same subqueries; one
+  schedule's ended occurrences on `ixOccurrenceEnded (schedule = ?, ended < ?)` (an index on `ended`
+  alone was planned as a scan of every ended row, hence the schedule first); runs by occurrence on
+  `ixScheduleRunOccurrence`; deleted schedules on `ixScheduleDeleted`. The candidate-schedule read
+  walks `ixOccurrenceSchedule` in schedule order with `ended` as a filter; acceptable for a
+  background sweep.
+
 ## Verification conventions
 
 Completion gate: `dotnet build Pug.Scheduling.slnx -warnaserror -m:1` clean **and**
@@ -1275,10 +1419,16 @@ Docker run `--filter "Category!=Postgres"`. The HTTP/API suites stay on SQLite.
 - **Occurrences stored as rows (#53, stage 1)** — the `occurrence` table, claim/report/run-now/definition
   update on occurrence rows, schema collapsed to version 1 (D30) — **implemented, awaiting review**.
   Stage 2 (pause/resume/disable/enable/soft delete) and stage 3 (instances, per-domain settings,
-  retention) follow.
+  retention) followed (D31, D32).
 - **Management actions on occurrence rows (#53, stage 2)** — pause, resume (RUN_ALL insertion and
   count), enable, disable, soft delete, registration state, rule 3 and the PAUSING/CANCELLING report
   rows (D31) — **implemented, awaiting review**.
+- **Several instances, per-domain settings and retention (#53, stage 3)** — `AllowMultipleInstances`
+  and `OccurrenceRules.HoldsChain`, the instance limit and the chain's advance at a first claim, the
+  `domainSettings` table with `ISchedulingAdministration` (facade, endpoints, client), the resume cap
+  from the domain, opt-in retention of ended occurrences and deleted schedules (D32) — **implemented,
+  awaiting review**. Issue #53 is complete once stages 1 to 3 are merged. Next: issue #54 (the domain
+  rotation and exclusions, extending `domainSettings`).
 - **Phase 1 COMPLETE.** Carry-over: webhook dispatch (D14, superseded by D19: a webhook is now a
   handler) still deferred.
 - **Phase 2** `Pug.ReportConfigurations` (sub-phases 2a–2e, same shape as this repo).

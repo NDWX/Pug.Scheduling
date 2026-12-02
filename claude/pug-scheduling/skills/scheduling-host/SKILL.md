@@ -1,11 +1,11 @@
 ---
 name: scheduling-host
-description: Use when hosting Pug.Scheduling's scheduler and execution coordinator in an application, i.e. wiring AddScheduling with SchedulerOptions and ExecutionCoordinatorOptions and an IdentifierGenerator, the SQLite or Postgres store and its DbUp migration in group order (RunGroupOrder, WAL), ISecurityManager and the grants (owner rule, CREATE_ON_BEHALF, claimant-qualified coordinator operations, worker management), schedulable job types and payload validators, MapSchedulingEndpoints / MapExecutionCoordinatorEndpoints with base paths and authorization policies and their status codes, the scheduling clock (DatabaseClock, TimeProviderClock), or choosing a topology (all-in-one, remote workers, API-only).
+description: Use when hosting Pug.Scheduling's scheduler and execution coordinator in an application, i.e. wiring AddScheduling with SchedulerOptions and ExecutionCoordinatorOptions and an IdentifierGenerator, the SQLite or Postgres store and its DbUp migration in group order (RunGroupOrder, WAL), ISecurityManager and the grants (owner rule, CREATE_ON_BEHALF, claimant-qualified coordinator operations, worker management), schedulable job types and payload validators, MapSchedulingEndpoints / MapExecutionCoordinatorEndpoints / MapSchedulingAdministrationEndpoints with base paths and authorization policies and their status codes, retention of the store (AddScheduleRetention, ScheduleRetentionOptions, IScheduleRetention), the domain settings grants (GET_DOMAIN_SETTINGS, SET_DOMAIN_SETTINGS), the scheduling clock (DatabaseClock, TimeProviderClock), or choosing a topology (all-in-one, remote workers, API-only).
 ---
 
 # Hosting Pug.Scheduling
 
-Pug.Scheduling is a library. The host embeds two singleton facades: **`IScheduler`** (manage schedules) and **`IExecutionCoordinator`** (the only surface workers use to claim, renew, abandon and complete runs). Neither executes anything; workers do (see `scheduling-workers`). For the model and its guarantees see `scheduling-concepts`; for calling `IScheduler` see `scheduling-api`.
+Pug.Scheduling is a library. The host embeds three singleton facades: **`IScheduler`** (manage schedules), **`ISchedulingAdministration`** (a domain's settings) and **`IExecutionCoordinator`** (the only surface workers use to claim, renew, abandon and complete runs), and optionally **retention** of the store. Neither executes anything; workers do (see `scheduling-workers`). For the model and its guarantees see `scheduling-concepts`; for calling `IScheduler` see `scheduling-api`.
 
 The host supplies what the library never chooses for itself:
 
@@ -19,10 +19,10 @@ The host supplies what the library never chooses for itself:
 
 | Package | For |
 |---|---|
-| `Pug.Scheduling.DependencyInjection` | `AddScheduling`, `AddSchedulableJobType`, `AddJobPayloadValidator<T>`. Brings in `Pug.Scheduling` (the facades, the clocks, `ResourceQualifiers`), `Pug.Scheduling.Abstractions` and `Pug.Scheduling.Models` |
+| `Pug.Scheduling.DependencyInjection` | `AddScheduling`, `AddScheduleRetention`, `AddSchedulableJobType`, `AddJobPayloadValidator<T>`. Brings in `Pug.Scheduling` (the facades, the clocks, `ResourceQualifiers`), `Pug.Scheduling.Abstractions` and `Pug.Scheduling.Models` |
 | `Pug.Scheduling.Data.Postgres` or `Pug.Scheduling.Data.SQLite` | The store, `DapperData` |
 | The engine's ADO.NET provider | `Npgsql`, or `Microsoft.Data.Sqlite` (the full package: the SQLite store references only `Microsoft.Data.Sqlite.Core`, so the host supplies the native bundle) |
-| `Pug.Scheduling.WebApi` | `MapSchedulingEndpoints`, `MapExecutionCoordinatorEndpoints`. Skip it for in-process-only use |
+| `Pug.Scheduling.WebApi` | `MapSchedulingEndpoints`, `MapExecutionCoordinatorEndpoints`, `MapSchedulingAdministrationEndpoints`. Skip it for in-process-only use |
 | `Pug.Scheduling.Worker.DependencyInjection` | Workers in this process (`scheduling-workers`) |
 | `Pug.Scheduling.Worker.WebApi` | `MapSchedulerWorkerEndpoints`, only where workers run (`scheduling-workers`) |
 | `Pug.Application.Security` | `SecurityManager`, unless you have your own `ISecurityManager`. The library references `Pug.Application.Security.Abstractions` 3.1.0 |
@@ -68,7 +68,10 @@ builder.Services.AddScheduling( new GuidIdentifierGenerator() );
 builder.Services.AddSchedulableJobType( "report" );
 builder.Services.AddJobPayloadValidator<ReportPayloadValidator>( "report" );   // also marks "report" schedulable
 
-// 5. Optional: workers in this process (scheduling-workers)
+// 5. Optional: retention (ended occurrences after 30 days, deleted schedules after 90)
+builder.Services.AddScheduleRetention();
+
+// 6. Optional: workers in this process (scheduling-workers)
 builder.Services.AddScheduledJobHandler<ReportJobHandler>( "report" );
 builder.Services.AddSchedulingWorkers( new WorkerOptions { Workers = 2 } );
 
@@ -81,6 +84,7 @@ app.UseAuthorization();
 
 app.MapSchedulingEndpoints();             // schedules/…
 app.MapExecutionCoordinatorEndpoints();   // executionCoordinator/…, only for workers in other processes
+app.MapSchedulingAdministrationEndpoints();   // schedulingDomains/settings?domain=…
 
 app.Run();
 
@@ -96,7 +100,7 @@ sealed class GuidIdentifierGenerator : IdentifierGenerator
 
 `AddScheduling( IdentifierGenerator identifierGenerator, SchedulerOptions options = null, ExecutionCoordinatorOptions coordinatorOptions = null )` registers, each with `TryAdd` (a registration made before it wins):
 
-- `IScheduler` (`Scheduler`) and `IExecutionCoordinator` (`ExecutionCoordinator`), singletons;
+- `IScheduler` (`Scheduler`), `ISchedulingAdministration` (`SchedulingAdministration`) and `IExecutionCoordinator` (`ExecutionCoordinator`), singletons;
 - `IJobTypeRegistry`, fed by `AddSchedulableJobType` / `AddJobPayloadValidator<T>` in either order;
 - `ISchedulingClock` as `DatabaseClock` (see "The clock").
 
@@ -109,10 +113,10 @@ It needs `IApplicationData<IDataSession>`, `ISecurityManager` and logging alread
 | `DefaultMisfirePolicy` | `FIRE_ONCE`, threshold 5 min | Used when `Definition.MisfirePolicy` is null |
 | `DefaultRetryPolicy` | `MaximumAttempts = 3`, `Backoff = 1 min` | Used when `Definition.RetryPolicy` is null |
 | `MinimumMisfireThreshold` | 15 s | The floor for every `MisfirePolicy.Threshold`, including the default's. Whole seconds, not negative. Stops a too-small threshold from turning every claim into a misfire (under `SKIP`, skipping nearly every occurrence) |
-| `MinimumMisfireThreshold` | 15 s | The floor for every `MisfirePolicy.Threshold`, the default's included. Whole seconds, not negative. Stops a too-small threshold from turning every claim into a misfire (under `SKIP`, skipping nearly every occurrence) |
 | `LongPauseThreshold` | 7 days | A `RUN_ALL` schedule resumed after a longer pause runs only as many missed occurrences as the caller says (`ResumeAsync`'s `occurrences`). Positive |
-| `MaximumResumeOccurrences` | 1,000 | The most missed occurrences a `RUN_ALL` resume inserts, and the largest count it accepts; more missed needs a count. At least 1 |
 | `DefaultTimeout` | 10 min | Used when `Definition.Timeout` is zero (a negative timeout is refused). At least 5 s; above `TimerBounds.Maximum` (2^32−2 ms, about 49.7 days) the `Scheduler` constructor throws `ArgumentException` |
+
+The limits that every host sharing a store must agree on are not host options but **per-domain settings** stored in it (`DomainSettings`, managed through `ISchedulingAdministration`; see `scheduling-api`): how many instances of a multi-instance schedule run at once (default 3) and the most missed occurrences a `RUN_ALL` resume runs (default 1,000).
 
 These defaults are copied into each definition and stored with it. Every schedule duration must be **whole seconds**; the `Scheduler` constructor throws `ArgumentException` for a default that is not, for a `DefaultMisfirePolicy` threshold below `MinimumMisfireThreshold`, or for a `DefaultTimeout` under 5 s. Definitions need an interval of at least 1 s and, when specified, a timeout of at least 5 s.
 
@@ -160,6 +164,20 @@ These defaults are copied into each definition and stored with it. Every schedul
   - `Microsoft.Data.Sqlite` 10.0.0 brings `SQLitePCLRaw.lib.e_sqlite3` 2.1.11, which NuGet flags as vulnerable (NU1903). Reference a newer `SQLitePCLRaw.bundle_e_sqlite3` (3.0.3 or later) explicitly.
   - **SQLite is single-host.** Its clock is its host's clock (see "The clock"), and all writers share one lock. Use Postgres when several hosts share a store.
 
+## Retention
+
+Without retention the store keeps every ended occurrence and run, and every deleted schedule, for good. `AddScheduleRetention( ScheduleRetentionOptions options = null )` opts in: it registers `IScheduleRetention` (`ScheduleRetention`) and a hosted service that sweeps at start-up and then `Interval` after each sweep ends. A failed sweep is logged at Error and tried again after the interval.
+
+| `ScheduleRetentionOptions` | Default | Notes |
+|---|---|---|
+| `RetentionPeriod` | 30 days | Ended occurrences (`OccurrenceInfo.Ended`: `COMPLETED`, `FAILED`, `CANCELLED`, `SKIPPED`) older than this go, with their runs. At least 1 day |
+| `DeletedScheduleRetentionPeriod` | 90 days | A deleted schedule goes, with everything it had, this long after its delete, once nothing of it is live (a run finishing as `CANCELLING` keeps it). At least 1 day |
+| `Interval` | 1 hour | Between sweeps. Positive, within `TimerBounds.Maximum` |
+
+- **Never removed:** live occurrences; each schedule's latest occurrence of the recurrence (every later occurrence follows it, so removing it would let a removed time be re-created and run again); a future `CANCELLED` occurrence never claimed (an enable revives it); the schedule's `State.LastRun`.
+- **In-process only:** no route and no grant. Several hosts on one store may each run it; they wait on each other's schedule locks.
+- **Your own trigger instead:** resolve `IScheduleRetention` (or construct `ScheduleRetention`) and call `RemoveExpiredAsync( cancellationToken )`, for example from a job of your own. Each sweep works in small transactions, one per schedule and batch of 500, and locks a schedule only when a plain read first shows something of it can go. One schedule's failure is logged at Error and the sweep moves on.
+
 ## Security: `ISecurityManager` and grants
 
 The facades and the worker management endpoints ask `ISecurityManager.CurrentPrincipal.IsAuthorizedAsync( context, operation, NounQualifier resource, purpose )`. A refusal throws `NotAuthorized` (`Pug.Application.Security`), which is 403 over HTTP.
@@ -182,6 +200,7 @@ What is checked (constants in `Pug.Scheduling.Abstractions`: `SecurityOperations
 | Register for another owner | `CREATE_ON_BEHALF` | `{ Domain = definition's, Type = owner.Type, Identifier = owner.Identifier }` | the owner is omitted or is the caller. There is no `CREATE` operation: registering for oneself needs no grant |
 | Claim, renew, abandon, complete | `CLAIM_JOBS`, `RENEW_CLAIM`, `ABANDON_CLAIM`, `REPORT_COMPLETION` | `{ Type = "EXECUTION_COORDINATOR", Identifier = claimant }`, no domain | `CurrentPrincipal` is null |
 | Worker management | `GET_INFO`, `PAUSE`, `RESUME` | `{ Type = "SCHEDULER_WORKER", Identifier = claimant }`, no domain | never; no owner rule |
+| Read or set a domain's settings | `GET_DOMAIN_SETTINGS`, `SET_DOMAIN_SETTINGS` (`AdministrationSecurityOperations`) | `{ Domain, Type = "SCHEDULING_DOMAIN" }` | never; no owner rule |
 
 - **Coordinator grants are qualified by the claimant** being acted as, so one worker group's credentials cannot claim or complete runs as another's. Grant each remote worker host's service principal the four operations on its own claimant(s) (`scheduling-workers`).
 - **Decide on `( resource.Type, operation )`, never on the operation alone.** `GET_INFO`, `PAUSE` and `RESUME` exist for both `SCHEDULE` and `SCHEDULER_WORKER`, and `CREATE_ON_BEHALF` arrives with the owner's type (`USER`, …) as its resource type.
@@ -199,8 +218,8 @@ app.MapExecutionCoordinatorEndpoints( new ExecutionCoordinatorEndpointOptions
 } );
 ```
 
-- **Options** (`SchedulingEndpointOptions`, `ExecutionCoordinatorEndpointOptions`, both in `Pug.Scheduling.WebApi`):
-  - `BasePath` defaults to `schedules` or `executionCoordinator`. Leading and trailing `/` are ignored.
+- **Options** (`SchedulingEndpointOptions`, `ExecutionCoordinatorEndpointOptions`, `SchedulingAdministrationEndpointOptions`, all in `Pug.Scheduling.WebApi`):
+  - `BasePath` defaults to `schedules`, `executionCoordinator` or `schedulingDomains`. Leading and trailing `/` are ignored.
   - `AuthorizationPolicies` defaults to empty, which applies your `DefaultPolicy`. Policies given are all required, together with an authenticated user; your `DefaultPolicy` is then not applied.
   - An empty base path or a blank policy name throws `ArgumentException` when mapping. An unregistered policy fails at request time.
 - **The return value** is the endpoints' `RouteGroupBuilder`, for further conventions (rate limiting, CORS, OpenAPI). To mount under a further prefix, map onto a group: `app.MapGroup( "api" ).MapSchedulingEndpoints()`.
@@ -220,6 +239,8 @@ Routes, relative to each base path. An unauthenticated caller gets **401**; an a
 | `POST schedules/{identifier}/pause` · `/resume?occurrences=` · `/disable?keep=` · `/enable` | 200 | 400 (resume's count); 404; 409 `ScheduleDeletedResultInfo` when deleted |
 | `POST schedules/{identifier}/run` | 202 (manual occurrence recorded) | 404; 409 `RunNowRefusedResultInfo` while disabled, paused or while a manual run is pending, `ScheduleDeletedResultInfo` when deleted |
 | `GET schedules/{identifier}/runs?from=&to=` | 200 `ScheduleRun[]` | 404 |
+| `GET schedulingDomains/settings?domain=` | 200 `DomainSettings` (nulls: the defaults) | 400 (`domain` missing); 403 |
+| `PUT schedulingDomains/settings?domain=` (body `DomainSettingsRequest { MaximumInstances, MaximumResumeOccurrences }`) | 200 | 400 (`domain` or body missing, or out of bounds); 403 |
 | `POST executionCoordinator/JobRunClaims` (body `JobRunClaimRequest { Claimant, Worker, JobType }`) | 200 `ClaimedJob`; 204 nothing due | 400 |
 | `POST executionCoordinator/JobRuns/{run}/leaseRenewal?claimant=&worker=` | 200 `bool` (false: claim lost) | 400 |
 | `POST executionCoordinator/JobRuns/{run}/abandonment?claimant=&worker=` | 200 `bool` (false: not held) | 400 |
@@ -266,4 +287,5 @@ These combine: several scheduler or coordinator hosts on one Postgres store are 
 - **Upgrading worker hosts first.** A coordinator older than the worker may send no `ClaimDuration`, which a new worker reads as zero: it fails every run it claims without executing it. Upgrade the scheduler hosts first.
 - **Endpoints without authentication.** Map them only in a host with `AddAuthentication` / `AddAuthorization` and `UseAuthentication()` / `UseAuthorization()`. They refuse with `Results.Forbid()`, which needs an authentication scheme.
 - **Mismatched base paths.** A client built with a base path other than the host's mapping gets 404 on every call.
+- **Forgetting retention.** Without `AddScheduleRetention` (or your own calls to `IScheduleRetention`) ended occurrences, runs and deleted schedules accumulate for good.
 - **Scoped services in a payload validator.** Validators are keyed singletons. Create a scope inside the validator if it needs scoped services.

@@ -1,0 +1,119 @@
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Pug.Application.Data;
+using Pug.Application.Security;
+using Pug.Scheduling.Abstractions;
+using Pug.Scheduling.Data.Abstractions;
+using Pug.Scheduling.DependencyInjection;
+using Pug.Scheduling.Tests.Infrastructure;
+using DapperData = Pug.Scheduling.Data.SQLite.DapperData;
+
+namespace Pug.Scheduling.Tests;
+
+// The scheduler host's DI for stage 3: the administration facade AddScheduling registers, and the
+// opt-in retention AddScheduleRetention registers.
+public class SchedulingRegistrationTests
+{
+	// Counts sweeps, and signals the first.
+	private sealed class CountingRetention : IScheduleRetention
+	{
+		public TaskCompletionSource Swept { get; } = new( TaskCreationOptions.RunContinuationsAsynchronously );
+
+		public int Sweeps { get; private set; }
+
+		public Task RemoveExpiredAsync( CancellationToken cancellationToken = default )
+		{
+			Sweeps++;
+			Swept.TrySetResult();
+
+			return Task.CompletedTask;
+		}
+	}
+
+	// What AddScheduling needs from the host. The store is never opened by these tests.
+	private static ServiceCollection HostServices()
+	{
+		ServiceCollection services = new();
+
+		services.AddSingleton<ILoggerFactory>( NullLoggerFactory.Instance );
+		services.AddSingleton( typeof(ILogger<>), typeof(Logger<>) );
+		services.AddSingleton<IApplicationData<IDataSession>>( new DapperData( "Data Source=:memory:", SqliteFactory.Instance ) );
+		services.AddSingleton<ISecurityManager>( SecurityManagerFactory.CreateAlwaysAuthorized() );
+
+		return services;
+	}
+
+	[Fact]
+	public void AddSchedulingRegistersTheAdministrationFacade()
+	{
+		ServiceCollection services = HostServices();
+
+		services.AddScheduling( new SequentialIdGenerator( "schedule" ) );
+
+		using ServiceProvider provider = services.BuildServiceProvider();
+
+		Assert.IsType<SchedulingAdministration>( provider.GetRequiredService<ISchedulingAdministration>() );
+
+		// Retention is opt-in.
+		Assert.Null( provider.GetService<IScheduleRetention>() );
+		Assert.Empty( provider.GetServices<IHostedService>() );
+	}
+
+	// One hosted service however often it is added; it sweeps once at start-up, before any interval.
+	[Fact]
+	public async Task AddScheduleRetentionSweepsAtStartUp()
+	{
+		ServiceCollection services = HostServices();
+		CountingRetention retention = new();
+
+		// Registered first, so AddScheduleRetention keeps it (TryAdd) and the service calls it.
+		services.AddSingleton<IScheduleRetention>( retention );
+
+		services.AddScheduleRetention( new ScheduleRetentionOptions { Interval = TimeSpan.FromDays( 1 ) } );
+		services.AddScheduleRetention();
+
+		using ServiceProvider provider = services.BuildServiceProvider();
+
+		IHostedService service = Assert.Single( provider.GetServices<IHostedService>() );
+
+		await service.StartAsync( CancellationToken.None );
+
+		// Bounded only so that a service that never sweeps fails rather than hangs.
+		await retention.Swept.Task.WaitAsync( TimeSpan.FromSeconds( 10 ) );
+
+		await service.StopAsync( CancellationToken.None );
+
+		Assert.Equal( 1, retention.Sweeps );
+	}
+
+	[Fact]
+	public void AddScheduleRetentionRegistersTheStoreRetention()
+	{
+		ServiceCollection services = HostServices();
+
+		services.AddScheduleRetention();
+
+		using ServiceProvider provider = services.BuildServiceProvider();
+
+		Assert.IsType<ScheduleRetention>( provider.GetRequiredService<IScheduleRetention>() );
+	}
+
+	[Theory]
+	[InlineData( 0.5, 90, 1 )]
+	[InlineData( 30, 0.5, 1 )]
+	[InlineData( 30, 90, 0 )]
+	public void RetentionOptionsOutsideTheirBoundsAreRefused( double retentionDays, double deletedDays, double intervalHours )
+	{
+		Assert.Throws<ArgumentException>(
+				() => new ServiceCollection().AddScheduleRetention(
+						new ScheduleRetentionOptions
+						{
+							RetentionPeriod = TimeSpan.FromDays( retentionDays ),
+							DeletedScheduleRetentionPeriod = TimeSpan.FromDays( deletedDays ),
+							Interval = TimeSpan.FromHours( intervalHours )
+						} ) );
+	}
+}

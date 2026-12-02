@@ -15,6 +15,8 @@ namespace Pug.Scheduling.WebApi.Models
 
 		public const string Workers = "workers";
 
+		public const string SchedulingDomains = "schedulingDomains";
+
 		/// <summary>
 		/// The base path as it is mapped and requested: without leading or trailing <c>/</c>.
 		/// Server options and clients both go through this, so they agree on what a given base

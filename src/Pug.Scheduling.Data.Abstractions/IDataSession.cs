@@ -48,8 +48,8 @@ namespace Pug.Scheduling.Data.Abstractions
 		Task<IEnumerable<ScheduleInfo>> GetSchedulesAsync( string domain, Reference? owner = null, string? jobType = null );
 
 		// Replaces the schedule's definition columns and the row's lastUpdate stamp (reserved for
-		// definition updates). The occurrences' copies of the job type are written separately
-		// (SetOccurrencesJobTypeAsync), for the occurrences the caller chooses.
+		// definition updates). The occurrences' copies of the job type and of AllowMultipleInstances are
+		// written separately (SetOccurrenceCopiesAsync), for the occurrences the caller chooses.
 		Task UpdateDefinitionAsync( string schedule, ScheduleDefinition definition, ActionContext<Reference> lastUpdate );
 
 		// Sets the schedule's paused flag and the record of its last pause, as given.
@@ -65,9 +65,14 @@ namespace Pug.Scheduling.Data.Abstractions
 		Task SetLastRunAsync( string schedule, RunSummary lastRun );
 
 		// Removes the schedule's run history, then its occurrences, then the schedule, for good. Not a
-		// management action (IScheduler.DeleteAsync marks the schedule deleted instead): kept for the
-		// retention issue #53's stage 3 brings, and for tests.
+		// management action (IScheduler.DeleteAsync marks the schedule deleted instead): retention
+		// removes a deleted schedule this way once its retention period passed, and tests use it.
 		Task DeleteAsync( string schedule );
+
+		// Up to limit deleted schedules (ScheduleState.Deleted set) whose identifier sorts after after,
+		// in identifier order (ScheduleInfo.Occurrences null): a page of retention's candidates. A plain
+		// read; how long ago each was deleted is the caller's to judge, from ScheduleState.Deleted.
+		Task<IEnumerable<ScheduleInfo>> GetDeletedSchedulesAsync( string after, int limit );
 
 		// == Occurrences ==
 
@@ -99,18 +104,21 @@ namespace Pug.Scheduling.Data.Abstractions
 		// expiry) and a due PENDING occurrence (by its due time). Null when there is none. A plain
 		// read; issue #54 replaces this choice with a rotation over the domains.
 		//
-		// The claim's queries (this one and the two candidate reads below) are a coarse pre-filter
-		// mirroring ClaimRules.Decide in Pug.Scheduling, for index use only. They read the occurrence
-		// table alone: whether an occurrence may be claimed is its status, which every management
-		// action keeps in step with the schedule's flags. A PENDING occurrence is considered only when
-		// no other occurrence of its schedule is running. They may return an occurrence that no
-		// longer qualifies by the time it is locked; the caller decides on the locked rows.
+		// The claim's queries (this one and the two candidate reads below) are a pre-filter mirroring
+		// ClaimRules.Decide in Pug.Scheduling, for index use only. They read the occurrence table, never
+		// the schedule's flags: whether an occurrence may be claimed is its status, which every
+		// management action keeps in step with those flags. A PENDING occurrence is considered only while
+		// fewer occurrences of its schedule are running than its instance limit: one when it does not
+		// allow multiple instances; when it does, its domain's stored DomainSettings.MaximumInstances, or
+		// defaultMaximumInstances when the domain stored none. The store holds no default of its own, so
+		// the caller passes DomainSettings.DefaultMaximumInstances. The reads may return an occurrence
+		// that no longer qualifies by the time it is locked; the caller decides on the locked rows.
 		//
 		// Their ordering is the claim's priority rule, which lives here rather than in C# because it
 		// decides which row is read and locked: the claiming worker's own claim first; then the older
 		// of a lapsed lease (by its expiry) and a due PENDING occurrence (by its due time) when choosing
 		// a domain; within a domain, the held candidates before the due ones, and due ones by due time.
-		Task<string?> GetClaimDomainAsync( DateTime now, string holder, string? jobType,
+		Task<string?> GetClaimDomainAsync( DateTime now, string holder, string? jobType, int defaultMaximumInstances,
 											IReadOnlyCollection<string> excludedDomains );
 
 		// One running occurrence (IN_PROGRESS, PAUSING or CANCELLING) of the domain (of jobType, when
@@ -121,13 +129,15 @@ namespace Pug.Scheduling.Data.Abstractions
 		Task<OccurrenceInfo?> GetHeldClaimCandidateAsync( string domain, DateTime now, string holder, string? jobType,
 														IReadOnlyCollection<string> excluded, RowLock rowLock );
 
-		// One PENDING occurrence of the domain (of jobType, when not null) due at now, the oldest due
-		// time first; none of excluded. Null, and rowLock, as for GetHeldClaimCandidateAsync.
+		// One PENDING occurrence of the domain (of jobType, when not null) due at now, below its instance
+		// limit (see GetClaimDomainAsync, defaultMaximumInstances included), the oldest due time first;
+		// none of excluded. Null, and rowLock, as for GetHeldClaimCandidateAsync.
 		Task<OccurrenceInfo?> GetDueClaimCandidateAsync( string domain, DateTime now, string? jobType,
-														IReadOnlyCollection<string> excluded, RowLock rowLock );
+														int defaultMaximumInstances, IReadOnlyCollection<string> excluded,
+														RowLock rowLock );
 
 		// Writes the occurrence's changeable columns as given: status, due time, attempt, run, lease
-		// (holder and expiry), claim time and last report (result and outcome).
+		// (holder and expiry), claim time, last report (result and outcome) and end time.
 		Task UpdateOccurrenceAsync( OccurrenceInfo occurrence );
 
 		// Sets only the expiry of the occurrence's lease: the heartbeat's write. No index covers the
@@ -136,11 +146,23 @@ namespace Pug.Scheduling.Data.Abstractions
 
 		Task DeleteOccurrencesAsync( IReadOnlyCollection<string> identifiers );
 
-		// Sets the status of the given occurrences, and nothing else.
-		Task SetOccurrenceStatusAsync( IReadOnlyCollection<string> occurrences, string status );
+		// Sets the status and the end time (OccurrenceInfo.Ended; null for a live status) of the given
+		// occurrences, and nothing else.
+		Task SetOccurrenceStatusAsync( IReadOnlyCollection<string> occurrences, string status, DateTime? ended );
 
-		// Sets the copy of the job type (OccurrenceInfo.JobType) on the given occurrences.
-		Task SetOccurrencesJobTypeAsync( IReadOnlyCollection<string> occurrences, string jobType );
+		// Sets the copies of the schedule's definition (OccurrenceInfo.JobType and
+		// AllowMultipleInstances) on the given occurrences.
+		Task SetOccurrenceCopiesAsync( IReadOnlyCollection<string> occurrences, string jobType, bool allowMultipleInstances );
+
+		// Up to limit schedule identifiers, sorting after after, in identifier order, of the schedules
+		// that have an occurrence that ended (OccurrenceInfo.Ended) before endedBefore: a page of
+		// retention's candidates. A plain read.
+		Task<IEnumerable<string>> GetSchedulesWithEndedOccurrencesAsync( DateTime endedBefore, string after, int limit );
+
+		// Up to limit of the schedule's occurrences that ended before endedBefore, none of excluded, the
+		// earliest ended first. No lock, as for GetOccurrencesAsync.
+		Task<IEnumerable<OccurrenceInfo>> GetEndedOccurrencesAsync( string schedule, DateTime endedBefore,
+																	IReadOnlyCollection<string> excluded, int limit );
 
 		// == Runs ==
 
@@ -154,5 +176,18 @@ namespace Pug.Scheduling.Data.Abstractions
 
 		// Records the run's terminal state: finished timestamp, result, handler outcome.
 		Task FinishRunAsync( string run, DateTime finished, string result, JobOutcome? outcome );
+
+		// Removes the runs of the given occurrences, for good (retention).
+		Task DeleteRunsAsync( IReadOnlyCollection<string> occurrences );
+
+		// == Domain settings ==
+
+		// The domain's settings as stored, or null when the domain was never configured. A plain read,
+		// never locked: a claim reads it in its unit without waiting for an administrator's write.
+		Task<DomainSettings?> GetDomainSettingsAsync( string domain );
+
+		// Stores the domain's settings as given (settings.Domain names the domain), inserting the row or
+		// replacing it.
+		Task SetDomainSettingsAsync( DomainSettings settings );
 	}
 }

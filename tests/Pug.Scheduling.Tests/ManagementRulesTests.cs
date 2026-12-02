@@ -18,12 +18,12 @@ public class ManagementRulesTests
 	{
 		OccurrenceInfo future = Pending( Now.AddHours( 1 ) );
 
-		( IReadOnlyList<string> delete, DateTime? create, IReadOnlyList<string> retype ) =
-			DefinitionRules.Update( Schedule(), Hourly with { Payload = "{}" }, new[] { future }, new[] { future }, Now );
+		( IReadOnlyList<string> delete, DateTime? create, IReadOnlyList<string> recopy ) =
+			DefinitionRules.Update( Schedule(), Hourly with { Payload = "{}" }, new[] { future }, new[] { future }, null, Now );
 
 		Assert.Empty( delete );
 		Assert.Null( create );
-		Assert.Empty( retype );
+		Assert.Empty( recopy );
 	}
 
 	// A changed recurrence replaces the future occurrence; past, running and retried ones are kept.
@@ -36,7 +36,7 @@ public class ManagementRulesTests
 		OccurrenceInfo running = Running( Now.AddHours( -3 ), Holder, Now.AddMinutes( 1 ), identifier: "running" );
 
 		( IReadOnlyList<string> delete, DateTime? create, _ ) =
-			DefinitionRules.Update( Schedule(), EveryTwoHours, new[] { future, backlog, retry, running }, new[] { future }, Now );
+			DefinitionRules.Update( Schedule(), EveryTwoHours, new[] { future, backlog, retry, running }, new[] { future }, null, Now );
 
 		Assert.Equal( new[] { "future" }, delete );
 
@@ -57,7 +57,7 @@ public class ManagementRulesTests
 
 		( IReadOnlyList<string> delete, DateTime? create, _ ) =
 			DefinitionRules.Update(
-					Schedule(), EveryTwoHours, Array.Empty<OccurrenceInfo>(), new[] { cancelled }, Now );
+					Schedule(), EveryTwoHours, Array.Empty<OccurrenceInfo>(), new[] { cancelled }, null, Now );
 
 		Assert.Equal( new[] { "cancelled" }, delete );
 		Assert.Equal( Now, create );
@@ -65,21 +65,21 @@ public class ManagementRulesTests
 
 	// A changed job type is copied onto the live occurrences that are kept, not onto deleted ones.
 	[Fact]
-	public void UpdateWithChangedJobTypeRetypesTheKeptLiveOccurrences()
+	public void UpdateWithChangedJobTypeRecopiesTheKeptOccurrences()
 	{
 		OccurrenceInfo future = Pending( Now.AddHours( 1 ), identifier: "future" );
 		OccurrenceInfo backlog = Pending( Now.AddHours( -2 ), identifier: "backlog" );
 
-		( _, _, IReadOnlyList<string> retype ) =
-			DefinitionRules.Update( Schedule(), Hourly with { JobType = "other" }, new[] { future, backlog }, new[] { future }, Now );
+		( _, _, IReadOnlyList<string> recopy ) =
+			DefinitionRules.Update( Schedule(), Hourly with { JobType = "other" }, new[] { future, backlog }, new[] { future }, null, Now );
 
-		Assert.Equal( new[] { "future", "backlog" }, retype );
+		Assert.Equal( new[] { "future", "backlog" }, recopy );
 
-		( _, _, retype ) =
+		( _, _, recopy ) =
 			DefinitionRules.Update(
-					Schedule(), EveryTwoHours with { JobType = "other" }, new[] { future, backlog }, new[] { future }, Now );
+					Schedule(), EveryTwoHours with { JobType = "other" }, new[] { future, backlog }, new[] { future }, null, Now );
 
-		Assert.Equal( new[] { "backlog" }, retype );
+		Assert.Equal( new[] { "backlog" }, recopy );
 	}
 
 	[Fact]
