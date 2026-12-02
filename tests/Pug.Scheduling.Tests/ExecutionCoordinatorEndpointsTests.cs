@@ -58,7 +58,7 @@ public class ExecutionCoordinatorEndpointsTests : IClassFixture<SchedulingApiFix
 		};
 
 		HttpResponseMessage registration =
-			await client.PostAsync( "/schedules", SchedulingApiFixture.JsonContent( definition ) );
+			await client.PostAsync( "/schedules", SchedulingApiFixture.RegistrationContent( definition ) );
 
 		Assert.Equal( HttpStatusCode.Created, registration.StatusCode );
 

@@ -685,7 +685,8 @@ public abstract class SchedulerWorkerGroupTests<TScheduleDatabase>
 					await session.InsertOccurrenceAsync(
 							OccurrenceRules.New(
 									context.Identifier, context.Definition, $"{context.Identifier}-first",
-									DateTime.UtcNow.AddSeconds( -1 ), RunTriggers.Schedule, DateTime.UtcNow ) );
+									DateTime.UtcNow.AddSeconds( -1 ), RunTriggers.Schedule, OccurrenceStatuses.Pending,
+									DateTime.UtcNow ) );
 				},
 				schedule );
 

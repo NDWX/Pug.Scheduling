@@ -19,6 +19,8 @@ namespace Pug.Scheduling.Abstractions
 		public static string Pause => "PAUSE";
 
 		public static string Resume => "RESUME";
+		public static string Enable => "ENABLE";
+		public static string Disable => "DISABLE";
 
 		public static string RunNow => "RUN_NOW";
 

@@ -135,7 +135,7 @@ services.AddJobPayloadValidator<ReportPayloadValidator>( "report" );   // Pug.Sc
 - **`cancellationToken` fires** when:
   - the timeout elapses;
   - the host is stopping;
-  - the claim is lost: a renewal answered that it is no longer held (the lease lapsed and the occurrence was put back or claimed again, or the schedule was deleted), or no renewal got through for the whole lease (failed, hung or refused).
+  - the claim is lost: a renewal answered that it is no longer held (the lease lapsed and the occurrence was put back or claimed again; a delete, pause or disable does not end a run: it finishes as CANCELLING or PAUSING), or no renewal got through for the whole lease (failed, hung or refused).
 - **After it fires, the handler has `CancellationGrace`** (a `WorkerOptions` setting, 10 s by default) to end.
 - **A handler still running after the grace is detached.** The worker stops attending it, reports `TIMED_OUT` (on a timeout) or nothing (on claim loss or shutdown), and claims new work. The detached handler runs on unattended, and is disposed when it finally ends. While it runs:
   - **it can overlap its own retry**, or a peer's re-execution of the same occurrence;

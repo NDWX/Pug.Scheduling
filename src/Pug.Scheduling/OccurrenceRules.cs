@@ -11,12 +11,19 @@ namespace Pug.Scheduling
 		// trigger but MANUAL.
 		public static IReadOnlyCollection<string> ChainTriggers { get; } = new[] { RunTriggers.Schedule, RunTriggers.Misfire };
 
-		// A new occurrence of the schedule, PENDING and due at its scheduled time, never claimed. Both
-		// the scheduler (registration, run-now, a recurrence change) and the coordinator (the next
-		// occurrence after a conclusion) create occurrences this way. domain and jobType are copied
-		// from the definition, so the claim can select by them without reading the schedule.
+		// The status of an occurrence the schedule creates now: PAUSED while it is paused, so that it
+		// waits for resume, otherwise PENDING. Registration, run-now, a recurrence change, enable,
+		// resume and a conclusion all create occurrences with it.
+		public static string StatusFor( ScheduleState state ) =>
+			state.Paused ? OccurrenceStatuses.Paused : OccurrenceStatuses.Pending;
+
+		// A new occurrence of the schedule with the given status, due at its scheduled time, never
+		// claimed. Both the scheduler (registration, run-now, a recurrence change, enable, resume) and
+		// the coordinator (the next occurrence after a conclusion) create occurrences this way. domain
+		// and jobType are copied from the definition, so the claim can select by them without reading
+		// the schedule.
 		public static OccurrenceInfo New( string schedule, ScheduleDefinition definition, string identifier,
-										DateTime scheduledFor, string trigger, DateTime now ) =>
+										DateTime scheduledFor, string trigger, string status, DateTime now ) =>
 			new()
 			{
 				Identifier = identifier,
@@ -26,18 +33,19 @@ namespace Pug.Scheduling
 				ScheduledFor = scheduledFor,
 				DueAt = scheduledFor,
 				Trigger = trigger,
-				Status = OccurrenceStatuses.Pending,
+				Status = status,
 				Attempt = 0,
 				Created = now
 			};
 
-		// Whether run is the occurrence's current run and holder holds its claim: the condition for
-		// renewing, releasing or reporting it. A run of an earlier claim of the same occurrence (the
+		// Whether run is the running occurrence's current run and holder holds its claim: the condition
+		// for renewing, releasing or reporting it. PAUSING and CANCELLING occurrences are running too:
+		// their run finishes. A run of an earlier claim of the same occurrence (the
 		// worker re-took it after a restart, or the claim lapsed and it was claimed again) is not.
 		// The lease's expiry is not checked: a lapsed claim that no claim has reached since is still
 		// the holder's own.
 		public static bool IsHeldBy( OccurrenceInfo occurrence, string run, string holder ) =>
-			occurrence.Status == OccurrenceStatuses.InProgress && occurrence.Run == run &&
+			OccurrenceStatuses.Running.Contains( occurrence.Status ) && occurrence.Run == run &&
 			occurrence.Lease?.ClaimedBy == holder;
 
 		// Whether the occurrence may be claimed again under the retry policy. Attempt counts the claims
@@ -62,21 +70,32 @@ namespace Pug.Scheduling
 		//   stepping from the older one could produce a scheduled time the schedule already had, which
 		//   the unique (schedule, scheduledFor) key would refuse at every report.
 		// - RUN_ALL runs every missed occurrence, so it steps once from that latest scheduled time,
-		//   which may still be in the past: a backlog is worked through one occurrence at a time.
+		//   which may still be in the past: a backlog is worked through one occurrence at a time. It
+		//   never steps to a time at or before the schedule's last enable (LastEnabled): enable skips
+		//   the disabled period, and an occurrence a disable kept that concludes after the enable must
+		//   not backfill that period one occurrence at a time. Occurrences inserted by a RUN_ALL resume
+		//   are explicit rows, untouched by this.
 		//   FIRE_ONCE and SKIP continue with the first occurrence after now, keeping an interval's
 		//   phase.
+		// - Nothing is created for a disabled or a deleted schedule (design section 5, rule 2).
 		// - Null as well when the recurrence is exhausted (past NotAfter): the schedule is finished.
-		public static DateTime? NextAfter( ScheduleDefinition definition, OccurrenceInfo ended,
+		// The created occurrence's status is StatusFor's.
+		public static DateTime? NextAfter( ScheduleInfo schedule, OccurrenceInfo ended,
 											IReadOnlyCollection<OccurrenceInfo> live, DateTime? latest, DateTime now )
 		{
-			if( ended.Trigger == RunTriggers.Manual )
+			ScheduleDefinition definition = schedule.Definition;
+
+			if( !schedule.State.Enabled || schedule.State.Deleted is not null || ended.Trigger == RunTriggers.Manual )
 				return null;
 
 			if( live.Any( occurrence => occurrence.Identifier != ended.Identifier && occurrence.Trigger != RunTriggers.Manual ) )
 				return null;
 
 			DateTime previous = latest is not null && latest.Value > ended.ScheduledFor ? latest.Value : ended.ScheduledFor;
-			DateTime after = definition.MisfirePolicy.Handling == MisfireHandlings.RunAll ? previous : now;
+			DateTime? enabled = schedule.State.LastEnabled?.Timestamp;
+			DateTime after = definition.MisfirePolicy.Handling != MisfireHandlings.RunAll ? now
+							: enabled is not null && enabled.Value > previous ? enabled.Value
+							: previous;
 
 			return RecurrenceCalculator.GetNextOccurrence( definition.Recurrence, previous, after );
 		}

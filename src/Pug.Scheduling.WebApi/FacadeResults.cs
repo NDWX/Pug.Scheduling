@@ -10,6 +10,7 @@ namespace Pug.Scheduling.WebApi;
 /// <see cref="NotAuthorized"/> → 403, <see cref="UnknownScheduleException"/> /
 /// <see cref="UnknownRunException"/> → 404, <see cref="ClaimNotHeldException"/> → 409,
 /// <see cref="RunNowRefusedException"/> → 409 with <see cref="RunNowRefusedResultInfo"/>,
+/// <see cref="ScheduleDeletedException"/> → 409 with <see cref="ScheduleDeletedResultInfo"/>,
 /// <see cref="ArgumentException"/> → 400 <see cref="BadRequestResultInfo"/>. Anything else is a
 /// fault and propagates.
 /// Every facade call goes through <see cref="TranslateAsync"/>, so no route can miss a mapping
@@ -34,7 +35,8 @@ internal static class FacadeResults
 		}
 		catch( UnknownRunException )
 		{
-			// Includes runs whose schedule was deleted mid-flight — history goes with the schedule.
+			// The run does not exist. (A deleted schedule keeps its runs: its run in progress still
+			// reports.)
 			return Results.NotFound();
 		}
 		catch( ClaimNotHeldException )
@@ -42,6 +44,11 @@ internal static class FacadeResults
 			// The reporter cannot be verified to hold the run: its occurrence was put back or
 			// claimed again, it was never claimed by the reporter, or it already finished. Nothing was written.
 			return Results.Conflict();
+		}
+		catch( ScheduleDeletedException exception )
+		{
+			// Refused: a deleted schedule takes no action. Nothing was recorded.
+			return Results.Conflict( new ScheduleDeletedResultInfo( exception.Schedule ) );
 		}
 		catch( RunNowRefusedException exception )
 		{

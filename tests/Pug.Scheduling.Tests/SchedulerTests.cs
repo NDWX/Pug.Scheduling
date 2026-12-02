@@ -196,13 +196,123 @@ public abstract class SchedulerTests<TScheduleDatabase>
 	}
 
 	[Fact]
-	public async Task DeleteRemovesSchedule()
+	public async Task DeleteMarksTheScheduleDeleted()
 	{
 		string identifier = await _scheduler.RegisterAsync( NewDefinition() );
 
 		await _scheduler.DeleteAsync( identifier );
 
-		await Assert.ThrowsAsync<UnknownScheduleException>( () => _scheduler.GetScheduleAsync( identifier ) );
+		ScheduleInfo deleted = await _scheduler.GetScheduleAsync( identifier );
+
+		Assert.Equal( OwnerUser, deleted.State.Deleted?.Actor.Identifier );
+		Assert.Empty( deleted.Occurrences );
+		Assert.DoesNotContain( await _scheduler.GetSchedulesAsync( Domain ), schedule => schedule.Identifier == identifier );
+		Assert.Empty( await _scheduler.GetRunsAsync( identifier ) );
+
+		await Assert.ThrowsAsync<ScheduleDeletedException>( () => _scheduler.PauseAsync( identifier ) );
+	}
+
+	// == Registration state (issue #17) ==
+
+	[Fact]
+	public async Task RegisteredPausedHasAPausedFirstOccurrence()
+	{
+		string identifier = await _scheduler.RegisterAsync(
+				NewDefinition(), state: new ScheduleStateRequirement { Paused = true } );
+
+		ScheduleInfo schedule = await _scheduler.GetScheduleAsync( identifier );
+
+		Assert.True( schedule.State.Paused );
+		Assert.Equal( schedule.Registration.Timestamp, schedule.State.LastPaused?.Timestamp );
+		Assert.Equal( OwnerUser, schedule.State.LastPaused?.Actor.Identifier );
+		Assert.Equal( OccurrenceStatuses.Paused, Assert.Single( schedule.Occurrences ).Status );
+	}
+
+	[Fact]
+	public async Task RegisteredDisabledHasNoOccurrenceUntilEnabled()
+	{
+		string identifier = await _scheduler.RegisterAsync(
+				NewDefinition(), state: new ScheduleStateRequirement { Enabled = false } );
+
+		ScheduleInfo schedule = await _scheduler.GetScheduleAsync( identifier );
+
+		Assert.False( schedule.State.Enabled );
+		Assert.Null( schedule.State.LastEnabled );
+		Assert.Empty( schedule.Occurrences );
+
+		await _scheduler.EnableAsync( identifier );
+
+		Assert.Single( ( await _scheduler.GetScheduleAsync( identifier ) ).Occurrences );
+	}
+
+	// The time offset from now, in UTC, cut to a whole second: a first run time must be one.
+	private static DateTime WholeSecondFromNow( TimeSpan offset )
+	{
+		DateTime time = DateTime.UtcNow.Add( offset );
+
+		return new DateTime( time.Ticks - time.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc );
+	}
+
+	// A chosen first run time need not be on the recurrence's grid; it starts the interval's grid.
+	[Fact]
+	public async Task RegisteredWithAFirstRunTime()
+	{
+		DateTime nextRun = WholeSecondFromNow( TimeSpan.FromMinutes( 17 ).Add( TimeSpan.FromSeconds( 23 ) ) );
+
+		string identifier = await _scheduler.RegisterAsync(
+				NewDefinition(), state: new ScheduleStateRequirement { NextRun = nextRun } );
+
+		ScheduleInfo schedule = await _scheduler.GetScheduleAsync( identifier );
+
+		Assert.Equal( nextRun, Assert.Single( schedule.Occurrences ).ScheduledFor, TimeSpan.FromMilliseconds( 1 ) );
+		Assert.Equal( schedule.Registration.Timestamp, schedule.State.LastEnabled?.Timestamp );
+	}
+
+	// Each refused for one reason only: in the past, given for a disabled schedule, not UTC, past
+	// NotAfter, and not a whole second.
+	public static TheoryData<ScheduleStateRequirement> InvalidStates => new()
+	{
+		new ScheduleStateRequirement { NextRun = WholeSecondFromNow( TimeSpan.FromMinutes( -1 ) ) },
+		new ScheduleStateRequirement { Enabled = false, NextRun = WholeSecondFromNow( TimeSpan.FromMinutes( 10 ) ) },
+		new ScheduleStateRequirement
+		{
+			NextRun = DateTime.SpecifyKind( WholeSecondFromNow( TimeSpan.FromMinutes( 10 ) ), DateTimeKind.Local )
+		},
+		new ScheduleStateRequirement { NextRun = WholeSecondFromNow( TimeSpan.FromDays( 400 ) ) },
+		new ScheduleStateRequirement { NextRun = WholeSecondFromNow( TimeSpan.FromMinutes( 10 ) ).AddMilliseconds( 250 ) }
+	};
+
+	[Theory]
+	[MemberData( nameof(InvalidStates) )]
+	public async Task InvalidRegistrationStatesAreRefused( ScheduleStateRequirement state )
+	{
+		ScheduleDefinition definition = NewDefinition(
+				recurrence: new Recurrence
+				{
+					Interval = TimeSpan.FromHours( 1 ), TimeZone = "Etc/UTC", NotAfter = DateTime.UtcNow.AddDays( 300 )
+				} );
+
+		ArgumentException exception =
+			await Assert.ThrowsAsync<ArgumentException>( () => _scheduler.RegisterAsync( definition, state: state ) );
+
+		Assert.Equal( "state", exception.ParamName );
+	}
+
+	// ENABLE and DISABLE are checked like PAUSE: the owner needs no grant, anyone else does.
+	[Fact]
+	public async Task EnableAndDisableFollowTheOwnerRule()
+	{
+		string identifier = await _scheduler.RegisterAsync( NewDefinition() );
+
+		IScheduler ownerWithoutGrants = CreateScheduler( SecurityManagerFactory.CreateAlwaysDenied( OwnerUser ) );
+
+		await ownerWithoutGrants.DisableAsync( identifier );
+		await ownerWithoutGrants.EnableAsync( identifier );
+
+		IScheduler intruder = CreateScheduler( SecurityManagerFactory.CreateAlwaysDenied( "intruder" ) );
+
+		await Assert.ThrowsAsync<NotAuthorized>( () => intruder.DisableAsync( identifier ) );
+		await Assert.ThrowsAsync<NotAuthorized>( () => intruder.EnableAsync( identifier ) );
 	}
 
 	[Fact]
@@ -541,7 +651,9 @@ public abstract class SchedulerTests<TScheduleDatabase>
 		new SchedulerOptions { DefaultRetryPolicy = new RetryPolicy { MaximumAttempts = 3, Backoff = SubSecond } },
 		new SchedulerOptions { DefaultTimeout = SubSecond + TimeSpan.FromMinutes( 1 ) },
 		new SchedulerOptions { DefaultTimeout = TimeSpan.Zero },
-		new SchedulerOptions { DefaultTimeout = TimeSpan.FromSeconds( 4 ) }
+		new SchedulerOptions { DefaultTimeout = TimeSpan.FromSeconds( 4 ) },
+		new SchedulerOptions { LongPauseThreshold = TimeSpan.Zero },
+		new SchedulerOptions { MaximumResumeOccurrences = 0 }
 	};
 
 	[Theory]

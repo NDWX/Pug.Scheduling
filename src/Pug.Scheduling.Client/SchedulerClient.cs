@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using Pug.Effable;
 using Pug.HttpApiClient;
@@ -49,15 +50,17 @@ public class SchedulerClient : ApiClient, IScheduler
 		queries["ownerIdentifier"] = owner.Identifier;
 	}
 
-	public Task<string> RegisterAsync( ScheduleDefinition definition, Reference? owner = null )
+	public Task<string> RegisterAsync( ScheduleDefinition definition, Reference? owner = null,
+										ScheduleStateRequirement? state = null )
 	{
 		Dictionary<string, string> queries = new();
 
 		AddOwner( queries, owner );
 
 		return ApiFailures.TranslateAsync(
-				() => HttpClient.PostAsync<ScheduleDefinition, string>(
-						_schedulesPath, definition, queries: Queries( queries ) )
+				() => HttpClient.PostAsync<ScheduleRegistration, string>(
+						_schedulesPath, new ScheduleRegistration { Definition = definition, State = state! },
+						queries: Queries( queries ) )
 			);
 	}
 
@@ -92,7 +95,8 @@ public class SchedulerClient : ApiClient, IScheduler
 
 					ApiFailures.EnsureSuccess( response );
 				},
-				() => new UnknownScheduleException( identifier )
+				() => new UnknownScheduleException( identifier ),
+				() => new ScheduleDeletedException( identifier )
 			);
 
 	public Task DeleteAsync( string identifier ) =>
@@ -109,7 +113,17 @@ public class SchedulerClient : ApiClient, IScheduler
 
 	public Task PauseAsync( string identifier ) => PostAsync( identifier, "pause" );
 
-	public Task ResumeAsync( string identifier ) => PostAsync( identifier, "resume" );
+	public Task ResumeAsync( string identifier, int? occurrences = null ) =>
+		PostAsync(
+				identifier, "resume",
+				occurrences is null
+					? null
+					: new Dictionary<string, string> { ["occurrences"] = occurrences.Value.ToString( CultureInfo.InvariantCulture ) } );
+
+	public Task EnableAsync( string identifier ) => PostAsync( identifier, "enable" );
+
+	public Task DisableAsync( string identifier, bool keep = false ) =>
+		PostAsync( identifier, "disable", keep ? new Dictionary<string, string> { ["keep"] = "true" } : null );
 
 	public Task RunNowAsync( string identifier ) =>
 		ApiFailures.TranslateAsync(
@@ -125,25 +139,28 @@ public class SchedulerClient : ApiClient, IScheduler
 					}
 					catch( HttpApiRequestException exception ) when( exception.ResponseStatusCode == HttpStatusCode.Conflict )
 					{
-						throw ApiFailures.AsRunNowRefusedException( identifier, exception );
+						throw ApiFailures.AsRunNowConflict( identifier, exception );
 					}
 				},
 				() => new UnknownScheduleException( identifier )
 			);
 
-	private Task PostAsync( string identifier, string action ) =>
+	// A state action on one schedule; action is the route's last segment. queries is null when
+	// there is nothing to ask (see Queries).
+	private Task PostAsync( string identifier, string action, IDictionary<string, string>? queries = null ) =>
 		ApiFailures.TranslateAsync(
 				async () =>
 				{
 					// These actions take no request body; an empty JSON object keeps the request
 					// well-formed for the media type.
 					using HttpResponseMessage response =
-						await HttpClient.PostAsync( $"{SchedulePath( identifier )}/{action}", new object() )
+						await HttpClient.PostAsync( $"{SchedulePath( identifier )}/{action}", new object(), queries: queries )
 										.ConfigureAwait( false );
 
 					ApiFailures.EnsureSuccess( response );
 				},
-				() => new UnknownScheduleException( identifier )
+				() => new UnknownScheduleException( identifier ),
+				() => new ScheduleDeletedException( identifier )
 			);
 
 	public Task<IEnumerable<ScheduleRun>> GetRunsAsync( string identifier, DateTime? from = null,

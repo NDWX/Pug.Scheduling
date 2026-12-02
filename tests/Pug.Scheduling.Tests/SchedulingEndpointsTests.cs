@@ -44,7 +44,7 @@ public class SchedulingEndpointsTests : IClassFixture<SchedulingApiFixture>
 		using HttpClient client = _fixture.CreateClient( user );
 
 		HttpResponseMessage response = await client.PostAsync(
-				"/schedules", SchedulingApiFixture.JsonContent( definition ?? NewDefinition() ) );
+				"/schedules", SchedulingApiFixture.RegistrationContent( definition ?? NewDefinition() ) );
 
 		Assert.Equal( HttpStatusCode.Created, response.StatusCode );
 
@@ -85,7 +85,7 @@ public class SchedulingEndpointsTests : IClassFixture<SchedulingApiFixture>
 
 		HttpResponseMessage response = await denied.PostAsync(
 				$"/schedules?ownerType=USER&ownerIdentifier={Owner}",
-				SchedulingApiFixture.JsonContent( NewDefinition() ) );
+				SchedulingApiFixture.RegistrationContent( NewDefinition() ) );
 
 		Assert.Equal( HttpStatusCode.Forbidden, response.StatusCode );
 
@@ -96,7 +96,7 @@ public class SchedulingEndpointsTests : IClassFixture<SchedulingApiFixture>
 
 		HttpResponseMessage grantedResponse = await granted.PostAsync(
 				$"/schedules?ownerType=USER&ownerIdentifier={Owner}",
-				SchedulingApiFixture.JsonContent( NewDefinition( "Registered on behalf" ) ) );
+				SchedulingApiFixture.RegistrationContent( NewDefinition( "Registered on behalf" ) ) );
 
 		Assert.Equal( HttpStatusCode.Created, grantedResponse.StatusCode );
 
@@ -116,7 +116,7 @@ public class SchedulingEndpointsTests : IClassFixture<SchedulingApiFixture>
 		using HttpClient client = _fixture.CreateClient( Owner );
 
 		HttpResponseMessage response = await client.PostAsync(
-				$"/schedules?ownerIdentifier={Owner}", SchedulingApiFixture.JsonContent( NewDefinition() ) );
+				$"/schedules?ownerIdentifier={Owner}", SchedulingApiFixture.RegistrationContent( NewDefinition() ) );
 
 		Assert.Equal( HttpStatusCode.BadRequest, response.StatusCode );
 
@@ -137,7 +137,7 @@ public class SchedulingEndpointsTests : IClassFixture<SchedulingApiFixture>
 		};
 
 		HttpResponseMessage response =
-			await client.PostAsync( "/schedules", SchedulingApiFixture.JsonContent( definition ) );
+			await client.PostAsync( "/schedules", SchedulingApiFixture.RegistrationContent( definition ) );
 
 		Assert.Equal( HttpStatusCode.BadRequest, response.StatusCode );
 
@@ -154,7 +154,7 @@ public class SchedulingEndpointsTests : IClassFixture<SchedulingApiFixture>
 		ScheduleDefinition definition = NewDefinition() with { Timeout = TimeSpan.FromDays( 60 ) };
 
 		HttpResponseMessage response =
-			await client.PostAsync( "/schedules", SchedulingApiFixture.JsonContent( definition ) );
+			await client.PostAsync( "/schedules", SchedulingApiFixture.RegistrationContent( definition ) );
 
 		Assert.Equal( HttpStatusCode.BadRequest, response.StatusCode );
 	}
@@ -170,7 +170,7 @@ public class SchedulingEndpointsTests : IClassFixture<SchedulingApiFixture>
 		};
 
 		HttpResponseMessage response =
-			await client.PostAsync( "/schedules", SchedulingApiFixture.JsonContent( definition ) );
+			await client.PostAsync( "/schedules", SchedulingApiFixture.RegistrationContent( definition ) );
 
 		Assert.Equal( HttpStatusCode.BadRequest, response.StatusCode );
 	}
@@ -412,7 +412,102 @@ public class SchedulingEndpointsTests : IClassFixture<SchedulingApiFixture>
 		using HttpClient client = _fixture.CreateClient( Owner );
 
 		Assert.Equal( HttpStatusCode.OK, ( await client.DeleteAsync( $"/schedules/{identifier}" ) ).StatusCode );
-		Assert.Equal( HttpStatusCode.NotFound, ( await client.GetAsync( $"/schedules/{identifier}" ) ).StatusCode );
+
+		// Still readable, marked deleted; a second delete changes nothing.
+		ScheduleInfo deleted =
+			await SchedulingApiFixture.ReadAsync<ScheduleInfo>( await client.GetAsync( $"/schedules/{identifier}" ) );
+
+		Assert.Equal( Owner, deleted.State.Deleted.Actor.Identifier );
+		Assert.Equal( HttpStatusCode.OK, ( await client.DeleteAsync( $"/schedules/{identifier}" ) ).StatusCode );
+
+		// Every other action is a conflict naming the reason, run-now's included.
+		foreach( string action in new[] { "pause", "resume", "enable", "disable", "run" } )
+		{
+			HttpResponseMessage refused = await client.PostAsync( $"/schedules/{identifier}/{action}", null );
+
+			Assert.Equal( HttpStatusCode.Conflict, refused.StatusCode );
+
+			ScheduleDeletedResultInfo body = await SchedulingApiFixture.ReadAsync<ScheduleDeletedResultInfo>( refused );
+
+			Assert.Equal( identifier, body.Schedule );
+			Assert.Equal( ScheduleDeletedResultInfo.DeletedReason, body.Reason );
+		}
+	}
+
+	[Fact]
+	public async Task DisableAndEnableChangeScheduleState()
+	{
+		string identifier = await RegisterAsync( Owner );
+
+		using HttpClient client = _fixture.CreateClient( Owner );
+
+		Assert.Equal(
+				HttpStatusCode.OK, ( await client.PostAsync( $"/schedules/{identifier}/disable?keep=true", null ) ).StatusCode );
+
+		ScheduleInfo disabled =
+			await SchedulingApiFixture.ReadAsync<ScheduleInfo>( await client.GetAsync( $"/schedules/{identifier}" ) );
+
+		Assert.False( disabled.State.Enabled );
+
+		// Keep cancelled only the future occurrence.
+		Assert.Empty( disabled.Occurrences );
+
+		Assert.Equal( HttpStatusCode.OK, ( await client.PostAsync( $"/schedules/{identifier}/enable", null ) ).StatusCode );
+
+		ScheduleInfo enabled =
+			await SchedulingApiFixture.ReadAsync<ScheduleInfo>( await client.GetAsync( $"/schedules/{identifier}" ) );
+
+		Assert.True( enabled.State.Enabled );
+		Assert.Single( enabled.Occurrences );
+	}
+
+	// The registration body carries the state; a disabled schedule with a first run time is a 400.
+	[Fact]
+	public async Task RegistrationBodyCarriesTheState()
+	{
+		using HttpClient client = _fixture.CreateClient( Owner );
+
+		HttpResponseMessage created = await client.PostAsync(
+				"/schedules",
+				SchedulingApiFixture.RegistrationContent( NewDefinition(), new ScheduleStateRequirement { Paused = true } ) );
+
+		string identifier = await SchedulingApiFixture.ReadAsync<string>( created );
+
+		ScheduleInfo schedule =
+			await SchedulingApiFixture.ReadAsync<ScheduleInfo>( await client.GetAsync( $"/schedules/{identifier}" ) );
+
+		Assert.True( schedule.State.Paused );
+		Assert.Equal( OccurrenceStatuses.Paused, Assert.Single( schedule.Occurrences ).Status );
+
+		HttpResponseMessage refused = await client.PostAsync(
+				"/schedules",
+				SchedulingApiFixture.RegistrationContent(
+						NewDefinition(),
+						new ScheduleStateRequirement { Enabled = false, NextRun = DateTime.UtcNow.AddHours( 1 ) } ) );
+
+		Assert.Equal( HttpStatusCode.BadRequest, refused.StatusCode );
+		Assert.Equal( "state", ( await SchedulingApiFixture.ReadAsync<BadRequestResultInfo>( refused ) ).RequestArgument );
+	}
+
+	// A resume's count is a query parameter; an invalid one is a 400 naming it.
+	[Fact]
+	public async Task AnInvalidResumeCountIsABadRequest()
+	{
+		string identifier = await RegisterAsync(
+				Owner,
+				NewDefinition() with
+				{
+					MisfirePolicy = new MisfirePolicy { Handling = MisfireHandlings.RunAll, Threshold = TimeSpan.FromMinutes( 5 ) }
+				} );
+
+		using HttpClient client = _fixture.CreateClient( Owner );
+
+		Assert.Equal( HttpStatusCode.OK, ( await client.PostAsync( $"/schedules/{identifier}/pause", null ) ).StatusCode );
+
+		HttpResponseMessage refused = await client.PostAsync( $"/schedules/{identifier}/resume?occurrences=-1", null );
+
+		Assert.Equal( HttpStatusCode.BadRequest, refused.StatusCode );
+		Assert.Equal( "occurrences", ( await SchedulingApiFixture.ReadAsync<BadRequestResultInfo>( refused ) ).RequestArgument );
 	}
 
 	// A whitespace identifier is a bad request on every route that takes one, not a fault: the

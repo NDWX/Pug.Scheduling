@@ -1,6 +1,6 @@
 ---
 name: scheduling-concepts
-description: Use when designing with, explaining or debugging Pug.Scheduling (the tenant-aware, database-backed job scheduler), i.e. understanding schedules, runs, owners and execution leases, the roles of IScheduler, IExecutionCoordinator, workers and job handlers, the claim, execute, heartbeat and report lifecycle, at-least-once execution and the (Schedule, ScheduledFor) idempotency key, occurrences (their statuses, attempts, re-take and put-back of crashed runs), triggers (SCHEDULE, MISFIRE, RETRY, MANUAL), misfire policies (FIRE_ONCE, SKIP, RUN_ALL), retry backoff, run-now, the scheduling clock, or deciding whether Pug.Scheduling can do something at all. Start here, then load the sibling skill for the task.
+description: Use when designing with, explaining or debugging Pug.Scheduling (the tenant-aware, database-backed job scheduler), i.e. understanding schedules, runs, owners and execution leases, the roles of IScheduler, IExecutionCoordinator, workers and job handlers, the claim, execute, heartbeat and report lifecycle, at-least-once execution and the (Schedule, ScheduledFor) idempotency key, occurrences (their statuses, attempts, re-take and put-back of crashed runs), pause, resume, disable, enable and soft delete as changes to occurrences, triggers (SCHEDULE, MISFIRE, RETRY, MANUAL), misfire policies (FIRE_ONCE, SKIP, RUN_ALL), retry backoff, run-now, the scheduling clock, or deciding whether Pug.Scheduling can do something at all. Start here, then load the sibling skill for the task.
 ---
 
 # Pug.Scheduling concepts
@@ -18,7 +18,7 @@ Everything below is enforced by the library. The sibling skills say how to wire 
 | `Identifier` | From the host's `IdentifierGenerator` | Registration |
 | `Definition` (`ScheduleDefinition`) | `Domain`, `Name`, `JobType`, `Payload` (a JSON string, opaque to the scheduler), `Recurrence`, `MisfirePolicy`, `RetryPolicy`, `Timeout` | The API caller (register, update) |
 | `Owner` (`Pug.Effable.Reference { Type, Identifier }`) | The principal the job runs on behalf of. Not part of the definition: set at registration, never changes | Registration |
-| `State` (`ScheduleState`) | `Enabled`, `Paused`, `LastRun` | The scheduler and coordinator only |
+| `State` (`ScheduleState`) | `Enabled`, `Paused`, `LastRun`, and who did it and when: `LastPaused`, `LastEnabled`, `Deleted` (null while not deleted) | The scheduler and coordinator only |
 | `Occurrences` (`OccurrenceInfo[]`) | The live occurrences (below), filled when the schedule is read through `IScheduler`; what the schedule still owes | The scheduler and coordinator only |
 | `Registration`, `LastUpdate` | `ActionContext<Reference>` audit stamps | Register, update |
 
@@ -32,7 +32,7 @@ Everything below is enforced by the library. The sibling skills say how to wire 
 | `ScheduledFor` | The time the recurrence produced (or the request time of a `MANUAL` one). With the schedule, the idempotency key; it never changes |
 | `DueAt` | When it may next be claimed: `ScheduledFor`, except while a retry waits out its backoff, or after it was put back or released |
 | `Trigger` | `SCHEDULE` (the recurrence) or `MANUAL` (run-now) |
-| `Status` | `OccurrenceStatuses`: `PENDING`, `IN_PROGRESS` (live); `COMPLETED`, `FAILED`, `SKIPPED` (terminal) |
+| `Status` | `OccurrenceStatuses`, live: `PENDING` (claimable once due), `PAUSED` (held by a pause), `IN_PROGRESS` (claimed), `PAUSING` / `CANCELLING` (still running, but the schedule was paused / disabled or deleted); terminal: `COMPLETED`, `FAILED`, `CANCELLED`, `SKIPPED` |
 | `Attempt` | Claims so far: 0 until claimed, then 1, 2, … Every claim uses one, a crashed worker's included |
 | `Run`, `Lease` | Its current or last run; the lease (`Run`, `ClaimedBy` = `"claimant/number"`, `Expiry`) only while `IN_PROGRESS` |
 | `LastResult`, `LastOutcome` | The last report; cleared by each claim |
@@ -52,13 +52,13 @@ The recurrence's occurrences form one chain per schedule, with one live head. A 
 | `Outcome` | The handler's `JobOutcome { Successful, Details, Error }`. Null in progress, and for `SKIPPED` and `ABORTED` runs |
 | `ClaimedBy` | The worker that claimed it (audit only) |
 
-`(Schedule, ScheduledFor, Attempt)` is unique among runs that were not `ABORTED`. Run history and occurrences are deleted only with their schedule.
+`(Schedule, ScheduledFor, Attempt)` is unique among runs that were not `ABORTED`. A delete is soft: a deleted schedule keeps its occurrences and runs.
 
 ## Roles
 
 | Role | Type (package) | Does |
 |---|---|---|
-| Management | `IScheduler` (`Pug.Scheduling.Abstractions`), implemented by `Scheduler` (`Pug.Scheduling`) and `SchedulerClient` (`Pug.Scheduling.Client`) | Register, read, update, delete, pause, resume, run-now, run history. Configuration only: it never executes |
+| Management | `IScheduler` (`Pug.Scheduling.Abstractions`), implemented by `Scheduler` (`Pug.Scheduling`) and `SchedulerClient` (`Pug.Scheduling.Client`) | Register, read, update, delete, pause, resume, enable, disable, run-now, run history. Configuration only: it never executes |
 | Execution coordination | `IExecutionCoordinator` (`Pug.Scheduling.Abstractions`), implemented by `ExecutionCoordinator` and `ExecutionCoordinatorClient` | Claim, renew, abandon, report. **The workers' only surface.** Due-ness, misfire, retry and next-occurrence rules all live behind it |
 | Worker | `SchedulerWorker` (`Pug.Scheduling.Worker`), a hosted service | Polls the coordinator, runs one attended job at a time, heartbeats, reports |
 | Job handler | `IScheduledJobHandler` + `IScheduledJobHandlerFactory` (`Pug.Scheduling.JobHandler.Abstractions`) | Your code: executes one run of a job type and returns a `JobOutcome` |
@@ -78,11 +78,12 @@ What a claim does with a locked candidate occurrence:
 
 | The candidate | Claim action |
 |---|---|
-| Its schedule is disabled, paused, or now of another job type | Nothing, even for a run in progress |
+| Its schedule is now of another job type | Nothing (the claim otherwise decides by status alone: the management actions keep the statuses in step with the schedule's flags) |
+| `PAUSING` or `CANCELLING`, lapsed or held by this same worker | **Finish** it: `PAUSED` or `CANCELLED`, its run `ABORTED`; not run again |
 | `IN_PROGRESS`, held by this same worker (`claimant/number`) | **Re-take**: a new run, the previous one finished `ABORTED`; allowed once beyond `MaximumAttempts`, then the occurrence is `FAILED` |
 | `IN_PROGRESS`, lease lapsed | **Put back** to `PENDING`, due now (the run `ABORTED`), then claimed like any other; with no attempt left, `FAILED` |
 | `IN_PROGRESS`, live lease of another worker | Nothing |
-| `PENDING`, not yet due, or another occurrence of the schedule is `IN_PROGRESS` | Nothing |
+| `PENDING`, not yet due, or another occurrence of the schedule is running (`IN_PROGRESS`, `PAUSING`, `CANCELLING`) | Nothing |
 | `PENDING`, no attempt left | `FAILED` |
 | `PENDING`, claimed before (it has a last run: a retry, or put back or released) | Start a `RETRY` run, however late |
 | `PENDING`, `MANUAL`, or late by no more than `MisfirePolicy.Threshold` | Start a run with the occurrence's trigger |
@@ -132,13 +133,32 @@ The same rule applies to slots that elapse while a run executes: `FIRE_ONCE` and
 - A claim again after a crash uses an attempt too, with no backoff (the occurrence is due at once).
 - A pause during backoff holds the retry until resume.
 
+## Pause, resume, disable, enable, delete
+
+Each changes the schedule's flag and its occurrences' statuses, under the schedule's lock (DECISIONS D31); each is a no-op when already in effect.
+
+| Action | `PENDING` | `PAUSED` | `IN_PROGRESS` | `PAUSING` | `CANCELLING` | Then |
+|---|---|---|---|---|---|---|
+| Pause | `PAUSED` | | `PAUSING` | | stays | |
+| Resume (even while disabled) | | `PENDING` (`RUN_ALL` with a count: `SKIPPED` if the count does not reach it) | | `IN_PROGRESS` | | `RUN_ALL`: the missed times are inserted; the count (needed past 7 days when anything was missed, or past 1,000 missed) says how many missed occurrences run, most recent first |
+| Disable (cancel, the default) | `CANCELLED` | `CANCELLED` | `CANCELLING` | `CANCELLING` | | none created while disabled; a second disable changes nothing |
+| Disable with keep | `CANCELLED` if after now | `CANCELLED` if after now | | | | earlier work still runs |
+| Enable | | `PENDING` if not paused | | | `IN_PROGRESS`, or `PAUSING` while paused | future, never-claimed `CANCELLED` occurrences wait again (`PENDING`, or `PAUSED` while paused); with none, the next occurrence after now, unless one is live |
+| Delete | `CANCELLED` | `CANCELLED` | `CANCELLING` | `CANCELLING` | | none created again; readable, unlisted, every other action 409 |
+
+A running occurrence's report: `PAUSING` → `COMPLETED` on success, else `PAUSED`; `CANCELLING` → `COMPLETED`, else `CANCELLED`.
+
+Terminal statuses never change, with one exception: enable revives the future occurrences a disable cancelled, so a short disable loses nothing; the ones whose time passed while disabled stay `CANCELLED`.
+
+After a pause, the claim applies the misfire policy to what came due: `FIRE_ONCE` runs the late occurrence once, `SKIP` skips it, both then continue after now; `RUN_ALL` runs every missed occurrence, inserted by the resume.
+
 ## Run-now
 
 `RunNowAsync` creates a `MANUAL` occurrence, scheduled for and due at now. A worker claims it like any due occurrence, as `MANUAL` (DECISIONS D10, D30).
 
 - It never moves the schedule's other occurrences, and its conclusion creates none.
 - It is **accepted while a run is in progress**: the manual occurrence waits for that run to end (one run per schedule at a time).
-- It is **refused with `RunNowRefusedException`** (409 over HTTP) while the schedule is paused (`PAUSED`), or while an earlier manual occurrence is still `PENDING` (`MANUAL_PENDING`).
+- It is **refused with `RunNowRefusedException`** (409 over HTTP) while the schedule is disabled (`DISABLED`) or paused (`PAUSED`), or while an earlier manual occurrence is still pending (`MANUAL_PENDING`).
 - A manual occurrence is **retried** on failure like any occurrence.
 - It has no priority of its own: claims take due work oldest first, so it may wait behind older due occurrences.
 - It works on an exhausted schedule.
@@ -159,12 +179,12 @@ All times are UTC (`DateTimeKind.Utc` from both stores). Cron is evaluated in th
 |---|---|
 | Cron (five fields, in an IANA time zone) or a fixed interval, inside an optional `NotBefore`/`NotAfter` window | A one-off schedule. Use a window holding one occurrence, or run-now |
 | Per-schedule misfire policy, retry policy and timeout (up to about 49.7 days) | Seconds in cron, or sub-second durations (every duration must be whole seconds) |
-| Run-now, pause and resume | Passing different parameters to one run, or cancelling a running job through the API |
+| Run-now, pause, resume, disable (cancel or keep), enable, soft delete | Passing different parameters to one run, or cancelling a running job through the API (a disable or delete lets it finish) |
 | Changing the definition, including job type and payload | Changing `Domain` or `Owner` |
 | Tenant scoping by `Domain`, owner principals, per-job-type payload validation | Listing across domains |
 | Many scheduler hosts on one Postgres store; workers in-process or remote over HTTP | Exactly-once execution, job chaining, priorities |
 | Worker groups dedicated to one job type | Two runs of one schedule at once, except a detached handler |
-| Run history per schedule | Disabling a schedule other than by pausing (`Enabled` is always true), or pruning run history short of deleting the schedule |
+| Run history per schedule, kept after a (soft) delete | Pruning run history or concluded occurrences (retention comes with #53's stage 3) |
 
 ## Pitfalls
 
@@ -174,7 +194,8 @@ All times are UTC (`DateTimeKind.Utc` from both stores). Cron is evaluated in th
 - **Durations are whole seconds.** `Interval`, `Threshold`, `Backoff` and `Timeout` must be whole seconds, or the call fails with `ArgumentException` (400). `Interval` must be at least 1 s and a specified `Timeout` at least 5 s (a zero `Timeout` means "use the default"). `Threshold` must be at least the host's `MinimumMisfireThreshold` (default 15 s), which stops a tiny threshold from skipping nearly every occurrence under `SKIP`.
 - **Alert on the worker's refusal Errors** (a refused claim, a claim lost to refused renewals, a dropped report naming `REPORT_COMPLETION`) and on `WorkerInfo.Fault`. A missing grant does not stop a worker; it re-executes runs until granted (see Guarantees).
 - **Run-now during a run is queued, not refused;** a second run-now before the first is claimed is refused (409, `MANUAL_PENDING`).
-- **A paused schedule holds everything:** due occurrences, a pending manual run, a pending retry, even the re-take or put-back of a crashed run. On resume, a late occurrence goes through the misfire policy.
+- **A paused schedule holds everything:** due occurrences, a pending manual run, a pending retry (all `PAUSED`); a run in progress finishes (`PAUSING`). On resume, a late occurrence goes through the misfire policy; `RUN_ALL` after a long pause needs a count.
+- **A delete does not stop a run in progress:** it finishes as `CANCELLING`, and its report is recorded.
 - **Deleting a schedule mid-run cancels the handler** at the worker's next heartbeat (the renewal answers false, which is a lost claim). Its completion is recorded nowhere.
 - **`LeaseDuration` must comfortably exceed a renewal's round trip**, plus any forward step of the database clock. Workers renew at least three times per window (the lease less 0.5 s) and give up a claim they could not renew within it, so a lease too short for the network loses claims and re-executes runs.
 - **Two worker processes on one machine need distinct claimants.** The claimant defaults to the machine name, and identical `claimant/number` holders take each other's runs as their own.

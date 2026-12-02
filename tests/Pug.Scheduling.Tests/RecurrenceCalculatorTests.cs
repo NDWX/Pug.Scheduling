@@ -246,4 +246,49 @@ public class RecurrenceCalculatorTests
 							NotAfter = new DateTime( 2030, 1, 1 )
 						} ) );
 	}
+
+	// == Latest occurrences ==
+
+	// An interval keeps the grid of the occurrence it counts from; the most recent ones come in order.
+	[Fact]
+	public void LatestIntervalOccurrencesAreTheMostRecentOnTheGrid()
+	{
+		Assert.Equal(
+				new[] { Utc( 2030, 1, 1, 8, 30 ), Utc( 2030, 1, 1, 9, 30 ) },
+				RecurrenceCalculator.GetLatestOccurrences( Hourly(), Utc( 2030, 1, 1, 0, 30 ), Utc( 2030, 1, 1, 10 ), 2 ) );
+
+		// Fewer than asked: every one after the first time, at or before the last.
+		Assert.Equal(
+				new[] { Utc( 2030, 1, 1, 1 ), Utc( 2030, 1, 1, 2 ) },
+				RecurrenceCalculator.GetLatestOccurrences( Hourly(), Utc( 2030, 1, 1 ), Utc( 2030, 1, 1, 2 ), 10 ) );
+	}
+
+	[Fact]
+	public void LatestOccurrencesStayWithinTheWindow()
+	{
+		Recurrence window = Hourly( Utc( 2030, 1, 1, 3 ), Utc( 2030, 1, 1, 5 ) );
+
+		Assert.Equal(
+				new[] { Utc( 2030, 1, 1, 3 ), Utc( 2030, 1, 1, 4 ), Utc( 2030, 1, 1, 5 ) },
+				RecurrenceCalculator.GetLatestOccurrences( window, Utc( 2030, 1, 1 ), Utc( 2030, 1, 2 ), 10 ) );
+	}
+
+	// Cron is searched backwards through widening windows: a frequent one and a sparse one alike.
+	[Fact]
+	public void LatestCronOccurrencesAreFoundBackwards()
+	{
+		Recurrence everyMinute = new() { CronExpression = "* * * * *", TimeZone = "Etc/UTC" };
+		Recurrence monthly = new() { CronExpression = "0 0 1 * *", TimeZone = "Etc/UTC" };
+
+		IReadOnlyList<DateTime> minutes =
+			RecurrenceCalculator.GetLatestOccurrences( everyMinute, Utc( 2029, 1, 1 ), Utc( 2030, 1, 1, 12 ), 1001 );
+
+		Assert.Equal( 1001, minutes.Count );
+		Assert.Equal( Utc( 2030, 1, 1, 12 ), minutes[^1] );
+		Assert.Equal( Utc( 2030, 1, 1, 12 ).AddMinutes( -1000 ), minutes[0] );
+
+		Assert.Equal(
+				new[] { Utc( 2030, 2, 1 ), Utc( 2030, 3, 1 ) },
+				RecurrenceCalculator.GetLatestOccurrences( monthly, Utc( 2030, 1, 1 ), Utc( 2030, 3, 15 ), 5 ) );
+	}
 }

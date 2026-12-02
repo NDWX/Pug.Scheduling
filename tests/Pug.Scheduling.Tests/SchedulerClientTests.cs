@@ -137,9 +137,49 @@ public class SchedulerClientTests : IClassFixture<SchedulingApiFixture>
 
 		Assert.Empty( await _scheduler.GetRunsAsync( identifier ) );
 
+		await _scheduler.DisableAsync( identifier, keep: true );
+		Assert.False( ( await _scheduler.GetScheduleAsync( identifier ) ).State.Enabled );
+
+		await _scheduler.EnableAsync( identifier );
+		Assert.True( ( await _scheduler.GetScheduleAsync( identifier ) ).State.Enabled );
+
 		await _scheduler.DeleteAsync( identifier );
 
-		await Assert.ThrowsAsync<UnknownScheduleException>( () => _scheduler.GetScheduleAsync( identifier ) );
+		// A deleted schedule stays readable, and refuses other actions with the same exception as
+		// in-process: on the run-now route too, whose 409 can also be a refused run-now.
+		Assert.NotNull( ( await _scheduler.GetScheduleAsync( identifier ) ).State.Deleted );
+		await Assert.ThrowsAsync<ScheduleDeletedException>( () => _scheduler.PauseAsync( identifier ) );
+		await Assert.ThrowsAsync<ScheduleDeletedException>( () => _scheduler.RunNowAsync( identifier ) );
+
+		// The update's own route (PUT) answers 409 too.
+		ScheduleDefinition definition = ( await _scheduler.GetScheduleAsync( identifier ) ).Definition;
+
+		await Assert.ThrowsAsync<ScheduleDeletedException>(
+				() => _scheduler.UpdateDefinitionAsync( identifier, definition with { Name = "Renamed" } ) );
+	}
+
+	// The registration's state travels in the new body; a resume's count as a query, refused with the
+	// facade's ArgumentException when invalid.
+	[Fact]
+	public async Task RegistrationStateAndResumeCountRoundTrip()
+	{
+		string identifier = await _scheduler.RegisterAsync(
+				NewDefinition() with { MisfirePolicy = new MisfirePolicy { Handling = MisfireHandlings.RunAll, Threshold = TimeSpan.FromMinutes( 5 ) } },
+				state: new ScheduleStateRequirement { Paused = true } );
+
+		ScheduleInfo schedule = await _scheduler.GetScheduleAsync( identifier );
+
+		Assert.True( schedule.State.Paused );
+		Assert.Equal( OccurrenceStatuses.Paused, Assert.Single( schedule.Occurrences ).Status );
+
+		ArgumentException refusal =
+			await Assert.ThrowsAsync<ArgumentException>( () => _scheduler.ResumeAsync( identifier, -1 ) );
+
+		Assert.Equal( "occurrences", refusal.ParamName );
+
+		await _scheduler.ResumeAsync( identifier, 0 );
+
+		Assert.False( ( await _scheduler.GetScheduleAsync( identifier ) ).State.Paused );
 	}
 
 	[Fact]

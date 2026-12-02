@@ -21,7 +21,9 @@ internal static class ApiFailures
 {
 	private static readonly JsonSerializerOptions JsonOptions = new( JsonSerializerDefaults.Web );
 
-	internal static async Task<T> TranslateAsync<T>( Func<Task<T>> call, Func<Exception>? unknownResource = null )
+	// conflict, when given, is the exception a 409 stands for on the call (a deleted schedule's).
+	internal static async Task<T> TranslateAsync<T>( Func<Task<T>> call, Func<Exception>? unknownResource = null,
+													Func<Exception>? conflict = null )
 	{
 		try
 		{
@@ -34,6 +36,11 @@ internal static class ApiFailures
 		catch( UnknownResourceException ) when( unknownResource is not null )
 		{
 			throw unknownResource();
+		}
+		catch( HttpApiRequestException exception ) when( conflict is not null &&
+														exception.ResponseStatusCode == HttpStatusCode.Conflict )
+		{
+			throw conflict();
 		}
 		catch( HttpApiRequestException exception ) when( exception.ResponseStatusCode == HttpStatusCode.BadRequest )
 		{
@@ -52,7 +59,8 @@ internal static class ApiFailures
 			throw new HttpApiRequestException( response );
 	}
 
-	internal static async Task TranslateAsync( Func<Task> call, Func<Exception>? unknownResource = null ) =>
+	internal static async Task TranslateAsync( Func<Task> call, Func<Exception>? unknownResource = null,
+												Func<Exception>? conflict = null ) =>
 		await TranslateAsync<object?>(
 					async () =>
 					{
@@ -60,12 +68,14 @@ internal static class ApiFailures
 
 						return null;
 					},
-					unknownResource
+					unknownResource,
+					conflict
 				).ConfigureAwait( false );
 
-	// The endpoint renders RunNowRefusedException as RunNowRefusedResultInfo; a body that does not
-	// deserialize still yields the exception, with an empty reason.
-	internal static RunNowRefusedException AsRunNowRefusedException( string schedule, HttpApiRequestException exception )
+	// The run-now route's 409 is a refused run-now (RunNowRefusedResultInfo) or a deleted schedule
+	// (ScheduleDeletedResultInfo); both bodies carry a reason, and DELETED tells the second apart. A
+	// body that does not deserialize still yields a RunNowRefusedException, with an empty reason.
+	internal static Exception AsRunNowConflict( string schedule, HttpApiRequestException exception )
 	{
 		RunNowRefusedResultInfo? info = null;
 
@@ -79,7 +89,9 @@ internal static class ApiFailures
 				// Not a structured body — the reason is simply unknown.
 			}
 
-		return new RunNowRefusedException( schedule, info?.Reason ?? string.Empty );
+		return info?.Reason == ScheduleDeletedResultInfo.DeletedReason
+					? new ScheduleDeletedException( schedule )
+					: new RunNowRefusedException( schedule, info?.Reason ?? string.Empty );
 	}
 
 	// The facade reports validation failures as ArgumentException; the endpoint renders those as

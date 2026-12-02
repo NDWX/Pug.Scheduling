@@ -31,6 +31,39 @@ public class ReportRulesTests
 				ReportRules.Next( Reported( attempt ), Retry, result, Now ) );
 	}
 
+	// PAUSING: success concludes; any failure waits out the pause as PAUSED, due after the backoff
+	// when an attempt is left (it fails at its first claim after resume otherwise).
+	[Fact]
+	public void PausingOccurrenceIsCompletedOrPaused()
+	{
+		OccurrenceInfo pausing( int attempt ) => Reported( attempt ) with { Status = OccurrenceStatuses.Pausing };
+
+		Assert.Equal(
+				( OccurrenceStatuses.Completed, Now.AddHours( -1 ) ),
+				ReportRules.Next( pausing( 1 ), Retry, RunResults.Succeeded, Now ) );
+		Assert.Equal(
+				( OccurrenceStatuses.Paused, Now.AddMinutes( 1 ) ), ReportRules.Next( pausing( 1 ), Retry, RunResults.Failed, Now ) );
+		Assert.Equal(
+				( OccurrenceStatuses.Paused, Now.AddHours( -1 ) ), ReportRules.Next( pausing( 3 ), Retry, RunResults.TimedOut, Now ) );
+	}
+
+	// CANCELLING: success concludes; any failure cancels.
+	[Fact]
+	public void CancellingOccurrenceIsCompletedOrCancelled()
+	{
+		OccurrenceInfo cancelling( int attempt ) => Reported( attempt ) with { Status = OccurrenceStatuses.Cancelling };
+
+		Assert.Equal(
+				( OccurrenceStatuses.Completed, Now.AddHours( -1 ) ),
+				ReportRules.Next( cancelling( 1 ), Retry, RunResults.Succeeded, Now ) );
+		Assert.Equal(
+				( OccurrenceStatuses.Cancelled, Now.AddHours( -1 ) ),
+				ReportRules.Next( cancelling( 1 ), Retry, RunResults.Failed, Now ) );
+		Assert.Equal(
+				( OccurrenceStatuses.Cancelled, Now.AddHours( -1 ) ),
+				ReportRules.Next( cancelling( 3 ), Retry, RunResults.Failed, Now ) );
+	}
+
 	// The re-take beyond the limit (attempt 4 of 3) fails just the same.
 	[Theory]
 	[InlineData( 3 )]

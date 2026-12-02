@@ -190,6 +190,10 @@ has no claim priority (due-time order), never accelerates a pending retry, and i
 creates no next occurrence, so FIRE_ONCE/SKIP no longer coalesce into it. The amendment above
 (refused while a run is active, not retried, accelerates a retry, coalescing) is history.
 
+**Amended (#53 stage 2, D31):** run-now is also refused while the schedule is disabled (`DISABLED`),
+and a deleted schedule refuses it with `ScheduleDeletedException` (409, reason `DELETED`). A
+MANUAL occurrence held by a pause (PAUSED) still counts as pending for `MANUAL_PENDING`.
+
 ## D11 — Misfire policies
 
 Occurrence is misfired when overdue beyond `MisfirePolicy.Threshold` (default 5 min).
@@ -829,6 +833,10 @@ held until the lease lapsed (up to `LeaseDuration`) before a peer could adopt th
 PENDING, due now, **with its attempt given back** (the run did not count). The holder's late report
 after a release is refused; the release is sent only once the handler has stopped, so none follows.
 
+**Amended (#53 stage 2, D31):** the release depends on the occurrence's status: IN_PROGRESS returns to
+PENDING, due now; PAUSING to PAUSED; CANCELLING to CANCELLED. The run is ABORTED and the attempt
+given back in every case.
+
 ## D28 — Host-configurable base path and authorization policies per API (#28, #29; amends D15)
 
 D15's first route segments (`schedules`, `executionCoordinator`, `workers`) are now defaults, and a
@@ -1105,6 +1113,121 @@ keep their earlier meaning until stage 2; schedules cannot be disabled yet (`ena
   index, so claims scan past it until stage 2 brings the PAUSED status; concluded occurrences
   accumulate until stage 3's retention (outside the partial indexes the claim reads).
 
+**Amended (#53 stage 2, D31):** pause, resume, delete and the claim's pre-filter changed meaning:
+- the claim no longer reads the schedule's `enabled`/`paused` flags (the `exists` pre-filter is
+  gone): whether an occurrence is claimable is its status, which the management actions keep in
+  step with the flags;
+- the known stage-1 cost "a long-paused schedule's due occurrence stays at the head of the due
+  index" is gone: a paused occurrence is PAUSED, in no claim index;
+- `ixOccurrenceInProgress` became `ixOccurrenceRunning`, over IN_PROGRESS, PAUSING and CANCELLING;
+- delete is soft; the hard `DeleteAsync` storage primitive stays for retention and tests.
+
+## D31 — The management actions on occurrence rows (#53, stage 2)
+
+Stage 2 gives pause, resume, delete and the new enable and disable the behaviour of
+`docs/design/occurrences.md` (sections 6 rule 3, 7, 8.1–8.4, 8.7, 10), plus the registration state
+of issue #17. A design pass found contradictions and gaps in 8.1–8.4 and 8.7; the user decided them
+(marked below).
+
+- **Statuses.** `OccurrenceStatuses` gains PAUSED, PAUSING, CANCELLING and CANCELLED. `Live` is
+  PENDING, PAUSED, IN_PROGRESS, PAUSING, CANCELLING; `Running` (IN_PROGRESS, PAUSING, CANCELLING) is
+  what holds a lease, renews and reports (`OccurrenceRules.IsHeldBy`), and counts for one run of a
+  schedule at a time.
+- **Invariants**, kept by every management action under the schedule's lock
+  (`ManagementRules`): paused ⇒ no PENDING or IN_PROGRESS; not paused ⇒ no PAUSED or PAUSING;
+  enabled and not deleted ⇒ no CANCELLING (a delete leaves the enabled flag as it was); deleted ⇒
+  nothing live but CANCELLING; disabled with cancel ⇒ no PENDING or PAUSED; disabled with keep ⇒ no
+  live future occurrence. On them the claim decides by status
+  alone: the `exists (enabled and not paused)` pre-filter is gone (it would have blocked work a
+  disable kept). `ClaimRules.Decide` keeps the job-type check and passes over a PENDING occurrence of
+  a paused or deleted schedule as `Inconsistent` (logged at Error, never repaired).
+- **Claim, rule 3:** an own-held or lapsed PAUSING or CANCELLING occurrence is `Finish`ed: PAUSED or
+  CANCELLED, its run ABORTED, `LastRun` updated, the attempt kept.
+- **Report (`ReportRules.Next`):** IN_PROGRESS: COMPLETED / PENDING + backoff / FAILED. PAUSING:
+  COMPLETED / PAUSED + backoff / PAUSED (due time unchanged; it fails at its first claim after resume).
+  CANCELLING: COMPLETED / CANCELLED / CANCELLED. Only COMPLETED and FAILED are conclusions.
+- **Creation:** `OccurrenceRules.StatusFor` (PAUSED while paused, else PENDING) for every occurrence
+  created by registration, a definition update, enable, resume or `NextAfter`; `NextAfter` creates
+  nothing for a disabled or deleted schedule. Under RUN_ALL, `NextAfter` never steps to a time at or
+  before the schedule's last enable (`LastEnabled`): an occurrence a disable kept that concludes after
+  the enable must not backfill the disabled period one occurrence at a time (user decision).
+- **A recurrence change** (amending D30) deletes every future occurrence never claimed (no run),
+  whatever its status, a CANCELLED one included, read with `IDataSession.GetOccurrencesAfterAsync`:
+  enable must not revive an occurrence of the old recurrence, and the new recurrence's occurrence at
+  the same time would break the unique (schedule, scheduledFor) key.
+- **Pause (user decision: always pauses):** PENDING → PAUSED, work kept by a disable included;
+  IN_PROGRESS → PAUSING; CANCELLING stays. Records `LastPaused`. A no-op when already paused, so
+  `LastPaused` is when the current pause began.
+- **Resume (user decisions):** PAUSED → PENDING and PAUSING → IN_PROGRESS, always, even while
+  disabled (otherwise a PAUSED occurrence kept by a disable is stranded, and as a live head it blocks
+  `NextAfter`). While disabled nothing else happens.
+  - FIRE_ONCE and SKIP insert nothing: the claim applies the misfire policy to the released late
+    head as stage 1 already does (FIRE_ONCE runs it once as MISFIRE and continues after now; SKIP
+    skips it and continues after now).
+  - RUN_ALL runs the missed occurrences. They are, oldest first, the PAUSED occurrences of the
+    recurrence never claimed and scheduled at or before now (normally the one head), then the
+    recurrence's times after the latest existing occurrence up to now, which are inserted, PENDING
+    with trigger MISFIRE (`RecurrenceCalculator.GetLatestOccurrences`: arithmetic for an interval; for
+    cron, which Cronos 0.11 enumerates only forward, a backward search through doubling windows).
+  - The count (user decisions) is how many of the missed occurrences run, most recent first, at most
+    the cap. A head the count does not reach is SKIPPED, with a SKIPPED run and `LastRun` recorded as
+    the claim's misfire skip records them; a time it does not reach is not inserted. A head claimed
+    before always runs and does not use up the count; a head scheduled after now was never missed and
+    is never skipped. Example: weekly at 09:00, paused on 6 December with its head on 7 December;
+    resumed on 15 December, `occurrences=1` runs 14 December only and `occurrences=2` runs both;
+    resumed on 14 December at 08:00, `occurrences=1` runs 7 December.
+  - A count is required when the pause (resume time less `LastPaused`'s time) exceeds
+    `SchedulerOptions.LongPauseThreshold` (7 days) and anything was missed, or when more were missed
+    than `SchedulerOptions.MaximumResumeOccurrences` (1,000; stage 3's per-domain setting replaces it).
+    A count given when nothing was missed is ignored. A missing (when required), negative or too large
+    count is an `ArgumentException` (400, parameter `occurrences`) stating the pause's length, the
+    threshold and the cap.
+  - When no live occurrence of the recurrence remains and nothing was inserted (a count of 0 skipped
+    the head), the next one after now is created.
+- **Disable** (`keep` false by default): cancel turns PENDING and PAUSED into CANCELLED and IN_PROGRESS
+  and PAUSING into CANCELLING; keep cancels only PENDING or PAUSED occurrences scheduled after now.
+  Kept work is claimed while disabled and creates no next occurrence. A second disable is a no-op
+  whatever its `keep` (user decision): work a disable with keep left can then be cancelled only by a
+  delete.
+- **Enable (user decisions, design 8.4):** the future occurrences a disable cancelled and that were
+  never claimed (CANCELLED, no run) become PENDING again, or PAUSED while paused. This is **the one
+  exception to "a terminal status never changes"**: such an occurrence ran nothing, and a disable
+  followed soon by an enable must not lose it. One whose time has passed stays CANCELLED, so the
+  disabled period is skipped: an hourly schedule disabled at 10:30 and enabled at 10:40 runs 11:00;
+  enabled at 11:30, it leaves 11:00 CANCELLED and creates 12:00. Enable creates an occurrence only
+  when it revived none and no live non-MANUAL occurrence exists: the next one after both the latest
+  occurrence and now, on the recurrence's grid (PAUSED while paused). CANCELLING becomes IN_PROGRESS,
+  or PAUSING while paused; while not paused, a PAUSED occurrence becomes PENDING (a safeguard).
+  Records `LastEnabled`.
+- **Known, negligible risk:** a MANUAL occurrence is scheduled for the clock's time at run-now. If
+  that time is exactly a time of the recurrence's grid, a later occurrence of the recurrence at that
+  time (from `NextAfter`, enable or a RUN_ALL resume) breaks the unique (schedule, scheduledFor) key
+  and its unit fails. With the database clock (microseconds on Postgres, milliseconds on SQLite) this
+  is vanishingly rare; a `TimeProviderClock` ticking in whole seconds makes it possible. No guard is
+  added (user decision).
+- **Soft delete (user decisions):** `deleted` is an `ActionContext` (who, when). IN_PROGRESS and PAUSING
+  become CANCELLING (renewals succeed, the report records COMPLETED on success, CANCELLED otherwise);
+  PENDING and PAUSED become CANCELLED; nothing is created again. The schedule stays readable by its
+  identifier with its runs, and is absent from lists. Every other action is refused with
+  `ScheduleDeletedException` (409, `ScheduleDeletedResultInfo { Schedule, Reason = DELETED }`; the
+  run-now route's client tells it from a refused run-now by the reason). A second delete is a no-op.
+- **Registration (#17):** `RegisterAsync( definition, owner, ScheduleStateRequirement state )`, with
+  `{ Enabled = true, Paused = false, NextRun? }`. `NextRun` must be UTC, a whole second (like every
+  duration and grid time), within NotBefore and NotAfter,
+  and not earlier than now − 2 s on the scheduling clock inside the inserting unit (400 otherwise);
+  a disabled schedule with a `NextRun` is refused (user decision: it would have nowhere to wait). The
+  first occurrence is at `NextRun` (re-phasing an interval's grid) or the recurrence's first time,
+  status from `StatusFor`; a disabled schedule gets none. `LastPaused` and `LastEnabled` take the
+  registration's context when registered paused or enabled. Over HTTP the body is
+  `ScheduleRegistration { Definition, State }`.
+- **Contracts:** `IScheduler.EnableAsync`, `DisableAsync( id, keep )`, `ResumeAsync( id, occurrences )`;
+  `SecurityOperations.Enable`/`Disable` (owner rule, then ACL, like PAUSE); routes
+  `POST {base}/{id}/enable`, `disable?keep=`, `resume?occurrences=`; `ScheduleState.LastPaused`,
+  `LastEnabled`, `Deleted`. `IDataSession` gains `SetOccurrenceStatusAsync`, `SetEnabledAsync`,
+  `SetDeletedAsync`; `SetPausedAsync` takes `lastPaused`; `GetSchedulesAsync` leaves deleted schedules
+  out. Schema version 1 edited in place (unreleased): `schedule.lastPaused`, `lastEnabled`, `deleted`;
+  `ixOccurrenceRunning`.
+
 ## Verification conventions
 
 Completion gate: `dotnet build Pug.Scheduling.slnx -warnaserror -m:1` clean **and**
@@ -1153,6 +1276,9 @@ Docker run `--filter "Category!=Postgres"`. The HTTP/API suites stay on SQLite.
   update on occurrence rows, schema collapsed to version 1 (D30) — **implemented, awaiting review**.
   Stage 2 (pause/resume/disable/enable/soft delete) and stage 3 (instances, per-domain settings,
   retention) follow.
+- **Management actions on occurrence rows (#53, stage 2)** — pause, resume (RUN_ALL insertion and
+  count), enable, disable, soft delete, registration state, rule 3 and the PAUSING/CANCELLING report
+  rows (D31) — **implemented, awaiting review**.
 - **Phase 1 COMPLETE.** Carry-over: webhook dispatch (D14, superseded by D19: a webhook is now a
   handler) still deferred.
 - **Phase 2** `Pug.ReportConfigurations` (sub-phases 2a–2e, same shape as this repo).

@@ -66,16 +66,20 @@ namespace Pug.Scheduling.Data.SQLite
 											    paused integer not null,
 											    lastRun text,
 											    registration text not null,
-											    lastUpdate text
+											    lastUpdate text,
+											    lastPaused text,
+											    lastEnabled text,
+											    deleted text
 											);
 											create index ixScheduleDomain on schedule(domain, owner);",
 									@"drop table schedule;"
 								),
 							// The claim reads PENDING occurrences per domain by due time (ixOccurrenceDue,
 							// with the job-type variant), the stage-1 domain choice reads them across
-							// domains (ixOccurrenceOldestDue), and IN_PROGRESS ones through their own small
-							// partial index. leaseExpiry is in no index, as on Postgres. 'trigger' is a
-							// keyword, hence occurrenceTrigger.
+							// domains (ixOccurrenceOldestDue), and the running ones (IN_PROGRESS, PAUSING,
+							// CANCELLING) through their own small partial index (ixOccurrenceRunning).
+							// PAUSED ones are in no claim index. leaseExpiry is in no index, as on
+							// Postgres. 'trigger' is a keyword, hence occurrenceTrigger.
 							new UpgradeScript(
 									"Schedule store: occurrence table", Empty,
 									@"create table occurrence(
@@ -101,7 +105,8 @@ namespace Pug.Scheduling.Data.SQLite
 											create index ixOccurrenceDue on occurrence(domain, dueAt) where status = 'PENDING';
 											create index ixOccurrenceJobTypeDue on occurrence(domain, jobType, dueAt) where status = 'PENDING';
 											create index ixOccurrenceOldestDue on occurrence(dueAt) where status = 'PENDING';
-											create index ixOccurrenceInProgress on occurrence(domain) where status = 'IN_PROGRESS';",
+											create index ixOccurrenceRunning on occurrence(domain)
+												where status in ('IN_PROGRESS', 'PAUSING', 'CANCELLING');",
 									@"drop table occurrence;"
 								),
 							// One run per claim of an occurrence: (schedule, scheduledFor, attempt) is unique

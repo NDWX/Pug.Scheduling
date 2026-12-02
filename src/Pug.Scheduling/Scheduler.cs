@@ -14,8 +14,9 @@ namespace Pug.Scheduling
 	{
 		// Every schedule-store unit is a UnitsOfWork read or write of its own, never part of a
 		// caller's transaction. Authorization is decided on a read of the schedule (its owner and
-		// domain never change); every write — run-now, a definition update, pause, resume, a delete —
-		// locks the schedule's row in its own unit and decides on what it locked (InLockedUnitAsync),
+		// domain never change); every write — run-now, a definition update, pause, resume, enable,
+		// disable, a delete — locks the schedule's row in its own unit and decides on what it locked
+		// (InLockedUnitAsync; the management actions through ManageAsync and ManagementRules),
 		// the coordinator's lock-decide-write shape. The schedule's row is locked before any of its
 		// occurrences' rows, the order the coordinator's waiting transitions take them in, and every
 		// occurrence insert, delete or status change holds it (see ExecutionCoordinator). A unit that
@@ -66,6 +67,14 @@ namespace Pug.Scheduling
 						nameof(options) );
 
 			ValidateTimeoutBound( _options.DefaultTimeout, nameof(SchedulerOptions.DefaultTimeout), nameof(options) );
+
+			if( _options.LongPauseThreshold <= TimeSpan.Zero )
+				throw new ArgumentException(
+						$"{nameof(SchedulerOptions.LongPauseThreshold)} must be positive.", nameof(options) );
+
+			if( _options.MaximumResumeOccurrences < 1 )
+				throw new ArgumentException(
+						$"{nameof(SchedulerOptions.MaximumResumeOccurrences)} must be at least 1.", nameof(options) );
 		}
 
 		// A misfire threshold: whole seconds and at least the host's minimum (which is not negative).
@@ -193,11 +202,12 @@ namespace Pug.Scheduling
 			return schedule;
 		}
 
-		// A write unit that locks the schedule row and applies write to what it locked. The
-		// schedule may have been deleted since it was authorized: UnknownScheduleException then. The
-		// lock waits for a concurrent holder (a claim or completion of the schedule) rather than
-		// skipping: a held row would read as deleted.
-		private Task InLockedUnitAsync( string identifier, Func<IDataSession, ScheduleInfo, Task> write ) =>
+		// A write unit that locks the schedule row and applies write to what it locked. The lock waits
+		// for a concurrent holder (a claim or completion of the schedule) rather than skipping: a held
+		// row would read as missing. A missing schedule is UnknownScheduleException; a deleted one is
+		// ScheduleDeletedException, unless acceptDeleted (a second delete, which changes nothing).
+		private Task InLockedUnitAsync( string identifier, Func<IDataSession, ScheduleInfo, Task> write,
+										bool acceptDeleted = false ) =>
 			ApplicationDataProvider.WriteAsync(
 					async ( session, context ) =>
 					{
@@ -205,14 +215,112 @@ namespace Pug.Scheduling
 							await session.GetScheduleAsync( context.identifier, RowLock.Wait ).ConfigureAwait( false ) ??
 							throw new UnknownScheduleException( context.identifier );
 
+						if( locked.State.Deleted is not null && !context.acceptDeleted )
+							throw new ScheduleDeletedException( context.identifier );
+
 						await context.write( session, locked ).ConfigureAwait( false );
 					},
-					context: new { identifier, write }
+					context: new { identifier, write, acceptDeleted }
 				);
 
-		public async Task<string> RegisterAsync( ScheduleDefinition definition, Reference owner = null )
+		// Writes a management action's change to the schedule's occurrences (ManagementRules): each
+		// status transition; for each occurrence its misfire policy skipped, a SKIPPED run (attempt 0,
+		// no claimant, as the claim records a misfire SKIP) and the schedule's last run; then each
+		// creation, with the schedule's copies. The caller holds the schedule's lock.
+		private async Task ApplyChangeAsync( IDataSession session, ScheduleInfo locked, ManagementChange change,
+											DateTime now )
+		{
+			foreach( IGrouping<string, KeyValuePair<string, string>> toStatus in change.Transitions.GroupBy( pair => pair.Value ) )
+				await session.SetOccurrenceStatusAsync( toStatus.Select( pair => pair.Key ).ToList(), toStatus.Key )
+							.ConfigureAwait( false );
+
+			foreach( OccurrenceInfo skipped in change.Skipped )
+				await session.InsertRunAsync(
+								new ScheduleRun
+								{
+									Identifier = _identifierGenerator.GetNext(),
+									Schedule = locked.Identifier,
+									Occurrence = skipped.Identifier,
+									Domain = skipped.Domain,
+									ScheduledFor = skipped.ScheduledFor,
+									Started = now,
+									Finished = now,
+									Attempt = 0,
+									Trigger = RunTriggers.Misfire,
+									Result = RunResults.Skipped
+								} )
+							.ConfigureAwait( false );
+
+			if( change.Skipped.Count > 0 )
+				await session.SetLastRunAsync(
+								locked.Identifier, new RunSummary { Started = now, Finished = now, Result = RunResults.Skipped } )
+							.ConfigureAwait( false );
+
+			foreach( OccurrenceCreation creation in change.Creations )
+				await session.InsertOccurrenceAsync(
+								OccurrenceRules.New(
+										locked.Identifier, locked.Definition, _identifierGenerator.GetNext(), creation.ScheduledFor,
+										creation.Trigger, creation.Status, now ) )
+							.ConfigureAwait( false );
+		}
+
+		// What a management action decides on, all read in its unit under the schedule's lock: the
+		// schedule as locked, its live occurrences, its occurrences scheduled after now whatever their
+		// status, its latest occurrence of the recurrence (null for none), and the clock's time.
+		private readonly record struct ManagedSchedule( ScheduleInfo Locked, IReadOnlyCollection<OccurrenceInfo> Live,
+														IReadOnlyCollection<OccurrenceInfo> Future, DateTime? Latest,
+														DateTime Now );
+
+		// A management action on the schedule (pause, resume, enable, disable, delete), authorized by
+		// operation, then applied in one unit: the schedule locked, the clock read after the lock, what
+		// the action decides on read under it (ManagedSchedule), decide's change (null: the action
+		// changes nothing, and nothing is written, the schedule's record of it included), then
+		// setFlag's write of the schedule's flag with the action's audit context, and the change.
+		private async Task ManageAsync(
+			string identifier, string operation, Func<ManagedSchedule, ManagementChange> decide,
+			Func<IDataSession, ScheduleInfo, ActionContext<Reference>, Task> setFlag, bool acceptDeleted = false )
+		{
+			ValidateIdentifier( identifier );
+
+			ScheduleInfo existing = await GetExistingAsync( identifier ).ConfigureAwait( false );
+
+			await CheckScheduleAuthorizationAsync( operation, existing ).ConfigureAwait( false );
+
+			await InLockedUnitAsync(
+						identifier,
+						async ( session, locked ) =>
+						{
+							DateTime now = await Clock.GetUtcNowAsync( session ).ConfigureAwait( false );
+
+							IReadOnlyCollection<OccurrenceInfo> live =
+								await GetLiveOccurrencesAsync( session, identifier ).ConfigureAwait( false );
+
+							IReadOnlyCollection<OccurrenceInfo> future =
+								( await session.GetOccurrencesAfterAsync( identifier, now ).ConfigureAwait( false ) ).ToList();
+
+							DateTime? latest = await session.GetLatestScheduledForAsync( identifier, OccurrenceRules.ChainTriggers )
+															.ConfigureAwait( false );
+
+							ManagementChange change = decide( new ManagedSchedule( locked, live, future, latest, now ) );
+
+							if( change is null )
+								return;
+
+							await setFlag( session, locked, CreateActionContext( now ) ).ConfigureAwait( false );
+							await ApplyChangeAsync( session, locked, change, now ).ConfigureAwait( false );
+						},
+						acceptDeleted
+					).ConfigureAwait( false );
+		}
+
+		public async Task<string> RegisterAsync( ScheduleDefinition definition, Reference owner = null,
+												ScheduleStateRequirement state = null )
 		{
 			ValidateDefinition( definition );
+
+			state ??= new ScheduleStateRequirement();
+
+			ManagementRules.ValidateState( state, definition.Recurrence );
 
 			definition = ApplyDefaults( definition );
 
@@ -234,13 +342,26 @@ namespace Pug.Scheduling
 
 			string identifier = _identifierGenerator.GetNext();
 
-			// The schedule and its first occurrence (none when the recurrence is already exhausted) are
-			// inserted in one unit, at the clock's time in that unit. Nobody else can reach the new
-			// schedule's row yet, so the unit needs no lock.
+			// The schedule and its first occurrence (ManagementRules.FirstOccurrence: none for a disabled
+			// schedule or an exhausted recurrence) are inserted in one unit, at the clock's time in that
+			// unit, which also bounds a chosen first run time. The registration's context records when the
+			// schedule was enabled and paused, when it is. Nobody else can reach the new schedule's row
+			// yet, so the unit needs no lock.
 			await ApplicationDataProvider.WriteAsync(
 						async ( session, context ) =>
 						{
 							DateTime now = await Clock.GetUtcNowAsync( session ).ConfigureAwait( false );
+							ActionContext<Reference> registration = CreateActionContext( now );
+
+							ScheduleState scheduleState = new()
+							{
+								Enabled = context.state.Enabled,
+								Paused = context.state.Paused,
+								LastEnabled = context.state.Enabled ? registration : null,
+								LastPaused = context.state.Paused ? registration : null
+							};
+
+							DateTime? first = ManagementRules.FirstOccurrence( context.definition, context.state, now );
 
 							await session.InsertAsync(
 											new ScheduleInfo
@@ -248,21 +369,20 @@ namespace Pug.Scheduling
 												Identifier = context.identifier,
 												Definition = context.definition,
 												Owner = context.owner,
-												State = new ScheduleState { Enabled = true, Paused = false },
-												Registration = CreateActionContext( now )
+												State = scheduleState,
+												Registration = registration
 											} )
 										.ConfigureAwait( false );
-
-							DateTime? first = RecurrenceCalculator.GetFirstOccurrence( context.definition.Recurrence, now );
 
 							if( first is not null )
 								await session.InsertOccurrenceAsync(
 												OccurrenceRules.New(
 														context.identifier, context.definition, context.generator.GetNext(),
-														first.Value, RunTriggers.Schedule, now ) )
+														first.Value, RunTriggers.Schedule, OccurrenceRules.StatusFor( scheduleState ),
+														now ) )
 											.ConfigureAwait( false );
 						},
-						context: new { identifier, definition, owner, generator = _identifierGenerator }
+						context: new { identifier, definition, owner, state, generator = _identifierGenerator }
 					).ConfigureAwait( false );
 
 			return identifier;
@@ -360,10 +480,12 @@ namespace Pug.Scheduling
 			if( definition.Domain != existing.Definition.Domain )
 				throw new ArgumentException( "Schedule domain cannot be changed.", nameof(definition) );
 
-			// The occurrences are decided on the locked schedule and the live occurrences read under its
-			// lock, at the clock's time once it is locked (DefinitionRules.Update): a recurrence change
-			// replaces the future occurrence; occurrences already due, running or waiting for a retry
-			// are kept, and take a changed job type. The deletes happen before the insert, which may reuse a deleted scheduled time.
+			// The occurrences are decided on the locked schedule, its live occurrences and its occurrences
+			// scheduled after now (whatever their status) read under its lock, at the clock's time once
+			// it is locked (DefinitionRules.Update): a recurrence change replaces the future occurrences
+			// never claimed, a cancelled one included; occurrences already due, running or waiting for a
+			// retry are kept, and take a changed job type. The deletes happen before the insert, which may
+			// reuse a deleted scheduled time.
 			await InLockedUnitAsync(
 						identifier,
 						async ( session, locked ) =>
@@ -371,9 +493,11 @@ namespace Pug.Scheduling
 							DateTime now = await Clock.GetUtcNowAsync( session ).ConfigureAwait( false );
 							IReadOnlyCollection<OccurrenceInfo> live =
 								await GetLiveOccurrencesAsync( session, identifier ).ConfigureAwait( false );
+							IReadOnlyCollection<OccurrenceInfo> future =
+								( await session.GetOccurrencesAfterAsync( identifier, now ).ConfigureAwait( false ) ).ToList();
 
 							( IReadOnlyList<string> delete, DateTime? create, IReadOnlyList<string> retype ) =
-								DefinitionRules.Update( locked.Definition, definition, live, now );
+								DefinitionRules.Update( locked, definition, live, future, now );
 
 							await session.UpdateDefinitionAsync( identifier, definition, CreateActionContext( now ) )
 										.ConfigureAwait( false );
@@ -385,48 +509,50 @@ namespace Pug.Scheduling
 								await session.InsertOccurrenceAsync(
 												OccurrenceRules.New(
 														identifier, definition, _identifierGenerator.GetNext(), create.Value,
-														RunTriggers.Schedule, now ) )
+														RunTriggers.Schedule, OccurrenceRules.StatusFor( locked.State ), now ) )
 											.ConfigureAwait( false );
 						}
 					).ConfigureAwait( false );
 		}
 
-		public async Task DeleteAsync( string identifier )
-		{
-			ValidateIdentifier( identifier );
+		// Locking the schedule first takes its row before its occurrences, the order every coordinator
+		// transition that waits takes them in. A run in progress is not interrupted: its occurrence
+		// becomes CANCELLING, and its report is still recorded.
+		public Task DeleteAsync( string identifier ) =>
+			ManageAsync(
+					identifier, SecurityOperations.Delete,
+					managed => ManagementRules.Delete( managed.Locked, managed.Live ),
+					( session, _, deleted ) => session.SetDeletedAsync( identifier, deleted ),
+					acceptDeleted: true );
 
-			ScheduleInfo existing = await GetExistingAsync( identifier ).ConfigureAwait( false );
+		public Task PauseAsync( string identifier ) =>
+			ManageAsync(
+					identifier, SecurityOperations.Pause,
+					managed => ManagementRules.Pause( managed.Locked, managed.Live ),
+					( session, _, paused ) => session.SetPausedAsync( identifier, true, paused ) );
 
-			await CheckScheduleAuthorizationAsync( SecurityOperations.Delete, existing ).ConfigureAwait( false );
+		// The pause's record (LastPaused) is kept: it is when the pause began.
+		public Task ResumeAsync( string identifier, int? occurrences = null ) =>
+			ManageAsync(
+					identifier, SecurityOperations.Resume,
+					managed => ManagementRules.Resume(
+							managed.Locked, managed.Live, managed.Latest, managed.Now, occurrences,
+							_options.LongPauseThreshold, _options.MaximumResumeOccurrences ),
+					( session, locked, _ ) => session.SetPausedAsync( identifier, false, locked.State.LastPaused ) );
 
-			// Locking the schedule first takes its row before its occurrences and runs, the order every
-			// coordinator transition that waits takes them in (Postgres would otherwise deadlock a delete
-			// against a completion). A run in progress is not interrupted: its worker's next renewal
-			// fails, and its completion is refused as an unknown run.
-			await InLockedUnitAsync( identifier, ( session, _ ) => session.DeleteAsync( identifier ) )
-				.ConfigureAwait( false );
-		}
+		public Task EnableAsync( string identifier ) =>
+			ManageAsync(
+					identifier, SecurityOperations.Enable,
+					managed => ManagementRules.Enable( managed.Locked, managed.Live, managed.Future, managed.Latest, managed.Now ),
+					( session, _, enabled ) => session.SetEnabledAsync( identifier, true, enabled ) );
 
-		public Task PauseAsync( string identifier ) => SetPausedAsync( identifier, true, SecurityOperations.Pause );
-
-		// Resuming only lifts the pause: an occurrence that came due while paused is evaluated against
-		// the schedule's misfire policy by the execution coordinator when it is next claimed.
-		public Task ResumeAsync( string identifier ) => SetPausedAsync( identifier, false, SecurityOperations.Resume );
-
-		private async Task SetPausedAsync( string identifier, bool paused, string operation )
-		{
-			ValidateIdentifier( identifier );
-
-			ScheduleInfo existing = await GetExistingAsync( identifier ).ConfigureAwait( false );
-
-			await CheckScheduleAuthorizationAsync( operation, existing ).ConfigureAwait( false );
-
-			// Locked like every other write, so a pause is ordered with the coordinator's transitions of
-			// the schedule; it decides nothing on what it locked (stage 1 of issue #53 keeps pausing a
-			// flag the claim reads).
-			await InLockedUnitAsync( identifier, ( session, _ ) => session.SetPausedAsync( identifier, paused ) )
-				.ConfigureAwait( false );
-		}
+		// The enable's record (LastEnabled) is kept: it is when the schedule was last enabled. A second
+		// disable changes nothing, whatever its keep (user decision).
+		public Task DisableAsync( string identifier, bool keep = false ) =>
+			ManageAsync(
+					identifier, SecurityOperations.Disable,
+					managed => ManagementRules.Disable( managed.Locked, managed.Live, keep, managed.Now ),
+					( session, locked, _ ) => session.SetEnabledAsync( identifier, false, locked.State.LastEnabled ) );
 
 		public async Task RunNowAsync( string identifier )
 		{
@@ -456,7 +582,7 @@ namespace Pug.Scheduling
 							await session.InsertOccurrenceAsync(
 											OccurrenceRules.New(
 													identifier, locked.Definition, _identifierGenerator.GetNext(), now,
-													RunTriggers.Manual, now ) )
+													RunTriggers.Manual, OccurrenceStatuses.Pending, now ) )
 										.ConfigureAwait( false );
 						}
 					).ConfigureAwait( false );

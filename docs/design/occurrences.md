@@ -1,6 +1,6 @@
 # Design: occurrences stored as rows
 
-Status: stage 1 implemented (issue #53; `docs/DECISIONS.md` D30), with the resolutions in section 15. Stages 2 and 3 not implemented. Agreed in conversation from 2026-11-22 to 2026-12-01.
+Status: stages 1 and 2 implemented (issue #53; `docs/DECISIONS.md` D30, D31), with the resolutions in sections 15 and 16. Stage 3 not implemented. Agreed in conversation from 2026-11-22 to 2026-12-01.
 
 ## 1. Why
 
@@ -253,4 +253,27 @@ Decided while implementing stage 1 (issue #53; `docs/DECISIONS.md` D30):
 - **"Claimed before"** means the occurrence has a last run: a release gives the attempt back, so the attempt count cannot tell.
 - **A changed job type** is copied onto the live occurrences only; concluded ones keep the job type they ran under.
 - **An aborted run** (re-take, put-back, release) updates the schedule's last-run summary like any finished run.
-- **In stage 1, a paused schedule's occurrences stay PENDING** and the claim leaves them by reading the schedule's flag; the PAUSED and PAUSING statuses come with stage 2.
+- **In stage 1, a paused schedule's occurrences stay PENDING** and the claim leaves them by reading the schedule's flag; the PAUSED and PAUSING statuses come with stage 2. (Superseded by stage 2, section 16: the claim no longer reads the flags.)
+
+## 16. Resolutions made in stage 2
+
+Decided while designing and implementing stage 2 (issue #53; `docs/DECISIONS.md` D31). Where they differ from sections 8 and 10, they apply.
+
+- **Invariants instead of flag checks.** The management actions keep the statuses in step with the schedule's flags: paused ⇒ no PENDING or IN_PROGRESS; not paused ⇒ no PAUSED or PAUSING; enabled and not deleted ⇒ no CANCELLING (a delete leaves the enabled flag as it was); deleted ⇒ nothing live but CANCELLING; disabled with cancel ⇒ no PENDING or PAUSED; disabled with keep ⇒ no live future occurrence. The claim therefore reads the occurrence table alone (section 3's intent), and never the schedule's flags.
+- **Pause always pauses** (section 8.1 said "if not disabled"): work kept by a disable becomes PAUSED too, so "paused" means one thing.
+- **Resume always releases**, even while disabled (section 8.2 said a resume while disabled only clears the flag): otherwise a PAUSED occurrence kept by a disable is stranded, and as the head of the recurrence's chain it would also block the creation of the next occurrence. While disabled, nothing is inserted and no count is needed.
+- **Resume inserts nothing under FIRE_ONCE and SKIP** (section 8.2 staged every missed occurrence): the claim's misfire classification (section 9) already does what classification at resume would: FIRE_ONCE runs the late head once and continues after now, SKIP skips it and continues after now. Under RUN_ALL the missed occurrences are inserted, PENDING with trigger MISFIRE. The pause's length is the resume's time less the time it began (`LastPaused`). A count is needed past the long-pause threshold (7 days) and also when more were missed than `SchedulerOptions.MaximumResumeOccurrences` (1,000), which stands in for the per-domain setting until stage 3.
+  - **The missed occurrences** are, oldest first, the paused occurrences of the recurrence never claimed and scheduled at or before now (normally the one head), then the recurrence's times after the latest existing occurrence up to now.
+  - **The count** is how many of them run, most recent first. A head the count does not reach is SKIPPED, with a SKIPPED run recorded as the claim records a misfire skip; a time it does not reach is not inserted. A head claimed before always runs and does not use up the count; a head scheduled after now was never missed and is never skipped.
+  - **A count is needed** past the long-pause threshold when anything was missed, and whenever more were missed than the cap. A count given when nothing was missed is ignored.
+  - Example: a weekly schedule at 09:00, paused on 6 December with its head on 7 December. Resumed on 15 December, `occurrences=1` runs 14 December only and `occurrences=2` runs 7 and 14 December. Resumed on 14 December at 08:00, `occurrences=1` runs 7 December.
+- **Enable** (section 8.4, as the user intended it): the future occurrences a disable cancelled and that were never claimed (CANCELLED, no run) become PENDING again, or PAUSED while paused. This is the one exception to "a terminal status never changes": such an occurrence ran nothing, and a disable followed soon by an enable should not lose it. One whose time has passed stays CANCELLED, so the disabled period is skipped. Example: an hourly schedule disabled at 10:30 and enabled at 10:40 runs 11:00; enabled at 11:30, it leaves 11:00 CANCELLED and creates 12:00. Enable creates an occurrence only when it revived none and no live occurrence of the recurrence exists: the next one after both the latest occurrence and now, on the recurrence's grid, PAUSED while paused. While paused, CANCELLING becomes PAUSING (the table only covered "not paused").
+- **A recurrence change** deletes every future occurrence never claimed, whatever its status, a CANCELLED one included: an enable must not revive an occurrence of the old recurrence, and the new recurrence's occurrence at the same time would break the unique (schedule, scheduledFor) key.
+- **RUN_ALL after an enable:** the chain never steps to a time at or before the schedule's last enable (`LastEnabled`), so an occurrence a disable kept that concludes after the enable does not backfill the disabled period.
+- **A second disable does nothing**, whatever its `keep` (user decision): work left by a disable with keep can then be cancelled only by a delete.
+- **Release on shutdown** depends on the status: PAUSING becomes PAUSED and CANCELLING becomes CANCELLED (the attempt given back, the run ABORTED).
+- **A PAUSING occurrence's failure** waits as PAUSED, due after its backoff when an attempt is left; with none left it fails at its first claim after resume.
+- **Soft delete** (section 8.7): the mark records who and when. Every other action on a deleted schedule is refused (409); a second delete does nothing.
+- **Registration** (issue #17): a disabled schedule with a first run time is refused, since it would have nowhere to wait.
+- **Rule 4** (create on cancellation while not disabled) cannot fire in stage 2: only a disable or a delete cancels.
+

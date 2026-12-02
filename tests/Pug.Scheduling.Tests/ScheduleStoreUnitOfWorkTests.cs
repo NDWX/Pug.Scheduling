@@ -52,7 +52,7 @@ public abstract class ScheduleStoreUnitOfWorkTests<TScheduleDatabase>
 	private static OccurrenceInfo NewOccurrence( ScheduleInfo schedule ) =>
 		OccurrenceRules.New(
 				schedule.Identifier, schedule.Definition, $"{schedule.Identifier}-first", ScheduledFor, RunTriggers.Schedule,
-				ScheduledFor );
+				OccurrenceStatuses.Pending, ScheduledFor );
 
 	private static ScheduleRun NewRun( ScheduleInfo schedule ) =>
 		new()

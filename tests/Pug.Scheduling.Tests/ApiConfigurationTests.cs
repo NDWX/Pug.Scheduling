@@ -76,7 +76,7 @@ public class ApiConfigurationTests
 					using HttpClient client = fixture.CreateClient( User );
 
 					HttpResponseMessage created = await client.PostAsync(
-							"/api/v1/schedules", SchedulingApiFixture.JsonContent( NewDefinition() ) );
+							"/api/v1/schedules", SchedulingApiFixture.RegistrationContent( NewDefinition() ) );
 
 					Assert.Equal( HttpStatusCode.Created, created.StatusCode );
 
@@ -152,7 +152,7 @@ public class ApiConfigurationTests
 
 					Assert.Equal(
 							HttpStatusCode.Created,
-							( await client.PostAsync( "/schedules", SchedulingApiFixture.JsonContent( NewDefinition() ) ) )
+							( await client.PostAsync( "/schedules", SchedulingApiFixture.RegistrationContent( NewDefinition() ) ) )
 							.StatusCode );
 				} );
 
@@ -167,7 +167,7 @@ public class ApiConfigurationTests
 					// Authenticated, but lacking the claim: forbidden by the policy; unauthenticated stays 401.
 					Assert.Equal(
 							HttpStatusCode.Forbidden,
-							( await withoutClaim.PostAsync( "/schedules", SchedulingApiFixture.JsonContent( NewDefinition() ) ) )
+							( await withoutClaim.PostAsync( "/schedules", SchedulingApiFixture.RegistrationContent( NewDefinition() ) ) )
 							.StatusCode );
 					Assert.Equal(
 							HttpStatusCode.Forbidden,
@@ -202,7 +202,7 @@ public class ApiConfigurationTests
 					using HttpClient owner = fixture.CreateClient( User, "scheduling" );
 
 					HttpResponseMessage created = await owner.PostAsync(
-							"/schedules", SchedulingApiFixture.JsonContent( NewDefinition() ) );
+							"/schedules", SchedulingApiFixture.RegistrationContent( NewDefinition() ) );
 
 					Assert.Equal( HttpStatusCode.Created, created.StatusCode );
 
@@ -242,7 +242,7 @@ public class ApiConfigurationTests
 	{
 		using HttpClient owner = fixture.CreateClient( User, Scope );
 
-		HttpResponseMessage created = await owner.PostAsync( "/schedules", SchedulingApiFixture.JsonContent( NewDefinition() ) );
+		HttpResponseMessage created = await owner.PostAsync( "/schedules", SchedulingApiFixture.RegistrationContent( NewDefinition() ) );
 
 		Assert.Equal( HttpStatusCode.Created, created.StatusCode );
 
@@ -269,7 +269,7 @@ public class ApiConfigurationTests
 				.StatusCode );
 		Assert.Equal(
 				refused,
-				( await client.PostAsync( "/schedules", SchedulingApiFixture.JsonContent( NewDefinition() ) ) ).StatusCode );
+				( await client.PostAsync( "/schedules", SchedulingApiFixture.RegistrationContent( NewDefinition() ) ) ).StatusCode );
 		Assert.Equal( refused, ( await client.GetAsync( "/workers" ) ).StatusCode );
 		Assert.Equal( refused, ( await client.GetAsync( "/workers/1" ) ).StatusCode );
 		Assert.Equal( refused, ( await client.PostAsync( "/workers/1/pause", null ) ).StatusCode );

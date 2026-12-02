@@ -93,8 +93,10 @@ public static class SchedulingEndpoints
 			.Produces( StatusCodes.Status200OK )
 			.Produces<BadRequestResultInfo>( StatusCodes.Status400BadRequest )
 			.Produces( StatusCodes.Status403Forbidden )
-			.Produces( StatusCodes.Status404NotFound );
+			.Produces( StatusCodes.Status404NotFound )
+			.Produces<ScheduleDeletedResultInfo>( StatusCodes.Status409Conflict );
 
+		// occurrences: for a RUN_ALL schedule after a long pause, how many missed occurrences to run.
 		group.MapPost( "{identifier}/resume", ResumeSchedule )
 			.WithName( "ResumeSchedule" )
 			.WithTags( "Schedules" )
@@ -102,15 +104,38 @@ public static class SchedulingEndpoints
 			.Produces( StatusCodes.Status200OK )
 			.Produces<BadRequestResultInfo>( StatusCodes.Status400BadRequest )
 			.Produces( StatusCodes.Status403Forbidden )
-			.Produces( StatusCodes.Status404NotFound );
+			.Produces( StatusCodes.Status404NotFound )
+			.Produces<ScheduleDeletedResultInfo>( StatusCodes.Status409Conflict );
+
+		group.MapPost( "{identifier}/enable", EnableSchedule )
+			.WithName( "EnableSchedule" )
+			.WithTags( "Schedules" )
+			.WithSummary( "Enable a disabled schedule" )
+			.Produces( StatusCodes.Status200OK )
+			.Produces<BadRequestResultInfo>( StatusCodes.Status400BadRequest )
+			.Produces( StatusCodes.Status403Forbidden )
+			.Produces( StatusCodes.Status404NotFound )
+			.Produces<ScheduleDeletedResultInfo>( StatusCodes.Status409Conflict );
+
+		// keep: cancel only the occurrences scheduled after now, instead of all pending work.
+		group.MapPost( "{identifier}/disable", DisableSchedule )
+			.WithName( "DisableSchedule" )
+			.WithTags( "Schedules" )
+			.WithSummary( "Disable a schedule" )
+			.Produces( StatusCodes.Status200OK )
+			.Produces<BadRequestResultInfo>( StatusCodes.Status400BadRequest )
+			.Produces( StatusCodes.Status403Forbidden )
+			.Produces( StatusCodes.Status404NotFound )
+			.Produces<ScheduleDeletedResultInfo>( StatusCodes.Status409Conflict );
 
 		group.MapPost( "{identifier}/run", RunScheduleNow )
 			.WithName( "RunScheduleNow" )
 			.WithTags( "Schedules" )
 			.WithSummary( "Request immediate execution of a schedule" )
 			// Accepted, not Ok: the request is only recorded — execution happens when a worker
-			// next claims the schedule. Conflict: the schedule is paused, or an earlier manual run of
-			// it is still pending.
+			// next claims the schedule. Conflict: the schedule is disabled or paused, an earlier manual
+			// run of it is still pending (RunNowRefusedResultInfo), or it is deleted
+			// (ScheduleDeletedResultInfo, reason DELETED).
 			.Produces( StatusCodes.Status202Accepted )
 			.Produces<BadRequestResultInfo>( StatusCodes.Status400BadRequest )
 			.Produces( StatusCodes.Status403Forbidden )
@@ -124,12 +149,13 @@ public static class SchedulingEndpoints
 			.Produces( StatusCodes.Status200OK )
 			.Produces<BadRequestResultInfo>( StatusCodes.Status400BadRequest )
 			.Produces( StatusCodes.Status403Forbidden )
-			.Produces( StatusCodes.Status404NotFound );
+			.Produces( StatusCodes.Status404NotFound )
+			.Produces<ScheduleDeletedResultInfo>( StatusCodes.Status409Conflict );
 
 		group.MapDelete( "{identifier}", DeleteSchedule )
 			.WithName( "DeleteSchedule" )
 			.WithTags( "Schedules" )
-			.WithSummary( "Delete a schedule and its run history" )
+			.WithSummary( "Delete a schedule: it stays readable, with its run history, and takes no other action" )
 			.Produces( StatusCodes.Status200OK )
 			.Produces<BadRequestResultInfo>( StatusCodes.Status400BadRequest )
 			.Produces( StatusCodes.Status403Forbidden )
@@ -225,13 +251,16 @@ public static class SchedulingEndpoints
 	}
 
 	private static async Task<IResult> RegisterSchedule(
-		[FromBody] ScheduleDefinition? definition,
+		[FromBody] ScheduleRegistration? registration,
 		[FromQuery] string? ownerType,
 		[FromQuery] string? ownerIdentifier,
 		[FromServices] IScheduler scheduler )
 	{
-		if( definition is null )
-			return Results.BadRequest( new BadRequestResultInfo( "MISSING_ARGUMENT", nameof(definition) ) );
+		if( registration is null )
+			return Results.BadRequest( new BadRequestResultInfo( "MISSING_ARGUMENT", nameof(registration) ) );
+
+		if( registration.Definition is null )
+			return Results.BadRequest( new BadRequestResultInfo( "MISSING_ARGUMENT", nameof(registration.Definition) ) );
 
 		if( !TryGetOwner( ownerType, ownerIdentifier, out Reference? owner, out BadRequestResultInfo? error ) )
 			return Results.BadRequest( error );
@@ -241,7 +270,9 @@ public static class SchedulingEndpoints
 								{
 									// Owner defaults to the calling principal when unspecified; registering on behalf of
 									// another principal requires the CREATE_ON_BEHALF grant.
-									string identifier = await scheduler.RegisterAsync( definition, owner ).ConfigureAwait( false );
+									string identifier = await scheduler.RegisterAsync(
+																		registration.Definition, owner, registration.State )
+																	.ConfigureAwait( false );
 
 									return Results.Created( string.Empty, identifier );
 								}
@@ -289,14 +320,27 @@ public static class SchedulingEndpoints
 	private static Task<IResult> PauseSchedule(
 		[FromRoute] string identifier,
 		[FromServices] IScheduler scheduler ) =>
-		SetPausedAsync( identifier, scheduler, paused: true );
+		ScheduleActionAsync( identifier, () => scheduler.PauseAsync( identifier ) );
 
 	private static Task<IResult> ResumeSchedule(
 		[FromRoute] string identifier,
+		[FromQuery] int? occurrences,
 		[FromServices] IScheduler scheduler ) =>
-		SetPausedAsync( identifier, scheduler, paused: false );
+		ScheduleActionAsync( identifier, () => scheduler.ResumeAsync( identifier, occurrences ) );
 
-	private static async Task<IResult> SetPausedAsync( string identifier, IScheduler scheduler, bool paused )
+	private static Task<IResult> EnableSchedule(
+		[FromRoute] string identifier,
+		[FromServices] IScheduler scheduler ) =>
+		ScheduleActionAsync( identifier, () => scheduler.EnableAsync( identifier ) );
+
+	private static Task<IResult> DisableSchedule(
+		[FromRoute] string identifier,
+		[FromQuery] bool? keep,
+		[FromServices] IScheduler scheduler ) =>
+		ScheduleActionAsync( identifier, () => scheduler.DisableAsync( identifier, keep ?? false ) );
+
+	// A state action on one schedule: 200 once it is applied, the facade's exceptions translated.
+	private static async Task<IResult> ScheduleActionAsync( string identifier, Func<Task> action )
 	{
 		if( string.IsNullOrWhiteSpace( identifier ) )
 			return Results.BadRequest( new BadRequestResultInfo( "MISSING_ARGUMENT", nameof(identifier) ) );
@@ -304,10 +348,7 @@ public static class SchedulingEndpoints
 		return await FacadeResults.TranslateAsync(
 								async () =>
 								{
-									if( paused )
-										await scheduler.PauseAsync( identifier ).ConfigureAwait( false );
-									else
-										await scheduler.ResumeAsync( identifier ).ConfigureAwait( false );
+									await action().ConfigureAwait( false );
 
 									return Results.Ok();
 								}
