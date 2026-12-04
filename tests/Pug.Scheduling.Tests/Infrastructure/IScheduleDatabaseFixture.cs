@@ -18,6 +18,14 @@ public interface IScheduleDatabaseFixture
 	Task<DateTime> SelectCurrentTimeAsync();
 
 	/// <summary>
+	/// Runs a statement on a connection of its own, outside any unit of work, and returns the number of
+	/// rows it affected. Only for what the store's own primitives cannot do on purpose, such as planting
+	/// a corrupt row to make one schedule's unit fail; every other test helper goes through
+	/// <see cref="UnitsOfWork"/>.
+	/// </summary>
+	Task<int> ExecuteSqlAsync( string sql, object? parameters = null );
+
+	/// <summary>
 	/// The database's current UTC time as the store's own clock reads it: a
 	/// <see cref="DatabaseClock"/> in a read unit of work.
 	/// </summary>

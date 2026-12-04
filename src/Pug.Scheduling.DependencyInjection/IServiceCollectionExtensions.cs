@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Pug.Application.Data;
 using Pug.Application.Security;
@@ -11,7 +12,8 @@ namespace Pug.Scheduling.DependencyInjection
 	public static class IServiceCollectionExtensions
 	{
 		/// <summary>
-		/// Registers the scheduling management facade (<see cref="IScheduler"/>) and execution
+		/// Registers the scheduling management facade (<see cref="IScheduler"/>), the administration
+		/// facade (<see cref="ISchedulingAdministration"/>: domain settings) and the execution
 		/// coordinator (<see cref="IExecutionCoordinator"/>). The host is expected to have
 		/// already registered <see cref="IApplicationData{IDataSession}"/> for the schedule store
 		/// (a concrete provider such as the Postgres or SQLite <c>DapperData</c>; execution leases
@@ -54,6 +56,14 @@ namespace Pug.Scheduling.DependencyInjection
 						)
 				);
 
+			serviceCollection.TryAddSingleton<ISchedulingAdministration>(
+					provider => new SchedulingAdministration(
+							provider.GetRequiredService<IApplicationData<IDataSession>>(),
+							provider.GetRequiredService<ISecurityManager>(),
+							provider.GetRequiredService<ISchedulingClock>()
+						)
+				);
+
 			serviceCollection.TryAddSingleton<IExecutionCoordinator>(
 					provider => new ExecutionCoordinator(
 							identifierGenerator,
@@ -62,6 +72,47 @@ namespace Pug.Scheduling.DependencyInjection
 							coordinatorOptions ?? new ExecutionCoordinatorOptions(),
 							provider.GetRequiredService<ISchedulingClock>(),
 							provider.GetRequiredService<ILogger<ExecutionCoordinator>>()
+						)
+				);
+
+			return serviceCollection;
+		}
+
+		/// <summary>
+		/// Opts the host into retention of the schedule store: registers <see cref="IScheduleRetention"/>
+		/// (<see cref="ScheduleRetention"/>) and a hosted service that calls
+		/// <see cref="IScheduleRetention.RemoveExpiredAsync"/> once at start-up and then every
+		/// <see cref="ScheduleRetentionOptions.Interval"/> after a sweep ends, until the host stops.
+		/// Without it nothing is ever removed. A host that wants its own trigger instead resolves
+		/// <see cref="IScheduleRetention"/> (or constructs <see cref="ScheduleRetention"/>) and calls it
+		/// itself. Needs what <see cref="AddScheduling"/> needs (the store, the clock it registers,
+		/// logging). Several hosts sharing a store may each run it. Throws
+		/// <see cref="ArgumentException"/> for options outside their bounds
+		/// (<see cref="ScheduleRetentionOptions.Validate"/>).
+		/// </summary>
+		public static IServiceCollection AddScheduleRetention( this IServiceCollection serviceCollection,
+																ScheduleRetentionOptions options = null )
+		{
+			options ??= new ScheduleRetentionOptions();
+			options.Validate();
+
+			serviceCollection.TryAddSingleton<ISchedulingClock, DatabaseClock>();
+
+			serviceCollection.TryAddSingleton<IScheduleRetention>(
+					provider => new ScheduleRetention(
+							provider.GetRequiredService<IApplicationData<IDataSession>>(),
+							options,
+							provider.GetRequiredService<ISchedulingClock>(),
+							provider.GetRequiredService<ILogger<ScheduleRetention>>()
+						)
+				);
+
+			// AddHostedService adds the service once, however often this is called.
+			serviceCollection.AddHostedService(
+					provider => new ScheduleRetentionService(
+							provider.GetRequiredService<IScheduleRetention>(),
+							options.Interval,
+							provider.GetRequiredService<ILogger<ScheduleRetentionService>>()
 						)
 				);
 

@@ -59,6 +59,20 @@ namespace Pug.Scheduling.Models
 #endif
 		}
 
+		// The schedule's ScheduleDefinition.AllowMultipleInstances, copied for the same reason (the
+		// claim's pre-filter counts running siblings only for occurrences that allow several) and
+		// rewritten on the live occurrences when a definition update changes it.
+		[DataMember]
+		public bool AllowMultipleInstances
+		{
+			get;
+#if NET5_0_OR_GREATER
+			init;
+#else
+			set;
+#endif
+		}
+
 		// The time the recurrence produced for the occurrence (UTC), or the time run-now was requested
 		// for a MANUAL one. With Schedule it is the idempotency key handlers use, and it never changes.
 		[Required, DataMember( IsRequired = true )]
@@ -178,6 +192,20 @@ namespace Pug.Scheduling.Models
 		// The handler's outcome in the last report; null until reported, and cleared by each claim.
 		[DataMember]
 		public JobOutcome LastOutcome
+		{
+			get;
+#if NET5_0_OR_GREATER
+			init;
+#else
+			set;
+#endif
+		}
+
+		// When the occurrence reached a terminal status (OccurrenceStatuses.Terminal: COMPLETED, FAILED,
+		// CANCELLED or SKIPPED), UTC; null while it is live. Retention measures an occurrence's age
+		// from it (IScheduleRetention). Cleared when an enable revives a CANCELLED occurrence.
+		[DataMember]
+		public DateTime? Ended
 		{
 			get;
 #if NET5_0_OR_GREATER

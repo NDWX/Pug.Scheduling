@@ -10,6 +10,9 @@ namespace Pug.Scheduling.Abstractions
 		// claimant identity only.
 		public static string SchedulerWorker => "SCHEDULER_WORKER";
 
+		// A domain's own settings (ISchedulingAdministration): qualified by the domain.
+		public static string SchedulingDomain => "SCHEDULING_DOMAIN";
+
 		// Grants an out-of-process worker's service principal the right to act as a given
 		// claimant identity against the execution coordinator; qualified by that claimant.
 		public static string ExecutionCoordinator => "EXECUTION_COORDINATOR";

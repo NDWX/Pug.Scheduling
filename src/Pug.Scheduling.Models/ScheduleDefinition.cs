@@ -94,6 +94,24 @@ namespace Pug.Scheduling.Models
 #endif
 		}
 
+		// Whether several occurrences of the schedule may run at the same time (docs/design/occurrences.md,
+		// section 6, "Instances"). Off (the default), one run of the schedule at a time: an occurrence
+		// waits while another one runs, and the next occurrence is created when the current one
+		// concludes. On, up to the domain's DomainSettings.MaximumInstances run at once, and the next
+		// occurrence is created as soon as the current one is first claimed, so a later occurrence can
+		// start while an earlier one still runs. Handlers of such a schedule must tolerate overlapping
+		// runs; each run still has its own idempotency key (Schedule, ScheduledFor).
+		[DataMember]
+		public bool AllowMultipleInstances
+		{
+			get;
+#if NET5_0_OR_GREATER
+			init;
+#else
+			set;
+#endif
+		}
+
 		// Maximum duration of a single job execution; the run's cancellation token is signalled
 		// once elapsed. Whole seconds; when specified, at least 5 seconds. Registrations that omit
 		// it (TimeSpan.Zero) are assigned the service-level default, so a registered timeout is

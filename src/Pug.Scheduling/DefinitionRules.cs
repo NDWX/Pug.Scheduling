@@ -8,9 +8,10 @@ namespace Pug.Scheduling
 	internal static class DefinitionRules
 	{
 		// The occurrences to delete, the scheduled time of the occurrence to create, and the
-		// occurrences whose copy of the job type to rewrite. live is the schedule's live occurrences, and
-		// future every occurrence of it scheduled after now, whatever its status; both are read under
-		// the schedule's lock.
+		// occurrences whose copies of the definition (job type, AllowMultipleInstances) to rewrite. live
+		// is the schedule's live occurrences, future every occurrence of it scheduled after now, whatever
+		// its status, and latest the latest scheduled time of its occurrences of the recurrence
+		// (concluded ones included; null for none); all are read under the schedule's lock.
 		//
 		// When the recurrence changed, every future occurrence that was never claimed (its Run is null)
 		// is deleted, whatever its status: it came from the old recurrence and should never have
@@ -29,11 +30,24 @@ namespace Pug.Scheduling
 		// schedule gets no new occurrence (enable creates it); the caller gives a created one
 		// OccurrenceRules.StatusFor's status (PAUSED while paused).
 		//
-		// A changed job type is copied onto the live occurrences that are kept, which the claim selects
-		// by; concluded ones keep the job type they ran under. The created occurrence gets the new one.
-		public static (IReadOnlyList<string> Delete, DateTime? Create, IReadOnlyList<string> Retype) Update(
+		// AllowMultipleInstances turned on with the recurrence unchanged: a running occurrence of the
+		// recurrence held the chain until it concluded, and now no longer does (OccurrenceRules.HoldsChain
+		// under the new definition). When nothing else holds it, the chain moves on at once, exactly as
+		// at a first claim (OccurrenceRules.NextAfter, without a current occurrence), so the next
+		// occurrence may start beside the running one rather than only after it (issue #53, stage 3). Turned
+		// off, nothing is created: the next occurrence, if any, already exists and now waits until no
+		// run of the schedule is left, and running ones are not stopped.
+		//
+		// A changed job type or AllowMultipleInstances is copied onto the occurrences that are kept and
+		// can still run, which the claim selects by; concluded ones keep the job type they ran under. The
+		// invariant: every occurrence that can become live carries the definition's current copies. That
+		// is the live occurrences, and also the future CANCELLED ones an enable would revive
+		// (OccurrenceRules.IsRevivable): revived with an old job type, an occurrence would never be read by
+		// the new job type's workers, and the chain would stall behind it. The created occurrence gets the
+		// new copies.
+		public static (IReadOnlyList<string> Delete, DateTime? Create, IReadOnlyList<string> Recopy) Update(
 			ScheduleInfo schedule, ScheduleDefinition definition, IReadOnlyCollection<OccurrenceInfo> live,
-			IReadOnlyCollection<OccurrenceInfo> future, DateTime now )
+			IReadOnlyCollection<OccurrenceInfo> future, DateTime? latest, DateTime now )
 		{
 			ScheduleDefinition current = schedule.Definition;
 
@@ -44,16 +58,23 @@ namespace Pug.Scheduling
 						.Select( occurrence => occurrence.Identifier )
 						.ToList();
 
-			DateTime? create = definition.Recurrence == current.Recurrence || !schedule.State.Enabled
-									? null
-									: RecurrenceCalculator.GetFirstOccurrence( definition.Recurrence, now );
+			DateTime? create =
+				!schedule.State.Enabled ? null
+				: definition.Recurrence != current.Recurrence ? RecurrenceCalculator.GetFirstOccurrence( definition.Recurrence, now )
+				: definition.AllowMultipleInstances && !current.AllowMultipleInstances
+					? OccurrenceRules.NextAfter( schedule with { Definition = definition }, null, live, latest, now )
+				: null;
 
-			List<string> retype =
-				definition.JobType == current.JobType
+			List<string> recopy =
+				definition.JobType == current.JobType && definition.AllowMultipleInstances == current.AllowMultipleInstances
 					? new List<string>()
-					: live.Select( occurrence => occurrence.Identifier ).Except( delete ).ToList();
+					: live.Concat( future.Where( occurrence => OccurrenceRules.IsRevivable( occurrence, now ) ) )
+						.Select( occurrence => occurrence.Identifier )
+						.Distinct()
+						.Except( delete )
+						.ToList();
 
-			return ( delete, create, retype );
+			return ( delete, create, recopy );
 		}
 	}
 }

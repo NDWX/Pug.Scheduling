@@ -15,7 +15,7 @@ internal static class RuleFixtures
 	// misfire threshold and a one-minute backoff.
 	public static ScheduleInfo Schedule( string misfireHandling = MisfireHandlings.FireOnce, int maximumAttempts = 3,
 										bool enabled = true, bool paused = false, string jobType = "test",
-										DateTime? notAfter = null ) =>
+										DateTime? notAfter = null, bool allowMultipleInstances = false ) =>
 		new()
 		{
 			Identifier = "schedule-1",
@@ -32,7 +32,8 @@ internal static class RuleFixtures
 				},
 				MisfirePolicy = new MisfirePolicy { Handling = misfireHandling, Threshold = TimeSpan.FromMinutes( 5 ) },
 				RetryPolicy = new RetryPolicy { MaximumAttempts = maximumAttempts, Backoff = TimeSpan.FromMinutes( 1 ) },
-				Timeout = TimeSpan.FromMinutes( 10 )
+				Timeout = TimeSpan.FromMinutes( 10 ),
+				AllowMultipleInstances = allowMultipleInstances
 			},
 			State = new ScheduleState { Enabled = enabled, Paused = paused }
 		};

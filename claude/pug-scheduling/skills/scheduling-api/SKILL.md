@@ -1,6 +1,6 @@
 ---
 name: scheduling-api
-description: Use when an application creates or manages Pug.Scheduling schedules, i.e. calling IScheduler in-process or over HTTP with SchedulerClient (and its basePath) to register a schedule (ScheduleDefinition, cron with an IANA time zone or an interval, NotBefore/NotAfter, misfire and retry policies, timeout and their defaults), register on behalf of another owner (CREATE_ON_BEHALF), list, read, choose the initial state (ScheduleStateRequirement: enabled, paused, first run time), update a definition (and what happens to the schedule's occurrences), delete (soft: 409 ScheduleDeletedException afterwards), pause, resume (RUN_ALL's count of missed occurrences), enable, disable (cancel or keep), run now (409 RunNowRefusedException / RunNowRefusedResultInfo while disabled, paused or while a manual run is pending) or read run history, or when handling its exceptions, HTTP status codes, SecurityOperations and the owner rule.
+description: Use when an application creates or manages Pug.Scheduling schedules, i.e. calling IScheduler in-process or over HTTP with SchedulerClient (and its basePath) to register a schedule (ScheduleDefinition, cron with an IANA time zone or an interval, NotBefore/NotAfter, misfire and retry policies, timeout and their defaults), register on behalf of another owner (CREATE_ON_BEHALF), list, read, choose the initial state (ScheduleStateRequirement: enabled, paused, first run time), update a definition (and what happens to the schedule's occurrences), delete (soft: 409 ScheduleDeletedException afterwards), pause, resume (RUN_ALL's count of missed occurrences), enable, disable (cancel or keep), run now (409 RunNowRefusedException / RunNowRefusedResultInfo while disabled, paused or while a manual run is pending), let a schedule run several instances at once (AllowMultipleInstances), read or set a domain's settings (ISchedulingAdministration, SchedulingAdministrationClient, GET/PUT schedulingDomains/settings?domain=, GET_DOMAIN_SETTINGS / SET_DOMAIN_SETTINGS) or read run history, or when handling its exceptions, HTTP status codes, SecurityOperations and the owner rule.
 ---
 
 # Managing schedules with `IScheduler`
@@ -16,10 +16,10 @@ Code against the interface and choose the implementation in DI. For what the sta
 
 | Package | For |
 |---|---|
-| `Pug.Scheduling.Abstractions` | `IScheduler`, `UnknownScheduleException`, `RunNowRefusedException` (with `RunNowRefusals`), `ScheduleDeletedException`, `SecurityOperations`, `SchedulerOptions`, `TimerBounds` |
-| `Pug.Scheduling.Models` | `ScheduleDefinition`, `Recurrence`, `MisfirePolicy`, `RetryPolicy`, `ScheduleInfo`, `OccurrenceInfo`, `ScheduleRun`, `ScheduleStateRequirement`, and the string constants `MisfireHandlings`, `OccurrenceStatuses`, `RunTriggers`, `RunResults`. Brings in `Pug.Effable`, whose `Reference` is the owner type (`using Pug.Effable;`) |
-| `Pug.Scheduling.Client` | `SchedulerClient`, on `Pug.HttpApiClient`. Targets `net6.0`, `net8.0` and `net10.0` |
-| `Pug.Scheduling.WebApi.Models` | `ScheduleRegistration` (the registration body), `RunNowRefusedResultInfo`, `ScheduleDeletedResultInfo` and `BadRequestResultInfo`, for callers reading raw HTTP responses |
+| `Pug.Scheduling.Abstractions` | `IScheduler`, `ISchedulingAdministration`, `AdministrationSecurityOperations`, `UnknownScheduleException`, `RunNowRefusedException` (with `RunNowRefusals`), `ScheduleDeletedException`, `SecurityOperations`, `SchedulerOptions`, `TimerBounds` |
+| `Pug.Scheduling.Models` | `ScheduleDefinition`, `Recurrence`, `MisfirePolicy`, `RetryPolicy`, `ScheduleInfo`, `OccurrenceInfo`, `ScheduleRun`, `ScheduleStateRequirement`, `DomainSettings`, and the string constants `MisfireHandlings`, `OccurrenceStatuses`, `RunTriggers`, `RunResults`. Brings in `Pug.Effable`, whose `Reference` is the owner type (`using Pug.Effable;`) |
+| `Pug.Scheduling.Client` | `SchedulerClient` and `SchedulingAdministrationClient`, on `Pug.HttpApiClient`. Targets `net6.0`, `net8.0` and `net10.0` |
+| `Pug.Scheduling.WebApi.Models` | `ScheduleRegistration` (the registration body), `DomainSettingsRequest` (the domain settings body), `RunNowRefusedResultInfo`, `ScheduleDeletedResultInfo` and `BadRequestResultInfo`, for callers reading raw HTTP responses |
 
 `NotAuthorized` comes from `Pug.Application.Security.Abstractions` (`using Pug.Application.Security;`). Keep every `Pug.Scheduling.*` package at one version.
 
@@ -153,6 +153,7 @@ An exhausted schedule is kept, with its history. It runs again only through run-
   ```
 
 - **A different `Domain` is refused** (`ArgumentException`). `JobType`, `Payload` and everything else may change.
+- **`AllowMultipleInstances`:** turned on while the schedule's occurrence runs, the next occurrence is created at once and may start beside it; turned off, no run stops, and the next occurrence waits until none runs.
 - **What happens to the occurrences:** when the `Recurrence` changed (any of its fields, the window included), the future occurrence is deleted and the new recurrence's first is created from now, as at registration. An unchanged recurrence keeps the occurrences. Occurrences already due, running or waiting for a retry are kept either way, and run with the new definition (job type, payload and timeout are read at each claim).
 - Pause and enabled state are left as they are; a created occurrence is PAUSED while paused, and none is created while disabled.
 
@@ -161,7 +162,7 @@ An exhausted schedule is kept, with its history. It runs again only through run-
 Every action is a no-op when already in effect (pausing a paused schedule changes nothing, `LastPaused` included).
 
 - **Pause** turns `PENDING` occurrences into `PAUSED` (work a disable kept included), so nothing is claimed. A run in progress finishes as `PAUSING`: `COMPLETED` on success (the next occurrence is created `PAUSED`), `PAUSED` otherwise. Records `State.LastPaused`.
-- **Resume** turns them back, even while disabled. Under `FIRE_ONCE` the late occurrence runs once as `MISFIRE` and the schedule continues after now; under `SKIP` it is skipped and the schedule continues after now. Under `RUN_ALL` the occurrences missed during the pause run: the paused occurrence that came due, then the recurrence's times after it up to now, inserted (trigger `MISFIRE`). After a pause longer than `SchedulerOptions.LongPauseThreshold` (7 days) that missed anything, or when more were missed than `MaximumResumeOccurrences` (1,000), pass `occurrences`: how many of the missed ones to run, most recent first, at most the cap (`0` runs none and continues after now). A paused occurrence the count does not reach is `SKIPPED` (with a `SKIPPED` run); one claimed before always runs and does not use up the count. A count given when nothing was missed is ignored. Example: weekly at 09:00, paused on 6 December; resumed on 15 December, `occurrences: 1` runs 14 December only, `occurrences: 2` runs 7 and 14 December. Without it, or out of range, the resume is refused with `ArgumentException` (400, parameter `occurrences`) stating the pause's length, the threshold and the cap; the schedule stays paused.
+- **Resume** turns them back, even while disabled. Under `FIRE_ONCE` the late occurrence runs once as `MISFIRE` and the schedule continues after now; under `SKIP` it is skipped and the schedule continues after now. Under `RUN_ALL` the occurrences missed during the pause run: the paused occurrence that came due, then the recurrence's times after it up to now, inserted (trigger `MISFIRE`). After a pause longer than `SchedulerOptions.LongPauseThreshold` (7 days) that missed anything, or when more were missed than the domain's `DomainSettings.MaximumResumeOccurrences` (1,000 by default; see "Domain settings" below), pass `occurrences`: how many of the missed ones to run, most recent first, at most the cap (`0` runs none and continues after now). A paused occurrence the count does not reach is `SKIPPED` (with a `SKIPPED` run); one claimed before always runs and does not use up the count. A count given when nothing was missed is ignored. Example: weekly at 09:00, paused on 6 December; resumed on 15 December, `occurrences: 1` runs 14 December only, `occurrences: 2` runs 7 and 14 December. Without it, or out of range, the resume is refused with `ArgumentException` (400, parameter `occurrences`) stating the pause's length, the threshold and the cap; the schedule stays paused.
 
   ```csharp
   await scheduler.ResumeAsync( id, occurrences: 24 );   // POST {base}/{id}/resume?occurrences=24
@@ -185,12 +186,35 @@ catch( RunNowRefusedException e )
 ```
 
 - It creates a `MANUAL` occurrence, scheduled for and due at now. A worker that claims this job type runs it as `MANUAL`. It never moves the schedule's other occurrences, and its conclusion creates no next one.
-- **Accepted while a run is in progress:** the manual occurrence waits for that run to end (one run of a schedule at a time).
+- **Accepted while a run is in progress:** the manual occurrence waits for that run to end (one run of a schedule at a time), unless the schedule allows multiple instances and fewer than the domain's `MaximumInstances` run.
 - **Refused while disabled or paused, or while an earlier manual occurrence is still pending**, so requesting twice before a worker claims gives one run.
 - **A manual run is retried** on failure like any occurrence (`RetryPolicy`).
 - It has no priority: claims take due work oldest first, so it may wait behind older due occurrences of the schedule's domain.
 - It works on an exhausted schedule.
 - It takes no parameters: the run uses the stored payload.
+
+## Several instances at once
+
+By default a schedule runs one occurrence at a time. With `ScheduleDefinition.AllowMultipleInstances = true`, up to the domain's `DomainSettings.MaximumInstances` (3 by default) of its occurrences run at once: the first claim of an occurrence creates the next one, which can start while the first still runs, and a `RUN_ALL` backlog is worked through concurrently. `PAUSING`, `CANCELLING` and `MANUAL` runs count toward the limit. Handlers of such a schedule must tolerate overlapping runs; each run keeps its own `(Schedule, ScheduledFor)`.
+
+## Domain settings
+
+`ISchedulingAdministration` (in-process `SchedulingAdministration`, registered by `AddScheduling`; over HTTP `SchedulingAdministrationClient`, against `MapSchedulingAdministrationEndpoints()`) reads and sets a domain's `DomainSettings`:
+
+```csharp
+ISchedulingAdministration administration = new SchedulingAdministrationClient( apiClient );   // basePath: "schedulingDomains"
+
+DomainSettings settings = await administration.GetDomainSettingsAsync( "tenant-42" );   // nulls: the defaults
+
+await administration.SetDomainSettingsAsync(
+		new DomainSettings { Domain = "tenant-42", MaximumInstances = 5, MaximumResumeOccurrences = 200 } );
+```
+
+- `MaximumInstances`: 1 to 100, default 3. Lowering it stops no run; new starts wait until fewer run.
+- `MaximumResumeOccurrences`: 1 to 100,000, default 1,000.
+- Over HTTP the domain is a query value (`schedulingDomains/settings?domain=`), so any domain, one holding `/` included, can be addressed.
+- A set replaces both values (null restores the default) and records `LastUpdate`. Outside the bounds: `ArgumentException` (400, parameter `settings`). A domain never configured reads back with every value null; there is no 404.
+- Grants: `GET_DOMAIN_SETTINGS` and `SET_DOMAIN_SETTINGS` (`AdministrationSecurityOperations`) on `{ Domain, Type = "SCHEDULING_DOMAIN" }` (`SecurityObjectTypes.SchedulingDomain`). No owner rule: everyone needs the grant.
 
 ## Permissions
 

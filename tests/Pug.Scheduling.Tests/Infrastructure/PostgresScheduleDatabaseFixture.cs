@@ -35,6 +35,13 @@ public sealed class PostgresScheduleDatabaseFixture : IScheduleDatabaseFixture, 
 		return await connection.ExecuteScalarAsync<DateTime>( "select now();" );
 	}
 
+	public async Task<int> ExecuteSqlAsync( string sql, object? parameters = null )
+	{
+		await using NpgsqlConnection connection = new( _connectionString );
+
+		return await connection.ExecuteAsync( sql, parameters );
+	}
+
 	public async Task DisposeAsync()
 	{
 		if( _connectionString is not null )

@@ -652,8 +652,7 @@ public abstract class SchedulerTests<TScheduleDatabase>
 		new SchedulerOptions { DefaultTimeout = SubSecond + TimeSpan.FromMinutes( 1 ) },
 		new SchedulerOptions { DefaultTimeout = TimeSpan.Zero },
 		new SchedulerOptions { DefaultTimeout = TimeSpan.FromSeconds( 4 ) },
-		new SchedulerOptions { LongPauseThreshold = TimeSpan.Zero },
-		new SchedulerOptions { MaximumResumeOccurrences = 0 }
+		new SchedulerOptions { LongPauseThreshold = TimeSpan.Zero }
 	};
 
 	[Theory]

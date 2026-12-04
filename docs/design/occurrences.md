@@ -1,6 +1,6 @@
 # Design: occurrences stored as rows
 
-Status: stages 1 and 2 implemented (issue #53; `docs/DECISIONS.md` D30, D31), with the resolutions in sections 15 and 16. Stage 3 not implemented. Agreed in conversation from 2026-11-22 to 2026-12-01.
+Status: stages 1, 2 and 3 implemented (issue #53; `docs/DECISIONS.md` D30, D31, D32), with the resolutions in sections 15, 16 and 17. Agreed in conversation from 2026-11-22 to 2026-12-02.
 
 ## 1. Why
 
@@ -251,7 +251,7 @@ Decided while implementing stage 1 (issue #53; `docs/DECISIONS.md` D30):
 - **The claim's stage-1 domain** is the domain of the oldest claimable work, the caller's own claims first, until the rotation of the domain design. A domain that yields no job is left for the next one within the same claim.
 - **The guard against two chains** (section 5) is stronger than "no future occurrence exists": nothing is created while another live non-MANUAL occurrence exists, future or past, and the next occurrence follows the chain's latest scheduled time, concluded occurrences included. Otherwise, after a recurrence change, an old occurrence concluding once the new recurrence's first was due (or concluded) would continue the old chain onto times the schedule already had.
 - **"Claimed before"** means the occurrence has a last run: a release gives the attempt back, so the attempt count cannot tell.
-- **A changed job type** is copied onto the live occurrences only; concluded ones keep the job type they ran under.
+- **A changed job type** is copied onto the live occurrences only; concluded ones keep the job type they ran under. (Amended in section 17: also onto the future CANCELLED occurrences an enable revives.)
 - **An aborted run** (re-take, put-back, release) updates the schedule's last-run summary like any finished run.
 - **In stage 1, a paused schedule's occurrences stay PENDING** and the claim leaves them by reading the schedule's flag; the PAUSED and PAUSING statuses come with stage 2. (Superseded by stage 2, section 16: the claim no longer reads the flags.)
 
@@ -262,7 +262,7 @@ Decided while designing and implementing stage 2 (issue #53; `docs/DECISIONS.md`
 - **Invariants instead of flag checks.** The management actions keep the statuses in step with the schedule's flags: paused ⇒ no PENDING or IN_PROGRESS; not paused ⇒ no PAUSED or PAUSING; enabled and not deleted ⇒ no CANCELLING (a delete leaves the enabled flag as it was); deleted ⇒ nothing live but CANCELLING; disabled with cancel ⇒ no PENDING or PAUSED; disabled with keep ⇒ no live future occurrence. The claim therefore reads the occurrence table alone (section 3's intent), and never the schedule's flags.
 - **Pause always pauses** (section 8.1 said "if not disabled"): work kept by a disable becomes PAUSED too, so "paused" means one thing.
 - **Resume always releases**, even while disabled (section 8.2 said a resume while disabled only clears the flag): otherwise a PAUSED occurrence kept by a disable is stranded, and as the head of the recurrence's chain it would also block the creation of the next occurrence. While disabled, nothing is inserted and no count is needed.
-- **Resume inserts nothing under FIRE_ONCE and SKIP** (section 8.2 staged every missed occurrence): the claim's misfire classification (section 9) already does what classification at resume would: FIRE_ONCE runs the late head once and continues after now, SKIP skips it and continues after now. Under RUN_ALL the missed occurrences are inserted, PENDING with trigger MISFIRE. The pause's length is the resume's time less the time it began (`LastPaused`). A count is needed past the long-pause threshold (7 days) and also when more were missed than `SchedulerOptions.MaximumResumeOccurrences` (1,000), which stands in for the per-domain setting until stage 3.
+- **Resume inserts nothing under FIRE_ONCE and SKIP** (section 8.2 staged every missed occurrence): the claim's misfire classification (section 9) already does what classification at resume would: FIRE_ONCE runs the late head once and continues after now, SKIP skips it and continues after now. Under RUN_ALL the missed occurrences are inserted, PENDING with trigger MISFIRE. The pause's length is the resume's time less the time it began (`LastPaused`). A count is needed past the long-pause threshold (7 days) and also when more were missed than `SchedulerOptions.MaximumResumeOccurrences` (1,000), which stands in for the per-domain setting until stage 3. (Superseded by stage 3, section 17: the cap is the domain's setting, and that option is removed.)
   - **The missed occurrences** are, oldest first, the paused occurrences of the recurrence never claimed and scheduled at or before now (normally the one head), then the recurrence's times after the latest existing occurrence up to now.
   - **The count** is how many of them run, most recent first. A head the count does not reach is SKIPPED, with a SKIPPED run recorded as the claim records a misfire skip; a time it does not reach is not inserted. A head claimed before always runs and does not use up the count; a head scheduled after now was never missed and is never skipped.
   - **A count is needed** past the long-pause threshold when anything was missed, and whenever more were missed than the cap. A count given when nothing was missed is ignored.
@@ -277,3 +277,37 @@ Decided while designing and implementing stage 2 (issue #53; `docs/DECISIONS.md`
 - **Registration** (issue #17): a disabled schedule with a first run time is refused, since it would have nowhere to wait.
 - **Rule 4** (create on cancellation while not disabled) cannot fire in stage 2: only a disable or a delete cancels.
 
+
+## 17. Resolutions made in stage 3
+
+Decided while designing and implementing stage 3 (issue #53; `docs/DECISIONS.md` D32): several instances of one schedule, the per-domain settings, and retention. Where they differ from sections 4, 5, 6 and 12, they apply.
+
+### Several instances
+
+- **One rule decides who holds the chain** (`OccurrenceRules.HoldsChain`). An occurrence holds the schedule's chain when it is live, not MANUAL, and either the schedule runs one instance at a time (then in any live status, running included) or it allows multiple instances and the occurrence was never claimed. While an occurrence holds the chain, nothing creates the chain's next occurrence. The conclusion (section 5, rule 2), enable, resume and the definition update all ask this one rule.
+- **The invariant:** a next occurrence is created only by a transition after which nothing holds the chain, and always after the chain's latest scheduled time (section 15).
+- **Rule 3, the first claim:** with `allowMultipleInstances` on, the first claim of an occurrence of the recurrence moves the chain on (the claim's decision says so: `ClaimDecision.AdvancesChain`), through the same creation step a conclusion uses. Under RUN_ALL a backlog is therefore worked through concurrently, one occurrence per first claim. A retry, a re-take, a claim after a put-back and a MANUAL occurrence advance nothing.
+- **The instance limit** (section 6, "Instances"): an occurrence is not started while as many other occurrences of its schedule run (IN_PROGRESS, PAUSING or CANCELLING, MANUAL ones included) as the limit: 1 with the flag off, the domain's `maximumInstances` with it on. A lowered limit stops no run: it only refuses new starts until fewer run than the limit.
+- **Toggling the flag:** turned on by a definition update while the current occurrence runs, the chain moves on at once (nothing holds it any more), so the next occurrence may start beside the running one rather than only after it. Turned off, nothing is created: the next occurrence, if one exists, waits until no run is left, and no run is stopped.
+- **The copy and the pre-filter:** the occurrence carries a copy of the flag (`occurrence.allowMultipleInstances`), as it carries `domain` and `jobType`. A definition update rewrites both copies on every occurrence that can become live: the live ones, and the future, never-claimed CANCELLED ones an enable revives. Otherwise a revived occurrence would carry the old job type, the new job type's workers would never read it, and the chain would stall behind it. The claim's two reads (the domain choice and the due read) both count the running siblings of a multi-instance occurrence against its domain's limit, read in the same statement from `domainSettings` (the default when the domain stored none). So the SQL mirrors the rule exactly, and a domain whose due work is all at its limit is never chosen, where it would only cost the claim a candidate. The rule in C# stays the authority.
+
+### Per-domain settings (section 4.3)
+
+- **The table** `domainSettings( domain, maximumInstances, maximumResumeOccurrences, lastUpdate )`. A null column, or a missing row, means the default. The exclusions of the domain design (issue #54) are added to it later.
+- **The defaults are constants** of the `DomainSettings` model, 3 instances and 1,000 resume occurrences, rather than host options: every host sharing a store must agree on them, as on the one clock. The host option `SchedulerOptions.MaximumResumeOccurrences` is removed; the long-pause threshold stays a host option (section 4.4).
+- **Bounds:** maximum instances from 1 to 100; resume occurrences from 1 to 100,000.
+- **Management:** a separate administration facade (`ISchedulingAdministration`), with its own security operations (`GET_DOMAIN_SETTINGS`, `SET_DOMAIN_SETTINGS`) on an object type of its own (`SCHEDULING_DOMAIN`) qualified by the domain, its own endpoints and its own client. A domain's settings belong to its operators, so there is no owner rule.
+- **Reads:** the claim and the management actions read the domain's settings once per unit, as a plain read, never locked: an administrator's write neither blocks a claim nor waits for one.
+
+### Retention (section 12)
+
+- **Open point 1, what removes them:** an opt-in hosted service in the scheduler host (`AddScheduleRetention`), sweeping on an interval, plus the method it calls (`IScheduleRetention.RemoveExpiredAsync`), which a host may call itself. In-process only: no route and no security operation. Not a step of the claim, which must stay short.
+- **Open point 2, what "older than" measures:** the time the occurrence ended, recorded in a new column, `occurrence.ended`, when it enters a terminal status (COMPLETED, FAILED, CANCELLED or SKIPPED). The scheduled time would remove a long-retried or long-running occurrence soon after it ended, and keep a long-cancelled future one. Enable's revival of a CANCELLED occurrence clears it.
+- **The retention period** (30 days by default, at least 1 day) is a host option (`ScheduleRetentionOptions.RetentionPeriod`), as section 4.4 says.
+- **Never removed:** a live occurrence; the chain's latest non-MANUAL occurrence, however old, because every occurrence the schedule creates follows it (a conclusion, a RUN_ALL resume, an enable), and removing it would let the chain re-create, and run again, a scheduled time the schedule already had; a future CANCELLED occurrence never claimed, which an enable revives; the schedule's `lastRun` summary, which lives on the schedule row.
+- **Run records** are removed with their occurrence, not separately: a run never outlives its occurrence.
+- **Units:** one sweep pages through the schedules that have ended occurrences older than the cutoff, and removes them per schedule in batches of 500. Each batch is decided first on a plain read, and only when that read finds something removable does a unit lock the schedule and decide again (lock, decide, write; `RetentionRules` decides), so a schedule whose old rows are all kept is never locked, and none is held for long. The rows a batch keeps are left out of the next batch, so kept rows never hide removable ones behind them. One schedule's failure is logged and the sweep moves on to the next schedule.
+
+### Amendment to section 4.2: deleted schedules are removed after their own retention period
+
+Section 4.2 said a deleted schedule "is never removed from the database". Stage 3 amends it: a deleted schedule is kept, readable with its runs, for its own retention period (`ScheduleRetentionOptions.DeletedScheduleRetentionPeriod`, 90 days by default, at least 1 day, counted from the delete). Once it has passed and nothing of the schedule is live (a run still finishing as CANCELLING keeps it until that run ends), retention removes the schedule row with all its occurrences and runs. The decision is made under the schedule's lock, on the deleted mark's timestamp and the live occurrences read under it.

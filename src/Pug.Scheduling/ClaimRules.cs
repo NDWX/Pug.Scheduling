@@ -6,8 +6,8 @@ namespace Pug.Scheduling
 	internal enum ClaimAction
 	{
 		// Nothing: the occurrence no longer qualifies (not due, not claimable in its status, its
-		// schedule of another job type, another occurrence of the schedule running, or a live claim
-		// held by another worker).
+		// schedule of another job type, the schedule's instance limit reached, or a live claim held by
+		// another worker).
 		PassOver,
 
 		// Claim again an IN_PROGRESS occurrence the claiming worker holds: the same claimant and
@@ -24,7 +24,8 @@ namespace Pug.Scheduling
 		// schedule's next occurrence is created.
 		Exhaust,
 
-		// Claim the PENDING occurrence: a new run starts.
+		// Claim the PENDING occurrence: a new run starts. With AdvancesChain, the schedule's next
+		// occurrence is created too.
 		Start,
 
 		// End the run of a PAUSING or CANCELLING occurrence whose lease lapsed or that the claiming
@@ -41,22 +42,28 @@ namespace Pug.Scheduling
 		Skip
 	}
 
-	// The decision, with the trigger of the run a Retake or Start records (a RunTriggers value).
-	internal readonly record struct ClaimDecision( ClaimAction Action, string RunTrigger = null );
+	// The decision, with the trigger of the run that a Retake or a Start records (a RunTriggers value).
+	// AdvancesChain is true for one kind of Start only: the first claim of an occurrence that the
+	// recurrence produced (not a MANUAL one), when the schedule allows multiple instances. For such a
+	// schedule the chain moves on at the first claim rather than at the conclusion (design section 5,
+	// rule 3). The claim therefore also creates the schedule's next occurrence, exactly as a conclusion
+	// would (OccurrenceRules.NextAfter), so that the next occurrence can start while this one runs.
+	internal readonly record struct ClaimDecision( ClaimAction Action, string RunTrigger = null, bool AdvancesChain = false );
 
 	// The claim's rule (docs/design/occurrences.md, sections 6 and 9). A pure function of the
 	// candidate occurrence and its schedule as locked, the schedule's live occurrences read under that
-	// lock, and the time read after locking. The claim's SQL (IDataSession.GetClaimDomainAsync and
+	// lock, the domain's instance limit, and the time read after locking. The claim's SQL (IDataSession.GetClaimDomainAsync and
 	// the candidate reads) is a coarse pre-filter mirroring it.
 	internal static class ClaimRules
 	{
 		private static readonly ClaimDecision PassOver = new( ClaimAction.PassOver );
 
 		// jobType is the claim's job-type filter (null for any); holder is the claiming worker,
-		// "{claimant}/{worker}".
+		// "{claimant}/{worker}"; maximumInstances is the domain's effective
+		// DomainSettings.MaximumInstances, which applies when the schedule allows multiple instances.
 		public static ClaimDecision Decide( OccurrenceInfo candidate, ScheduleInfo schedule,
 											IReadOnlyCollection<OccurrenceInfo> live, string jobType, string holder,
-											DateTime now )
+											int maximumInstances, DateTime now )
 		{
 			ScheduleDefinition definition = schedule.Definition;
 
@@ -111,9 +118,14 @@ namespace Pug.Scheduling
 			if( candidate.DueAt > now )
 				return PassOver;
 
-			// One run of a schedule at a time: PAUSING and CANCELLING runs count, being still under way.
-			if( live.Any( other => other.Identifier != candidate.Identifier &&
-									OccurrenceStatuses.Running.Contains( other.Status ) ) )
+			// The instance limit: one run of the schedule at a time, or the domain's maximum when the
+			// schedule allows multiple instances. PAUSING and CANCELLING runs count, being still under way;
+			// so do MANUAL ones. A limit lowered below what runs stops no run: it only refuses new starts
+			// until fewer run than the limit.
+			int limit = definition.AllowMultipleInstances ? maximumInstances : 1;
+
+			if( live.Count( other => other.Identifier != candidate.Identifier &&
+									OccurrenceStatuses.Running.Contains( other.Status ) ) >= limit )
 				return PassOver;
 
 			if( !OccurrenceRules.HasAttemptLeft( candidate, retry ) )
@@ -126,9 +138,13 @@ namespace Pug.Scheduling
 			if( candidate.Run is not null )
 				return new ClaimDecision( ClaimAction.Start, RunTriggers.Retry );
 
+			// From here on the occurrence was never claimed: starting it is its first claim, which moves a
+			// multi-instance schedule's chain on (a MANUAL occurrence is outside the chain).
+			bool advancesChain = definition.AllowMultipleInstances && candidate.Trigger != RunTriggers.Manual;
+
 			// A manual run is asked for now, whenever it is claimed: never a misfire either.
 			if( candidate.Trigger == RunTriggers.Manual || !IsLate( candidate, definition, now ) )
-				return new ClaimDecision( ClaimAction.Start, candidate.Trigger );
+				return new ClaimDecision( ClaimAction.Start, candidate.Trigger, advancesChain );
 
 			return definition.MisfirePolicy.Handling switch
 			{
@@ -143,7 +159,7 @@ namespace Pug.Scheduling
 								other.ScheduledFor > candidate.ScheduledFor && IsLate( other, definition, now ) ) =>
 					new ClaimDecision( ClaimAction.Skip ),
 
-				_ => new ClaimDecision( ClaimAction.Start, RunTriggers.Misfire )
+				_ => new ClaimDecision( ClaimAction.Start, RunTriggers.Misfire, advancesChain )
 			};
 		}
 

@@ -71,10 +71,6 @@ namespace Pug.Scheduling
 			if( _options.LongPauseThreshold <= TimeSpan.Zero )
 				throw new ArgumentException(
 						$"{nameof(SchedulerOptions.LongPauseThreshold)} must be positive.", nameof(options) );
-
-			if( _options.MaximumResumeOccurrences < 1 )
-				throw new ArgumentException(
-						$"{nameof(SchedulerOptions.MaximumResumeOccurrences)} must be at least 1.", nameof(options) );
 		}
 
 		// A misfire threshold: whole seconds and at least the host's minimum (which is not negative).
@@ -224,14 +220,17 @@ namespace Pug.Scheduling
 				);
 
 		// Writes a management action's change to the schedule's occurrences (ManagementRules): each
-		// status transition; for each occurrence its misfire policy skipped, a SKIPPED run (attempt 0,
+		// status transition, with its end time (now into a terminal status, cleared out of one: an
+		// enable's revival); for each occurrence its misfire policy skipped, a SKIPPED run (attempt 0,
 		// no claimant, as the claim records a misfire SKIP) and the schedule's last run; then each
 		// creation, with the schedule's copies. The caller holds the schedule's lock.
 		private async Task ApplyChangeAsync( IDataSession session, ScheduleInfo locked, ManagementChange change,
 											DateTime now )
 		{
 			foreach( IGrouping<string, KeyValuePair<string, string>> toStatus in change.Transitions.GroupBy( pair => pair.Value ) )
-				await session.SetOccurrenceStatusAsync( toStatus.Select( pair => pair.Key ).ToList(), toStatus.Key )
+				await session.SetOccurrenceStatusAsync(
+								toStatus.Select( pair => pair.Key ).ToList(), toStatus.Key,
+								OccurrenceRules.EndedAt( toStatus.Key, now ) )
 							.ConfigureAwait( false );
 
 			foreach( OccurrenceInfo skipped in change.Skipped )
@@ -266,10 +265,11 @@ namespace Pug.Scheduling
 
 		// What a management action decides on, all read in its unit under the schedule's lock: the
 		// schedule as locked, its live occurrences, its occurrences scheduled after now whatever their
-		// status, its latest occurrence of the recurrence (null for none), and the clock's time.
+		// status, its latest occurrence of the recurrence (null for none), its domain's settings
+		// (DomainSettingsRules.Effective: a plain read, the defaults filled in), and the clock's time.
 		private readonly record struct ManagedSchedule( ScheduleInfo Locked, IReadOnlyCollection<OccurrenceInfo> Live,
 														IReadOnlyCollection<OccurrenceInfo> Future, DateTime? Latest,
-														DateTime Now );
+														DomainSettings Settings, DateTime Now );
 
 		// A management action on the schedule (pause, resume, enable, disable, delete), authorized by
 		// operation, then applied in one unit: the schedule locked, the clock read after the lock, what
@@ -301,7 +301,11 @@ namespace Pug.Scheduling
 							DateTime? latest = await session.GetLatestScheduledForAsync( identifier, OccurrenceRules.ChainTriggers )
 															.ConfigureAwait( false );
 
-							ManagementChange change = decide( new ManagedSchedule( locked, live, future, latest, now ) );
+							DomainSettings settings = DomainSettingsRules.Effective(
+									await session.GetDomainSettingsAsync( locked.Definition.Domain ).ConfigureAwait( false ),
+									locked.Definition.Domain );
+
+							ManagementChange change = decide( new ManagedSchedule( locked, live, future, latest, settings, now ) );
 
 							if( change is null )
 								return;
@@ -484,8 +488,9 @@ namespace Pug.Scheduling
 			// scheduled after now (whatever their status) read under its lock, at the clock's time once
 			// it is locked (DefinitionRules.Update): a recurrence change replaces the future occurrences
 			// never claimed, a cancelled one included; occurrences already due, running or waiting for a
-			// retry are kept, and take a changed job type. The deletes happen before the insert, which may
-			// reuse a deleted scheduled time.
+			// retry are kept, and take a changed job type and AllowMultipleInstances; turning
+			// AllowMultipleInstances on may move the chain on at once. The deletes happen before the
+			// insert, which may reuse a deleted scheduled time.
 			await InLockedUnitAsync(
 						identifier,
 						async ( session, locked ) =>
@@ -495,15 +500,18 @@ namespace Pug.Scheduling
 								await GetLiveOccurrencesAsync( session, identifier ).ConfigureAwait( false );
 							IReadOnlyCollection<OccurrenceInfo> future =
 								( await session.GetOccurrencesAfterAsync( identifier, now ).ConfigureAwait( false ) ).ToList();
+							DateTime? latest = await session.GetLatestScheduledForAsync( identifier, OccurrenceRules.ChainTriggers )
+															.ConfigureAwait( false );
 
-							( IReadOnlyList<string> delete, DateTime? create, IReadOnlyList<string> retype ) =
-								DefinitionRules.Update( locked, definition, live, future, now );
+							( IReadOnlyList<string> delete, DateTime? create, IReadOnlyList<string> recopy ) =
+								DefinitionRules.Update( locked, definition, live, future, latest, now );
 
 							await session.UpdateDefinitionAsync( identifier, definition, CreateActionContext( now ) )
 										.ConfigureAwait( false );
 
 							await session.DeleteOccurrencesAsync( delete ).ConfigureAwait( false );
-							await session.SetOccurrencesJobTypeAsync( retype, definition.JobType ).ConfigureAwait( false );
+							await session.SetOccurrenceCopiesAsync( recopy, definition.JobType, definition.AllowMultipleInstances )
+										.ConfigureAwait( false );
 
 							if( create is not null )
 								await session.InsertOccurrenceAsync(
@@ -537,7 +545,7 @@ namespace Pug.Scheduling
 					identifier, SecurityOperations.Resume,
 					managed => ManagementRules.Resume(
 							managed.Locked, managed.Live, managed.Latest, managed.Now, occurrences,
-							_options.LongPauseThreshold, _options.MaximumResumeOccurrences ),
+							_options.LongPauseThreshold, managed.Settings.MaximumResumeOccurrences.Value ),
 					( session, locked, _ ) => session.SetPausedAsync( identifier, false, locked.State.LastPaused ) );
 
 		public Task EnableAsync( string identifier ) =>
@@ -564,7 +572,8 @@ namespace Pug.Scheduling
 
 			// Creates a MANUAL occurrence, scheduled for and due at the clock's time in the unit, unless
 			// ManualRunRules refuses it on the locked schedule and its live occurrences. The schedule's
-			// other occurrences are left alone; a run in progress makes the manual one wait.
+			// other occurrences are left alone; a run in progress makes the manual one wait, unless the
+			// schedule allows multiple instances and the domain's limit leaves room (ClaimRules).
 			await InLockedUnitAsync(
 						identifier,
 						async ( session, locked ) =>

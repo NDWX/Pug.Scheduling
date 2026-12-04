@@ -12,17 +12,17 @@ Design rationale for every major shape lives in [`docs/DECISIONS.md`](docs/DECIS
 | Package | What it is for |
 |---|---|
 | `Pug.Scheduling.Models` | Entities and wire contracts. Referenced by everything. |
-| `Pug.Scheduling.Abstractions` | `IScheduler`, `IExecutionCoordinator`, `ISchedulerWorker`, `ISchedulerWorkerRegistry`, security constants. |
-| `Pug.Scheduling` | The facades: `Scheduler` (management) and `ExecutionCoordinator` (execution). |
+| `Pug.Scheduling.Abstractions` | `IScheduler`, `ISchedulingAdministration`, `IExecutionCoordinator`, `IScheduleRetention`, `ISchedulerWorker`, `ISchedulerWorkerRegistry`, options, security constants. |
+| `Pug.Scheduling` | The facades: `Scheduler` (management), `SchedulingAdministration` (domain settings) and `ExecutionCoordinator` (execution), plus `ScheduleRetention`. |
 | `Pug.Scheduling.Data.Abstractions` · `.Data.Dapper` · `.Data.Postgres` · `.Data.SQLite` | Schedule store contract (storage primitives and `UnitsOfWork`), the shared Dapper session, and the Postgres and SQLite providers. |
 | `Pug.Scheduling.JobHandler.Abstractions` | `IScheduledJobHandler`, `IScheduledJobHandlerFactory` and its registry — all a handler author references. |
 | `Pug.Scheduling.Worker` | `SchedulerWorker` — the execution pump, one attended job at a time — and `WorkerOptions`. |
 | `Pug.Scheduling.Worker.DependencyInjection` | `AddSchedulingWorkers` (one call per worker group), `AddScheduledJobHandler<T>`, `AddScheduledJobHandlerFactory<T>` — the worker host's DI. |
-| `Pug.Scheduling.DependencyInjection` | `AddScheduling`, job type registration (`AddSchedulableJobType`, `AddJobPayloadValidator`). |
+| `Pug.Scheduling.DependencyInjection` | `AddScheduling`, `AddScheduleRetention` (opt-in), job type registration (`AddSchedulableJobType`, `AddJobPayloadValidator`). |
 | `Pug.Scheduling.WebApi.Models` | HTTP surface contracts shared by the endpoints and the clients. |
-| `Pug.Scheduling.WebApi` | `MapSchedulingEndpoints()`, `MapExecutionCoordinatorEndpoints()`. |
+| `Pug.Scheduling.WebApi` | `MapSchedulingEndpoints()`, `MapExecutionCoordinatorEndpoints()`, `MapSchedulingAdministrationEndpoints()`. |
 | `Pug.Scheduling.Worker.WebApi` | `MapSchedulerWorkerEndpoints()` — separate so a worker host references nothing it does not need. |
-| `Pug.Scheduling.Client` | `SchedulerClient` and `ExecutionCoordinatorClient` over the HTTP surfaces. |
+| `Pug.Scheduling.Client` | `SchedulerClient`, `SchedulingAdministrationClient` and `ExecutionCoordinatorClient` over the HTTP surfaces. |
 
 ## Concepts
 
@@ -43,8 +43,8 @@ A schedule's position is a set of **occurrence** rows: each records that the sch
 given time (`ScheduledFor`), with its own status (live: `PENDING`, `PAUSED`, `IN_PROGRESS`, `PAUSING`,
 `CANCELLING`; terminal: `COMPLETED`, `FAILED`, `CANCELLED`, `SKIPPED`), due time, attempt count, lease and last report. `ScheduleInfo.Occurrences` lists the live
 ones. Registration stores the first occurrence; each conclusion (`COMPLETED`, or `FAILED` with no
-attempt left) creates the next, unless another occurrence of the recurrence is still live (design:
-`docs/design/occurrences.md`). Exclusivity comes from the lease on the occurrence row (its current
+attempt left) creates the next, unless another occurrence of the recurrence still holds the chain
+(design: `docs/design/occurrences.md`). Exclusivity comes from the lease on the occurrence row (its current
 run, holder and expiry): every claim, renewal and report is one transaction that locks the rows,
 decides, and writes. Every claim records a new run and uses one of the occurrence's attempts, so a
 worker that keeps crashing on the same handler uses them up and the occurrence fails. Leases are
@@ -86,7 +86,8 @@ claims without executing it.
 
 Run-now (`POST schedules/{identifier}/run`) creates a `MANUAL` occurrence, due now; it never moves
 the schedule's other occurrences, and its conclusion creates none. It is accepted while a run is in
-progress (the manual occurrence waits for it: one run of a schedule at a time) and is retried on
+progress (the manual occurrence waits for it: one run of a schedule at a time, unless the schedule
+allows several) and is retried on
 failure like any occurrence. It is refused with `RunNowRefusedException` (409, reason `DISABLED`,
 `PAUSED`, or `MANUAL_PENDING` while an earlier manual occurrence is still pending). Manual occurrences have no
 priority of their own: claims take due work oldest first.
@@ -103,7 +104,8 @@ running or waiting for a retry are kept either way, and run with the new definit
   a misfire, under `SKIP` it is skipped; both then continue after now. Under `RUN_ALL` the occurrences
   missed during the pause (the paused occurrence that came due, then the times inserted after it) each
   run; after a pause longer than `SchedulerOptions.LongPauseThreshold` (7 days) that missed anything,
-  or when more were missed than `MaximumResumeOccurrences` (1,000), the caller must say how many of the
+  or when more were missed than the domain's `DomainSettings.MaximumResumeOccurrences` (1,000 by
+  default), the caller must say how many of the
   missed ones run, most recent first (`ResumeAsync( id, occurrences )`,
   `POST schedules/{id}/resume?occurrences=n`), or it is a 400 stating why.
 - **Disable** (`POST …/disable`) cancels the pending work and lets a run in progress finish as
@@ -119,6 +121,25 @@ running or waiting for a retry are kept either way, and run with the new definit
   `{ "definition": …, "state": … }`. `NextRun` is the first occurrence's time (UTC, within the window,
   not in the past); a disabled schedule takes none.
 
+**Several instances of one schedule** (D32): by default a schedule runs one occurrence at a time. With
+`ScheduleDefinition.AllowMultipleInstances`, up to the domain's `DomainSettings.MaximumInstances`
+(default 3) run at once: the first claim of an occurrence creates the next one, which may then start
+beside it, and a `RUN_ALL` backlog is worked through concurrently. Handlers of such a schedule must
+tolerate overlapping runs.
+
+**Domain settings** (`DomainSettings`: `MaximumInstances`, 1–100, default 3; `MaximumResumeOccurrences`,
+1–100,000, default 1,000) are stored per domain and managed through `ISchedulingAdministration`
+(`GET`/`PUT schedulingDomains/settings?domain=`, grants `GET_DOMAIN_SETTINGS` / `SET_DOMAIN_SETTINGS`
+on `SecurityObjectTypes.SchedulingDomain` in the domain, no owner rule). A null setting means the
+default; every host sharing the store therefore agrees on it.
+
+**Retention** (opt-in, `AddScheduleRetention( ScheduleRetentionOptions )`): a hosted service removes
+occurrences that ended more than `RetentionPeriod` (30 days) ago, with their runs, and deleted
+schedules more than `DeletedScheduleRetentionPeriod` (90 days) after their delete, once nothing of
+them is live. It never removes a live occurrence, each schedule's latest occurrence of the recurrence
+(so a removed time is never re-created), or a future cancelled occurrence an enable would revive. A
+host may call `IScheduleRetention.RemoveExpiredAsync` itself instead.
+
 ## Hosting the scheduler
 
 The host registers the schedule store (the only store: execution state lives on its occurrence rows,
@@ -131,6 +152,7 @@ services.AddSingleton<IApplicationData<IDataSession>>(
 // ISecurityManager comes from the host's own security stack.
 
 services.AddScheduling( identifierGenerator );
+services.AddScheduleRetention();                                      // optional: prune ended occurrences and deleted schedules
 
 services.AddSchedulableJobType( "report" );                          // accepted at registration
 services.AddScheduledJobHandler<ReportJobHandler>( "report" );      // executes here (Worker.DependencyInjection)
@@ -212,6 +234,7 @@ the API's base path and authorization policies, and returns the endpoints' route
 app.MapSchedulingEndpoints();            // schedules/...
 app.MapExecutionCoordinatorEndpoints();  // executionCoordinator/...   (only if workers run elsewhere)
 app.MapSchedulerWorkerEndpoints();       // workers/...                (only if workers run here)
+app.MapSchedulingAdministrationEndpoints(); // schedulingDomains/settings?domain=...
 
 // A different base path, and a policy (registered by the host with AddAuthorization) gating the API.
 // The policy narrows who may call the API at all; the facades still enforce the grants.
@@ -230,7 +253,7 @@ unauthenticated caller is challenged (401); an authenticated one with no princip
 (403). The filter resolves `ISecurityManager`, so a host mapping the scheduling or coordinator
 endpoints (a gateway, say) must register one; without it every request is a 500.
 
-`SchedulerClient` and `ExecutionCoordinatorClient` take the matching base path as an optional second argument
+`SchedulerClient`, `SchedulingAdministrationClient` and `ExecutionCoordinatorClient` take the matching base path as an optional second argument
 (`new SchedulerClient( httpClient, "api/v1/schedules" )`); without one they use the defaults.
 
 ## Hosting a worker out-of-process
@@ -306,6 +329,9 @@ outcomes.
   service, a message consumer — must establish the caller's principal before calling
   `IExecutionCoordinator`. Otherwise the coordinator takes its calls for in-process ones and skips
   every grant.
+- **Domain settings** — `AdministrationSecurityOperations` (`GET_DOMAIN_SETTINGS`,
+  `SET_DOMAIN_SETTINGS`) on `SecurityObjectTypes.SchedulingDomain`, qualified by the domain. No owner
+  exemption.
 - **Worker management** — `WorkerSecurityOperations` on `SecurityObjectTypes.SchedulerWorker`,
   qualified by the addressed worker's claimant; `GET workers` lists only the workers the caller
   may view. No owner exemption: this is an operator concern.

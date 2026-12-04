@@ -19,9 +19,9 @@ namespace Pug.Scheduling
 
 		// A new occurrence of the schedule with the given status, due at its scheduled time, never
 		// claimed. Both the scheduler (registration, run-now, a recurrence change, enable, resume) and
-		// the coordinator (the next occurrence after a conclusion) create occurrences this way. domain
-		// and jobType are copied from the definition, so the claim can select by them without reading
-		// the schedule.
+		// the coordinator (the next occurrence after a conclusion or a first claim) create occurrences
+		// this way. The domain, the job type and AllowMultipleInstances are copied from the definition,
+		// so the claim can select by them without reading the schedule.
 		public static OccurrenceInfo New( string schedule, ScheduleDefinition definition, string identifier,
 										DateTime scheduledFor, string trigger, string status, DateTime now ) =>
 			new()
@@ -30,6 +30,7 @@ namespace Pug.Scheduling
 				Schedule = schedule,
 				Domain = definition.Domain,
 				JobType = definition.JobType,
+				AllowMultipleInstances = definition.AllowMultipleInstances,
 				ScheduledFor = scheduledFor,
 				DueAt = scheduledFor,
 				Trigger = trigger,
@@ -48,24 +49,57 @@ namespace Pug.Scheduling
 			OccurrenceStatuses.Running.Contains( occurrence.Status ) && occurrence.Run == run &&
 			occurrence.Lease?.ClaimedBy == holder;
 
+		// When an occurrence that takes status at now ended (OccurrenceInfo.Ended): now for a terminal
+		// status, null for a live one. Every write of an occurrence's status records it this way.
+		public static DateTime? EndedAt( string status, DateTime now ) =>
+			OccurrenceStatuses.Terminal.Contains( status ) ? now : null;
+
+		// Whether an enable would revive the occurrence (ManagementRules.Enable): CANCELLED by a disable,
+		// never claimed, and still scheduled after now. Such an occurrence ran nothing, so it is the one
+		// terminal occurrence that can become live again. The definition update keeps its copies current
+		// (DefinitionRules.Update) and retention keeps it (RetentionRules.Removable) for that reason.
+		public static bool IsRevivable( OccurrenceInfo occurrence, DateTime now ) =>
+			occurrence.Status == OccurrenceStatuses.Cancelled && occurrence.Run is null && occurrence.ScheduledFor > now;
+
+		// Whether the occurrence holds the schedule's chain (see NextAfter) under definition: while one
+		// does, nothing creates the chain's next occurrence. It holds it when it is live, of the
+		// recurrence (not MANUAL), and either
+		// - the schedule runs one instance at a time (AllowMultipleInstances off): then in any live
+		//   status, running included, since the next occurrence is created only when it concludes; or
+		// - the schedule allows multiple instances: then only while it was never claimed (Run null).
+		//   Its first claim moved the chain on (ClaimDecision.AdvancesChain), so a claimed one, running
+		//   or waiting for a retry, no longer holds it.
+		// It is the one rule deciding who blocks the chain, for the coordinator (NextAfter) and the
+		// scheduler (ManagementRules, DefinitionRules) alike.
+		public static bool HoldsChain( OccurrenceInfo occurrence, ScheduleDefinition definition ) =>
+			OccurrenceStatuses.Live.Contains( occurrence.Status ) && occurrence.Trigger != RunTriggers.Manual &&
+			( !definition.AllowMultipleInstances || occurrence.Run is null );
+
 		// Whether the occurrence may be claimed again under the retry policy. Attempt counts the claims
 		// made so far, so attempts are left while it is below MaximumAttempts.
 		public static bool HasAttemptLeft( OccurrenceInfo occurrence, RetryPolicy retry ) =>
 			occurrence.Attempt < retry.MaximumAttempts;
 
-		// The scheduled time of the occurrence to create once ended concluded (COMPLETED or FAILED) or
-		// was skipped by its misfire policy at now; null when none is created. live is the schedule's
-		// live occurrences as read under its lock (ended among them or not); latest is the latest
-		// scheduled time among all its non-MANUAL occurrences, concluded ones included (null for none).
+		// The scheduled time of the occurrence to create when the chain moves on from current at now;
+		// null when none is created. The chain moves on from its current occurrence when that one
+		// concluded (COMPLETED or FAILED) or was skipped by its misfire policy, and, for a schedule that
+		// allows multiple instances, when it was claimed for the first time
+		// (ClaimDecision.AdvancesChain). current is null when the chain moves on without one: a
+		// definition update turned AllowMultipleInstances on while the schedule's occurrence runs
+		// (DefinitionRules.Update). live is the schedule's live occurrences as read under its lock
+		// (current among them or not); latest is the latest scheduled time among all its
+		// non-MANUAL occurrences, concluded ones included (null for none).
 		//
-		// The recurrence's occurrences form one chain per schedule, with one live head at a time.
+		// The recurrence's occurrences form one chain per schedule. Its invariant: a next occurrence is
+		// created only by a transition after which nothing holds the chain (HoldsChain), and always
+		// after the chain's latest scheduled time.
 		// - A MANUAL occurrence is outside the chain: it creates nothing. Continuing the recurrence
 		//   from its time would start a second chain beside the schedule's own, and shift an
 		//   interval's grid.
-		// - While another live non-MANUAL occurrence exists, that one is the chain's head, and nothing
-		//   is created. This is what ends an old chain after a recurrence change created the new
+		// - While another occurrence holds the chain, that one is the chain's head, and nothing is
+		//   created. This is what ends an old chain after a recurrence change created the new
 		//   recurrence's first occurrence, whether that one is still in the future or already due.
-		// - The chain continues after its latest occurrence, not only after ended: once a recurrence
+		// - The chain continues after its latest occurrence, not only after current: once a recurrence
 		//   change's occurrence concluded before an older one (the older one waiting for a retry, say),
 		//   stepping from the older one could produce a scheduled time the schedule already had, which
 		//   the unique (schedule, scheduledFor) key would refuse at every report.
@@ -80,18 +114,26 @@ namespace Pug.Scheduling
 		// - Nothing is created for a disabled or a deleted schedule (design section 5, rule 2).
 		// - Null as well when the recurrence is exhausted (past NotAfter): the schedule is finished.
 		// The created occurrence's status is StatusFor's.
-		public static DateTime? NextAfter( ScheduleInfo schedule, OccurrenceInfo ended,
+		public static DateTime? NextAfter( ScheduleInfo schedule, OccurrenceInfo current,
 											IReadOnlyCollection<OccurrenceInfo> live, DateTime? latest, DateTime now )
 		{
 			ScheduleDefinition definition = schedule.Definition;
 
-			if( !schedule.State.Enabled || schedule.State.Deleted is not null || ended.Trigger == RunTriggers.Manual )
+			if( !schedule.State.Enabled || schedule.State.Deleted is not null || current?.Trigger == RunTriggers.Manual )
 				return null;
 
-			if( live.Any( occurrence => occurrence.Identifier != ended.Identifier && occurrence.Trigger != RunTriggers.Manual ) )
+			if( live.Any( occurrence => occurrence.Identifier != current?.Identifier && HoldsChain( occurrence, definition ) ) )
 				return null;
 
-			DateTime previous = latest is not null && latest.Value > ended.ScheduledFor ? latest.Value : ended.ScheduledFor;
+			DateTime? continued = current is null || ( latest is not null && latest.Value > current.ScheduledFor )
+								? latest
+								: current.ScheduledFor;
+
+			// No occurrence of the recurrence ever existed: there is no chain to continue.
+			if( continued is null )
+				return null;
+
+			DateTime previous = continued.Value;
 			DateTime? enabled = schedule.State.LastEnabled?.Timestamp;
 			DateTime after = definition.MisfirePolicy.Handling != MisfireHandlings.RunAll ? now
 							: enabled is not null && enabled.Value > previous ? enabled.Value

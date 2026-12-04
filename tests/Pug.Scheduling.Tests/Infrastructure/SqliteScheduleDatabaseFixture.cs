@@ -55,6 +55,13 @@ public sealed class SqliteScheduleDatabaseFixture : IScheduleDatabaseFixture, IA
 		return DateTime.UnixEpoch.AddMilliseconds( milliseconds );
 	}
 
+	public async Task<int> ExecuteSqlAsync( string sql, object? parameters = null )
+	{
+		await using SqliteConnection connection = new( _connectionString );
+
+		return await connection.ExecuteAsync( sql, parameters );
+	}
+
 	private static void UpgradeDatabase( string connectionString, DapperData data )
 	{
 		SchemaUpgrade.Apply( DeployChanges.To.SqliteDatabase( connectionString ), data.GetSchemaUpgradeScripts() );
