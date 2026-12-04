@@ -2,7 +2,13 @@
 
 This console program measures the execution coordinator's claim under many simultaneous claims. It repeats the method of issue #14 (pull request #25). It produced the measurement of issue #54 (`docs/DECISIONS.md`, D33), which is posted on issue #26.
 
-It is part of the solution, so the build gate keeps it compiling against the current API. It is neither packed nor run by the tests.
+It lives in its own solution, `Pug.Scheduling.Benchmarking.slnx` in the root of the repository, outside `Pug.Scheduling.slnx`. The build gate therefore does not compile it, and an API change can leave it broken until it is next built:
+
+```sh
+dotnet build Pug.Scheduling.Benchmarking.slnx -m:1
+```
+
+It is neither packed nor run by the tests.
 
 ## What it does
 
@@ -38,7 +44,7 @@ The variants:
 Docker is needed. On the development machine it is reached through `sg docker`:
 
 ```sh
-sg docker -c "dotnet run -c Release --project tools/Pug.Scheduling.ClaimMeasurement"
+sg docker -c "dotnet run -c Release --project benchmarking/Pug.Scheduling.ClaimMeasurement"
 ```
 
 - The first argument is a comma-separated list of variants (`plain,excluded,ungranted` by default).
@@ -50,7 +56,7 @@ sg docker -c "dotnet run -c Release --project tools/Pug.Scheduling.ClaimMeasurem
 For example, to measure the plain workload at 1, 8 and 32 coordinators:
 
 ```sh
-sg docker -c "LABEL=develop dotnet run -c Release --project tools/Pug.Scheduling.ClaimMeasurement -- plain 1,8,32"
+sg docker -c "LABEL=develop dotnet run -c Release --project benchmarking/Pug.Scheduling.ClaimMeasurement -- plain 1,8,32"
 ```
 
 ## Comparing with an earlier commit

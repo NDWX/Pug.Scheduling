@@ -4,9 +4,6 @@
     <Project Path="src/Pug.Scheduling.Data.Postgres/Pug.Scheduling.Data.Postgres.csproj" />
     <Project Path="src/Pug.Scheduling.Data.SQLite/Pug.Scheduling.Data.SQLite.csproj" />
   </Folder>
-  <Folder Name="/tools/">
-    <Project Path="tools/Pug.Scheduling.ClaimMeasurement/Pug.Scheduling.ClaimMeasurement.csproj" />
-  </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Pug.Scheduling.Tests/Pug.Scheduling.Tests.csproj" />
   </Folder>
