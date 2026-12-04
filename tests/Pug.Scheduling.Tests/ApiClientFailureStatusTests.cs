@@ -51,7 +51,7 @@ public class ApiClientFailureStatusTests
 				() => client.ReportCompletionAsync(
 						"run-1", "claimant", 1, RunResults.Succeeded, new JobOutcome { Successful = true } ) );
 
-		await AssertFailsWith( status, () => client.ClaimDueJobAsync( "claimant", 1, null ) );
+		await AssertFailsWith( status, () => client.ClaimDueJobAsync( "claimant", 1, null, null ) );
 		await AssertFailsWith( status, () => client.RenewClaimAsync( "run-1", "claimant", 1 ) );
 		await AssertFailsWith( status, () => client.AbandonClaimAsync( "run-1", "claimant", 1 ) );
 	}

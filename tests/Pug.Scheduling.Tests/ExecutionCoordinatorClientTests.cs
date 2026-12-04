@@ -41,7 +41,7 @@ public class ExecutionCoordinatorClientTests : IClassFixture<SchedulingApiFixtur
 					CoordinatorSecurityOperations.AbandonClaim, CoordinatorSecurityOperations.ReportCompletion
 				} )
 			fixture.Authorizations.Grant(
-					Worker, operation, SecurityObjectTypes.ExecutionCoordinator, identifier: Worker );
+					Worker, operation, SecurityObjectTypes.ExecutionCoordinator, SchedulingApiFixture.Domain, identifier: Worker );
 	}
 
 	private async Task<string> RegisterDueScheduleAsync( string name )
@@ -66,7 +66,7 @@ public class ExecutionCoordinatorClientTests : IClassFixture<SchedulingApiFixtur
 	{
 		string identifier = await RegisterDueScheduleAsync( "Remotely claimed" );
 
-		ClaimedJob? job = await _coordinator.ClaimDueJobAsync( Worker, _worker, null );
+		ClaimedJob? job = await _coordinator.ClaimDueJobAsync( Worker, _worker, null, null );
 
 		Assert.NotNull( job );
 		Assert.Equal( identifier, job.Context.Schedule );
@@ -106,14 +106,14 @@ public class ExecutionCoordinatorClientTests : IClassFixture<SchedulingApiFixtur
 	{
 		// Nothing due (204) must come back as null, not as a failure. A job type nothing is
 		// scheduled under keeps due work other tests left behind from answering.
-		Assert.Null( await _coordinator.ClaimDueJobAsync( Worker, _worker, "no-such-type" ) );
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Worker, _worker, "no-such-type", null ) );
 	}
 
 	[Fact]
 	public async Task InvalidCallerSurfacesAsArgumentException()
 	{
 		ArgumentException exception = await Assert.ThrowsAsync<ArgumentException>(
-				() => _coordinator.ClaimDueJobAsync( Worker, 0, null ) );
+				() => _coordinator.ClaimDueJobAsync( Worker, 0, null, null ) );
 
 		Assert.Equal( "worker", exception.ParamName );
 
@@ -128,13 +128,13 @@ public class ExecutionCoordinatorClientTests : IClassFixture<SchedulingApiFixtur
 	{
 		string identifier = await RegisterDueScheduleAsync( "Renewal contested" );
 
-		ClaimedJob? job = await _coordinator.ClaimDueJobAsync( Worker, _worker, null );
+		ClaimedJob? job = await _coordinator.ClaimDueJobAsync( Worker, _worker, null, null );
 
 		Assert.Equal( identifier, job?.Context.Schedule );
 
 		_fixture.Authorizations.Grant(
 				OtherWorker, CoordinatorSecurityOperations.RenewClaim, SecurityObjectTypes.ExecutionCoordinator,
-				identifier: OtherWorker );
+				SchedulingApiFixture.Domain, identifier: OtherWorker );
 
 		IExecutionCoordinator other = new ExecutionCoordinatorClient( _fixture.CreateApiClient( OtherWorker ) );
 
@@ -146,17 +146,26 @@ public class ExecutionCoordinatorClientTests : IClassFixture<SchedulingApiFixtur
 	{
 		await RegisterDueScheduleAsync( "Abandoned remotely" );
 
-		ClaimedJob? job = await _coordinator.ClaimDueJobAsync( Worker, _worker, null );
+		ClaimedJob? job = await _coordinator.ClaimDueJobAsync( Worker, _worker, null, null );
 
 		Assert.False( await _coordinator.AbandonClaimAsync( job!.Context.Run, Worker, _worker + 1000 ) );
 		Assert.True( await _coordinator.AbandonClaimAsync( job.Context.Run, Worker, _worker ) );
 		Assert.False( await _coordinator.AbandonClaimAsync( "no-such-run", Worker, _worker ) );
 	}
 
+	// A real run: the grant is checked in the run's domain, and a run that does not exist has none.
 	[Fact]
 	public async Task AbandoningAsAnotherClaimantSurfacesAsNotAuthorized()
 	{
-		await Assert.ThrowsAsync<NotAuthorized>( () => _coordinator.AbandonClaimAsync( "some-run", OtherWorker, 1 ) );
+		await RegisterDueScheduleAsync( "Abandoned by a stranger" );
+
+		ClaimedJob? job = await _coordinator.ClaimDueJobAsync( Worker, _worker, null, null );
+
+		await Assert.ThrowsAsync<NotAuthorized>( () => _coordinator.AbandonClaimAsync( job!.Context.Run, OtherWorker, 1 ) );
+
+		// Concluded, so that no later test of the class claims it.
+		await _coordinator.ReportCompletionAsync(
+				job!.Context.Run, Worker, _worker, RunResults.Succeeded, new JobOutcome { Successful = true } );
 	}
 
 	[Fact]
@@ -174,7 +183,7 @@ public class ExecutionCoordinatorClientTests : IClassFixture<SchedulingApiFixtur
 	{
 		await RegisterDueScheduleAsync( "Completed by a stranger" );
 
-		ClaimedJob? job = await _coordinator.ClaimDueJobAsync( Worker, _worker, null );
+		ClaimedJob? job = await _coordinator.ClaimDueJobAsync( Worker, _worker, null, null );
 
 		Assert.NotNull( job );
 
@@ -192,7 +201,9 @@ public class ExecutionCoordinatorClientTests : IClassFixture<SchedulingApiFixtur
 		IExecutionCoordinator impersonating =
 			new ExecutionCoordinatorClient( _fixture.CreateApiClient( Worker ) );
 
-		await Assert.ThrowsAsync<NotAuthorized>( () => impersonating.ClaimDueJobAsync( OtherWorker, 1, null ) );
+		// A dedicated claim is checked in its domain whatever work is due.
+		await Assert.ThrowsAsync<NotAuthorized>(
+				() => impersonating.ClaimDueJobAsync( OtherWorker, 1, null, SchedulingApiFixture.Domain ) );
 	}
 
 	[Fact]

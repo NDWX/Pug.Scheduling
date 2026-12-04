@@ -22,8 +22,8 @@ public static class ExecutionCoordinatorEndpoints
 	/// remote worker still never reaches the data backend.
 	/// Authorization is the coordinator's own, not these endpoints': every operation requires the
 	/// relevant <see cref="CoordinatorSecurityOperations"/> grant on the claimant identity being
-	/// acted as, enforced inside <see cref="IExecutionCoordinator"/> so an in-process worker is
-	/// held to exactly the same rules. These endpoints only require an authenticated caller whom the
+	/// acted as, in the domain of the work, enforced inside <see cref="IExecutionCoordinator"/> so an
+	/// in-process worker is held to exactly the same rules. These endpoints only require an authenticated caller whom the
 	/// host's <see cref="ISecurityManager"/> maps to a principal, plus the policies of
 	/// <see cref="ExecutionCoordinatorEndpointOptions.AuthorizationPolicies"/> (the host's
 	/// <c>DefaultPolicy</c> when it sets none),
@@ -126,10 +126,12 @@ public static class ExecutionCoordinatorEndpoints
 		return await FacadeResults.TranslateAsync(
 								async () =>
 								{
+									// An empty job type or domain is an omitted one: any job type, a shared claim.
 									ClaimedJob? claimed =
 										await coordinator.ClaimDueJobAsync(
 															request.Claimant, request.Worker,
-															string.IsNullOrEmpty( request.JobType ) ? null : request.JobType )
+															string.IsNullOrEmpty( request.JobType ) ? null : request.JobType,
+															string.IsNullOrEmpty( request.Domain ) ? null : request.Domain )
 														.ConfigureAwait( false );
 
 									return claimed is null ? Results.NoContent() : Results.Ok( claimed );

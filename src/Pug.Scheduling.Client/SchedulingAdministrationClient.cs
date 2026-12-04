@@ -31,6 +31,8 @@ public class SchedulingAdministrationClient : ApiClient, ISchedulingAdministrati
 
 	private string SettingsPath => $"{_basePath}/settings";
 
+	private string ExclusionsPath => $"{_basePath}/exclusions";
+
 	// The domain travels as a query value (the endpoints' contract), so any domain, one holding a '/'
 	// included, reaches the server intact. A blank one is the server's 400, as the facade's.
 	private static IDictionary<string, string> DomainQuery( string domain ) =>
@@ -61,4 +63,44 @@ public class SchedulingAdministrationClient : ApiClient, ISchedulingAdministrati
 					ApiFailures.EnsureSuccess( response );
 				} );
 	}
+
+	// An exclusion travels as query values: the domain and, unless every job type is meant, the job
+	// type. An empty dictionary is never handed to the client (see SchedulerClient.Queries).
+	private static IDictionary<string, string> ExclusionQuery( string domain, string? jobType )
+	{
+		Dictionary<string, string> queries = new() { ["domain"] = domain ?? string.Empty };
+
+		if( jobType is not null )
+			queries["jobType"] = jobType;
+
+		return queries;
+	}
+
+	public Task<IEnumerable<DomainExclusion>> GetDomainExclusionsAsync( string? domain = null ) =>
+		ApiFailures.TranslateAsync(
+				() => HttpClient.GetAsync<IEnumerable<DomainExclusion>>(
+						ExclusionsPath, queries: domain is null ? null : DomainQuery( domain ) ) );
+
+	public Task AddDomainExclusionAsync( string domain, string? jobType ) =>
+		ApiFailures.TranslateAsync(
+				async () =>
+				{
+					// The route takes no body; an empty JSON object keeps the request well-formed.
+					using HttpResponseMessage response =
+						await HttpClient.PutAsync( ExclusionsPath, new object(), queries: ExclusionQuery( domain, jobType ) )
+										.ConfigureAwait( false );
+
+					ApiFailures.EnsureSuccess( response );
+				} );
+
+	public Task RemoveDomainExclusionAsync( string domain, string? jobType ) =>
+		ApiFailures.TranslateAsync(
+				async () =>
+				{
+					using HttpResponseMessage response =
+						await HttpClient.DeleteAsync( ExclusionsPath, queries: ExclusionQuery( domain, jobType ) )
+										.ConfigureAwait( false );
+
+					ApiFailures.EnsureSuccess( response );
+				} );
 }

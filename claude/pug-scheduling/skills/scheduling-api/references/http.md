@@ -69,11 +69,14 @@ A 409 from `run` carries `RunNowRefusedResultInfo`:
 
 ## The administration API
 
-What `MapSchedulingAdministrationEndpoints()` serves: a domain's settings. Routes are relative to its base path, `schedulingDomains` by default (`SchedulingAdministrationEndpointOptions.BasePath`). The domain is a query value (URL-encoded), as for `GET schedules?domain=`, so a domain may hold any character, `/` included. The same gate applies (401 without authentication, 403 without a principal, plus the host's policies); the grants are `GET_DOMAIN_SETTINGS` and `SET_DOMAIN_SETTINGS` on the domain.
+What `MapSchedulingAdministrationEndpoints()` serves: a domain's settings and its exclusions from shared claims. Routes are relative to its base path, `schedulingDomains` by default (`SchedulingAdministrationEndpointOptions.BasePath`). The domain is a query value (URL-encoded), as for `GET schedules?domain=`, so a domain may hold any character, `/` included. The same gate applies (401 without authentication, 403 without a principal, plus the host's policies); the grants are `GET_DOMAIN_SETTINGS`, `SET_DOMAIN_SETTINGS`, `GET_DOMAIN_EXCLUSIONS`, `ADD_DOMAIN_EXCLUSION` and `REMOVE_DOMAIN_EXCLUSION` on the domain.
 
 | Route | Input | Success | Failure |
 |---|---|---|---|
 | `GET {base}/settings?domain=` | `domain` is required | 200 `DomainSettings { domain, maximumInstances, maximumResumeOccurrences, lastUpdate }`; null values are the defaults (3 and 1,000) | 400 (`domain` missing or blank), 403 |
 | `PUT {base}/settings?domain=` | `domain` is required. Body: `DomainSettingsRequest { maximumInstances?, maximumResumeOccurrences? }`; null restores the default | 200 | 400 (`domain` missing or blank; missing body; or a value outside 1–100 / 1–100,000, `requestArgument` `settings`), 403 |
+| `GET {base}/exclusions?domain=` | `domain` is optional: omitted, every domain the caller holds `GET_DOMAIN_EXCLUSIONS` in; empty is a 400 | 200 `DomainExclusion[] { domain, jobType, added, oldestDue }`; `jobType` null excludes every job type; `oldestDue` is the due time of the oldest due work the exclusion covers | 400 (`domain` blank), 403 (a named domain without the grant) |
+| `PUT {base}/exclusions?domain=&jobType=` | `domain` is required; `jobType` omitted means every job type, and an empty `jobType` is a 400 (never read as omitted). No body | 200, also when the exclusion already exists | 400 (`domain` missing or blank, `jobType` blank), 403 |
+| `DELETE {base}/exclusions?domain=&jobType=` | as for `PUT` | 200, also when there was no such exclusion | 400, 403 |
 
 A domain needs no registration, so neither route answers 404 for a domain: one never configured reads back with null values.

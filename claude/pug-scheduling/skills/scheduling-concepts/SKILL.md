@@ -72,8 +72,8 @@ Both facades are the same contract in-process and over HTTP, exceptions included
 
 ## The run lifecycle
 
-1. **Poll.** An idle worker calls `ClaimDueJobAsync( claimant, worker, jobType )` every `PollInterval` (10 s by default), and again at once after finishing a job. `jobType` null claims any type.
-2. **Claim.** The coordinator picks the domain with the oldest claimable work (the caller's own claims first), then examines its candidates one at a time, each in one transaction: it locks the occurrence and its schedule (passing over either when another transaction holds it), decides at the clock's current time, and acts. A domain that yields no job is left for the next one. It returns the first job it can hand out, or null once `ClaimCandidates` (default 10) candidates were examined or no domain has work left.
+1. **Poll.** An idle worker calls `ClaimDueJobAsync( claimant, worker, jobType, domain )` every `PollInterval` (10 s by default), and again at once after finishing a job. `jobType` null claims any type. `domain` is its group's `WorkerOptions.Domain`: a **dedicated** claim names one domain, a **shared** claim (null) names none.
+2. **Claim.** A dedicated claim works in its domain only. A shared claim reads the domains with claimable work and tries them in turn: first the domains where this worker holds a running occurrence (to re-take its own work), then a **rotation** that the coordinator instance keeps per job-type filter, starting after the domain it last offered. So one tenant's backlog never holds every claim, and concurrent claims are offered different domains. In a domain, the coordinator examines its candidates one at a time, each in one transaction: it locks the occurrence and its schedule (passing over either when another transaction holds it), decides at the clock's current time, and acts. A domain that yields no job is left for the next one. It returns the first job it can hand out, or null once `ClaimCandidates` (default 10) candidates were examined or no domain has work left (DECISIONS D33).
 3. **Execute.** The worker creates a handler through the job type's factory and calls `ExecuteAsync( context, timeout, cancellationToken )`.
 4. **Heartbeat.** Every `HeartbeatInterval` (30 s by default, capped at a third of the worker's window, the lease less 0.5 s) the worker calls `RenewClaimAsync`, which pushes the lease to now + `LeaseDuration` (2 min by default; the claim carries it as `ClaimDuration`). The worker also times the claim on its own clock: with no renewal confirmed within `ClaimDuration` less 0.5 s, or a renewal answered `false`, the claim is lost, and the worker cancels the handler and never reports.
 5. **Report.** `ReportCompletionAsync( run, claimant, worker, result, outcome )` finishes the run, clears the lease and concludes the occurrence (creating the next) or returns it to `PENDING` for a retry, all in one transaction. The worker claims nothing else until the report is settled; one that does not get through is retried until the lease runs out, then dropped. After a report that was not recorded, the worker waits `PollInterval` before its next claim. A success it could not record is remembered and replayed when the occurrence is claimed again on the same host (step 3 is skipped).
@@ -84,6 +84,7 @@ What a claim does with a locked candidate occurrence:
 | The candidate | Claim action |
 |---|---|
 | Its schedule is now of another job type | Nothing (the claim otherwise decides by status alone: the management actions keep the statuses in step with the schedule's flags) |
+| A shared claim, and an exclusion of the domain covers the schedule's job type, unless this same worker holds the occurrence | Nothing: left to the domain's dedicated claims |
 | `PAUSING` or `CANCELLING`, lapsed or held by this same worker | **Finish** it: `PAUSED` or `CANCELLED`, its run `ABORTED`; not run again |
 | `IN_PROGRESS`, held by this same worker (`claimant/number`) | **Re-take**: a new run, the previous one finished `ABORTED`; allowed once beyond `MaximumAttempts`, then the occurrence is `FAILED` |
 | `IN_PROGRESS`, lease lapsed | **Put back** to `PENDING`, due now (the run `ABORTED`), then claimed like any other; with no attempt left, `FAILED` |
@@ -105,6 +106,16 @@ What a claim does with a locked candidate occurrence:
 - **Restart takeover.** A restarted worker host with the same claimant and worker numbers re-takes its own claimed occurrences at once, without waiting for their leases.
 - **Graceful shutdown releases the claim** when the handler has stopped, so the occurrence is due again immediately rather than after the lease, with its attempt given back (DECISIONS D27, D30).
 - **Every state change is lock, decide, write** in one transaction (D23, D30): the schedule's row, then the occurrence's. Concurrent coordinators and management calls cannot interleave inside a transition.
+
+## Domains: dedicated and shared claims, exclusions
+
+A schedule's `Domain` is, in practice, a tenant (DECISIONS D33, `docs/design/domain-partitioned-claims.md`).
+
+- **A dedicated worker group** (`WorkerOptions.Domain` set) claims only that domain's work. It needs `CLAIM_JOBS` in that domain, and is refused without it.
+- **A shared worker group** (`Domain` null) is offered every domain with claimable work in turn. A domain whose `CLAIM_JOBS` grant its claimant lacks is skipped (it misses its turn) and logged at Error once per claimant and domain. A shared claim is **never refused** for missing grants: it answers no job, so a shared claimant granted nowhere shows only through those Errors, never as `WorkerInfo.Fault` = `CLAIM_REFUSED`.
+- **An exclusion** (`ISchedulingAdministration.AddDomainExclusionAsync( domain, jobType )`; null job type: every job type) leaves the domain's work of that job type to its dedicated groups. Shared claims pass it over, except an occurrence the claiming worker itself holds, which it re-takes. It is not a permission: it denies and authorizes no one.
+- **Excluded work with no dedicated group is never claimed.** The exclusion listing shows, per exclusion, `OldestDue`: the due time of the oldest due work it covers. A time far in the past means nothing claims it.
+- Coordinator grants are qualified by domain as well as claimant: renewing, releasing and reporting a run need the grant in the run's domain.
 
 ## Triggers
 
@@ -165,7 +176,7 @@ After a pause, the claim applies the misfire policy to what came due: `FIRE_ONCE
 - It is **accepted while a run is in progress**: the manual occurrence waits for that run to end (one run per schedule at a time), unless the schedule allows multiple instances and the domain's limit leaves room.
 - It is **refused with `RunNowRefusedException`** (409 over HTTP) while the schedule is disabled (`DISABLED`) or paused (`PAUSED`), or while an earlier manual occurrence is still pending (`MANUAL_PENDING`).
 - A manual occurrence is **retried** on failure like any occurrence.
-- It has no priority of its own: claims take due work oldest first, so it may wait behind older due occurrences.
+- It has no priority of its own: within its domain, claims take due work oldest first, so it may wait behind older due occurrences of the domain.
 - It works on an exhausted schedule.
 
 ## The clock
@@ -188,7 +199,8 @@ All times are UTC (`DateTimeKind.Utc` from both stores). Cron is evaluated in th
 | Changing the definition, including job type and payload | Changing `Domain` or `Owner` |
 | Tenant scoping by `Domain`, owner principals, per-job-type payload validation | Listing across domains |
 | Many scheduler hosts on one Postgres store; workers in-process or remote over HTTP | Exactly-once execution, job chaining, priorities |
-| Worker groups dedicated to one job type | Two runs of one schedule at once, unless it allows multiple instances (or a handler was detached) |
+| Worker groups dedicated to one job type, to one domain (tenant), or both; shared groups served by a rotation over the domains | Two runs of one schedule at once, unless it allows multiple instances (or a handler was detached) |
+| Excluding a domain's work (of one job type, or of all) from shared groups | Priorities between domains, or a rotation shared by several coordinator instances (each rotates on its own) |
 | Run history per schedule, kept after a (soft) delete; retention (opt-in) removes ended occurrences with their runs after 30 days, deleted schedules after 90 | Keeping history forever with retention on, or retention per domain (its periods are the host's) |
 
 ## Pitfalls
@@ -198,7 +210,7 @@ All times are UTC (`DateTimeKind.Utc` from both stores). Cron is evaluated in th
 - **A schedule never overlaps itself, unless it allows multiple instances.** A run longer than the interval coalesces (`FIRE_ONCE`, `SKIP`) or queues (`RUN_ALL`) the slots it covers. Size `Timeout` and the interval accordingly, or set `AllowMultipleInstances`, whose handlers must then tolerate overlapping runs.
 - **Retention removes run history.** With `AddScheduleRetention`, ended occurrences and their runs older than `RetentionPeriod` (30 days) are gone, and deleted schedules with everything they had after `DeletedScheduleRetentionPeriod` (90 days). It always keeps each schedule's latest occurrence of the recurrence, so a removed time is never re-created and run again. `State.LastRun` stays on the schedule.
 - **Durations are whole seconds.** `Interval`, `Threshold`, `Backoff` and `Timeout` must be whole seconds, or the call fails with `ArgumentException` (400). `Interval` must be at least 1 s and a specified `Timeout` at least 5 s (a zero `Timeout` means "use the default"). `Threshold` must be at least the host's `MinimumMisfireThreshold` (default 15 s), which stops a tiny threshold from skipping nearly every occurrence under `SKIP`.
-- **Alert on the worker's refusal Errors** (a refused claim, a claim lost to refused renewals, a dropped report naming `REPORT_COMPLETION`) and on `WorkerInfo.Fault`. A missing grant does not stop a worker; it re-executes runs until granted (see Guarantees).
+- **Alert on the worker's refusal Errors** (a refused claim, a claim lost to refused renewals, a dropped report naming `REPORT_COMPLETION`) and on `WorkerInfo.Fault`, and on the coordinator's `Claimant … is not granted CLAIM_JOBS in domain …` Errors: a shared group missing a domain's grant never shows a fault. A missing grant does not stop a worker; it re-executes runs until granted (see Guarantees).
 - **Run-now during a run is queued, not refused;** a second run-now before the first is claimed is refused (409, `MANUAL_PENDING`).
 - **A paused schedule holds everything:** due occurrences, a pending manual run, a pending retry (all `PAUSED`); a run in progress finishes (`PAUSING`). On resume, a late occurrence goes through the misfire policy; `RUN_ALL` after a long pause needs a count.
 - **A delete does not stop a run in progress:** it finishes as `CANCELLING`, and its report is recorded.
@@ -206,6 +218,8 @@ All times are UTC (`DateTimeKind.Utc` from both stores). Cron is evaluated in th
 - **`LeaseDuration` must comfortably exceed a renewal's round trip**, plus any forward step of the database clock. Workers renew at least three times per window (the lease less 0.5 s) and give up a claim they could not renew within it, so a lease too short for the network loses claims and re-executes runs.
 - **Two worker processes on one machine need distinct claimants.** The claimant defaults to the machine name, and identical `claimant/number` holders take each other's runs as their own.
 - **A worker group with no `JobType` claims every job type.** If its host lacks the handler, each such run fails with "No handler registered" and burns an attempt.
+- **An exclusion without a dedicated worker group strands the work.** Excluded work is claimed only by dedicated groups of its domain; watch the exclusions' `OldestDue`.
+- **A shared group's claimant needs `CLAIM_JOBS` in every domain it should serve.** A domain it lacks is skipped with one Error per claimant and domain, and its work waits for another group.
 - **Workers never reach the database.** Code that wants schedule state from a worker or handler goes through `IScheduler` like any other client, with a principal.
 
 ## Which skill next

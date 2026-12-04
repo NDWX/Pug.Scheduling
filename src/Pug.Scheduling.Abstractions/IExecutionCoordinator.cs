@@ -18,7 +18,10 @@ namespace Pug.Scheduling.Abstractions
 	// worker presenting the same claimant and number re-takes the claims its predecessor held.
 	//
 	// SECURITY: the scheduler's implementation checks CoordinatorSecurityOperations only when
-	// ISecurityManager reports a principal; a call without one is trusted as in-process (D16).
+	// ISecurityManager reports a principal; a call without one is trusted as in-process (D16). Each
+	// grant is qualified by the domain as well as by the claimant: the claim's domain (each domain a
+	// shared claim tries), or the run's domain for a renewal, release or report. A run that does not
+	// exist has no domain, and is answered as not held (or UnknownRunException) without a check.
 	// MapExecutionCoordinatorEndpoints never lets a call through without a principal. Any other
 	// transport bound to this interface on the scheduler side — a host's own controller, a gRPC
 	// service, a message consumer — must establish the caller's principal before calling it, or
@@ -53,7 +56,20 @@ namespace Pug.Scheduling.Abstractions
 		// the call unless renewed; an occurrence the caller already holds is claimed again by it
 		// (re-taken, as a new run, the previous one finished as ABORTED) even while its lease is live,
 		// so a worker must not poll again while it still holds a claim it means to keep or report.
-		Task<ClaimedJob> ClaimDueJobAsync( string claimant, int worker, string jobType );
+		//
+		// domain partitions the claim (docs/design/domain-partitioned-claims.md):
+		// - A dedicated claim names a domain and takes work only from it, exclusions notwithstanding. It
+		//   needs CLAIM_JOBS in that domain, and is refused (NotAuthorized) without it.
+		// - A shared claim (domain null) is offered the domains with claimable work in turn, a rotation
+		//   per job type kept by the coordinator; the domains where the caller holds a running occurrence
+		//   come first, so it re-takes its own work. Work a DomainExclusion covers is left to the
+		//   domain's dedicated claims, unless the caller holds it. A domain whose CLAIM_JOBS grant the
+		//   caller lacks is skipped and logged at Error once per claimant and domain; a shared claim is
+		//   never refused for missing grants, so a claimant granted nowhere only ever gets null. A domain
+		//   that yields no job is left for the next one, so the claim returns null only when no domain it
+		//   may claim in had a job for it, or its ClaimCandidates attempts ran out.
+		// A blank domain is an ArgumentException.
+		Task<ClaimedJob> ClaimDueJobAsync( string claimant, int worker, string jobType, string domain );
 
 		// Extends the lease of a claimed run during long executions, to ClaimedJob.ClaimDuration
 		// from the call. Returns false when the claim is no longer held by the worker (it lapsed and

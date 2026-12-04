@@ -27,11 +27,11 @@ public abstract class SchedulerWorkerGroupTests<TScheduleDatabase>
 	// Records every claim and claims nothing.
 	private sealed class RecordingCoordinator : IExecutionCoordinator
 	{
-		public ConcurrentQueue<(string Claimant, int Worker, string? JobType)> Claims { get; } = new();
+		public ConcurrentQueue<(string Claimant, int Worker, string? JobType, string? Domain)> Claims { get; } = new();
 
-		public Task<ClaimedJob?> ClaimDueJobAsync( string claimant, int worker, string? jobType )
+		public Task<ClaimedJob?> ClaimDueJobAsync( string claimant, int worker, string? jobType, string? domain )
 		{
-			Claims.Enqueue( ( claimant, worker, jobType ) );
+			Claims.Enqueue( ( claimant, worker, jobType, domain ) );
 
 			return Task.FromResult<ClaimedJob?>( null );
 		}
@@ -59,9 +59,9 @@ public abstract class SchedulerWorkerGroupTests<TScheduleDatabase>
 		// Claims that handed out a job.
 		public int Claimed => Volatile.Read( ref _claimed );
 
-		public async Task<ClaimedJob?> ClaimDueJobAsync( string claimant, int worker, string? jobType )
+		public async Task<ClaimedJob?> ClaimDueJobAsync( string claimant, int worker, string? jobType, string? domain )
 		{
-			ClaimedJob? job = await inner.ClaimDueJobAsync( claimant, worker, jobType! );
+			ClaimedJob? job = await inner.ClaimDueJobAsync( claimant, worker, jobType!, domain! );
 
 			if( job is not null )
 				Interlocked.Increment( ref _claimed );
@@ -99,7 +99,7 @@ public abstract class SchedulerWorkerGroupTests<TScheduleDatabase>
 
 		public TaskCompletionSource<string> Recorded { get; } = new( TaskCreationOptions.RunContinuationsAsynchronously );
 
-		public Task<ClaimedJob?> ClaimDueJobAsync( string claimant, int worker, string? jobType ) =>
+		public Task<ClaimedJob?> ClaimDueJobAsync( string claimant, int worker, string? jobType, string? domain ) =>
 			Task.FromResult( claimant == OfferTo && !Recorded.Task.IsCompleted ? job : null );
 
 		public Task<bool> RenewClaimAsync( string run, string claimant, int worker ) => Task.FromResult( true );
@@ -214,6 +214,10 @@ public abstract class SchedulerWorkerGroupTests<TScheduleDatabase>
 												{
 													Claimant = "reports", Workers = 2, JobType = "report", PollInterval = FastPoll
 												} );
+
+										// A dedicated group: its claims name its domain (issue #54).
+										services.AddSchedulingWorkers(
+												new WorkerOptions { Claimant = "tenant-1-workers", Domain = "tenant-1", PollInterval = FastPoll } );
 									} )
 							.Build();
 
@@ -222,7 +226,7 @@ public abstract class SchedulerWorkerGroupTests<TScheduleDatabase>
 		try
 		{
 			await WaitForAsync(
-					() => Task.FromResult( coordinator.Claims.Select( claim => claim.Worker ).Distinct().Count() == 4 ) );
+					() => Task.FromResult( coordinator.Claims.Select( claim => claim.Worker ).Distinct().Count() == 5 ) );
 		}
 		finally
 		{
@@ -230,10 +234,11 @@ public abstract class SchedulerWorkerGroupTests<TScheduleDatabase>
 		}
 
 		Assert.Equal(
-				new (string, int, string?)[]
+				new (string, int, string?, string?)[]
 				{
-					( "any-types", 1, null ), ( "any-types", 2, null ),
-					( "reports", 3, "report" ), ( "reports", 4, "report" )
+					( "any-types", 1, null, null ), ( "any-types", 2, null, null ),
+					( "reports", 3, "report", null ), ( "reports", 4, "report", null ),
+					( "tenant-1-workers", 5, null, "tenant-1" )
 				},
 				coordinator.Claims.Distinct().OrderBy( claim => claim.Worker ) );
 	}

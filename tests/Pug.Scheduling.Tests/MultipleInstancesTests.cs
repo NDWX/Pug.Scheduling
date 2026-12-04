@@ -115,7 +115,7 @@ public abstract class MultipleInstancesTests<TScheduleDatabase>
 				( session, context ) => session.GetOccurrenceAsync( context ), identifier ) )!;
 
 	private Task<ClaimedJob?> ClaimAsync( int worker, string? jobType = null ) =>
-		_coordinator.ClaimDueJobAsync( Claimant, worker, jobType ?? _jobType );
+		_coordinator.ClaimDueJobAsync( Claimant, worker, jobType ?? _jobType, null );
 
 	private Task CompleteAsync( ClaimedJob job, int worker ) =>
 		_coordinator.ReportCompletionAsync(
@@ -360,7 +360,7 @@ public abstract class MultipleInstancesTests<TScheduleDatabase>
 				new ExecutionCoordinatorOptions { LeaseDuration = TimeSpan.FromDays( 1 ), ClaimCandidates = 2 },
 				new TimeProviderClock( _clock ), NullLogger<ExecutionCoordinator>.Instance );
 
-		ClaimedJob? job = await narrow.ClaimDueJobAsync( Claimant, 4, _jobType );
+		ClaimedJob? job = await narrow.ClaimDueJobAsync( Claimant, 4, _jobType, null );
 
 		Assert.Equal( claimable, job?.Context.Schedule );
 	}

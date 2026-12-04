@@ -31,8 +31,9 @@ namespace Pug.Scheduling.Data.SQLite
 
 		// One schema version. Versions 1 to 3 of the unreleased packages were collapsed into it when
 		// occurrences became rows (issue #53), and it was edited again for that issue's stage 3 (multiple
-		// instances, domain settings, retention). The script names are new each time, so a database
-		// migrated by earlier scripts is not mistaken for this one and must be dropped and recreated.
+		// instances, domain settings, retention) and extended for issue #54 (domain exclusions). The script
+		// names are new each time, so a database migrated by earlier scripts is not mistaken for this one
+		// and must be dropped and recreated.
 		//
 		// Status literals in the partial indexes are those of OccurrenceStatuses: the claim's reads in
 		// DapperDataSessionBase state the same literals, so the planner can match the indexes.
@@ -78,9 +79,10 @@ namespace Pug.Scheduling.Data.SQLite
 									@"drop table schedule;"
 								),
 							// The claim reads PENDING occurrences per domain by due time (ixOccurrenceDue,
-							// with the job-type variant), the stage-1 domain choice reads them across
-							// domains (ixOccurrenceOldestDue), and the running ones (IN_PROGRESS, PAUSING,
-							// CANCELLING) through their own small partial index (ixOccurrenceRunning).
+							// with the job-type variant), walks their distinct domains on ixOccurrenceDue,
+							// and reads the running ones (IN_PROGRESS, PAUSING, CANCELLING) through their own
+							// small partial index (ixOccurrenceRunning). ixOccurrenceOldestDue served the
+							// stage-1 domain choice; the #54 script below drops it.
 							// PAUSED ones are in no claim index. Retention reads a schedule's ended occurrences
 							// through ixOccurrenceEnded (schedule, ended; ended rows only), and their runs
 							// through ixScheduleRunOccurrence.
@@ -154,6 +156,25 @@ namespace Pug.Scheduling.Data.SQLite
 											    lastUpdate text
 											);",
 									@"drop table domainSettings;"
+								),
+							// Issue #54. One row per exclusion of a domain's work from shared claims
+							// (DomainExclusion); a null jobType excludes every job type. added holds an
+							// ActionContext as JSON. The unique index treats a null jobType as '' (no job type
+							// is blank), so a domain has at most one exclusion per job type and one of every
+							// job type, and the claim's 'not exists' probe reads it by its leading column, the
+							// domain. The stage-1 domain choice's index on PENDING occurrences by due time
+							// (ixOccurrenceOldestDue) has no reader since the rotation replaced that choice.
+							new UpgradeScript(
+									"Schedule store, #54: domain exclusions", Empty,
+									@"create table domainExclusion(
+											    domain text not null,
+											    jobType text,
+											    added text not null
+											);
+											create unique index uxDomainExclusion on domainExclusion(domain, coalesce(jobType, ''));
+											drop index ixOccurrenceOldestDue;",
+									@"create index ixOccurrenceOldestDue on occurrence(dueAt) where status = 'PENDING';
+											drop table domainExclusion;"
 								)
 						}
 					)

@@ -47,14 +47,14 @@ public class ExecutionCoordinatorClient : ApiClient, IExecutionCoordinator
 			["worker"] = worker.ToString( CultureInfo.InvariantCulture )
 		};
 
-	public Task<ClaimedJob?> ClaimDueJobAsync( string claimant, int worker, string? jobType ) =>
+	public Task<ClaimedJob?> ClaimDueJobAsync( string claimant, int worker, string? jobType, string? domain ) =>
 		ApiFailures.TranslateAsync<ClaimedJob?>(
 				async () =>
 				{
 					using HttpResponseMessage response =
 						await HttpClient.PostAsync(
 										ClaimsPath,
-										new JobRunClaimRequest { Claimant = claimant, Worker = worker, JobType = jobType }
+										new JobRunClaimRequest { Claimant = claimant, Worker = worker, JobType = jobType, Domain = domain }
 									)
 									.ConfigureAwait( false );
 

@@ -37,9 +37,10 @@ public class ExecutionCoordinatorEndpointsTests : IClassFixture<SchedulingApiFix
 					CoordinatorSecurityOperations.ClaimJobs, CoordinatorSecurityOperations.RenewClaim,
 					CoordinatorSecurityOperations.AbandonClaim, CoordinatorSecurityOperations.ReportCompletion
 				} )
-			// Grants are scoped to the claimant identity the caller may act as.
+			// Grants are on the full qualifier: the claimant identity the caller may act as, in the
+			// fixture's domain, as a host grants a dedicated worker host.
 			_fixture.Authorizations.Grant(
-					Worker, operation, SecurityObjectTypes.ExecutionCoordinator, identifier: Worker );
+					Worker, operation, SecurityObjectTypes.ExecutionCoordinator, SchedulingApiFixture.Domain, identifier: Worker );
 	}
 
 	// Registers a schedule and requests an immediate run, so a claim finds it due — all through
@@ -103,11 +104,97 @@ public class ExecutionCoordinatorEndpointsTests : IClassFixture<SchedulingApiFix
 	{
 		using HttpClient client = _fixture.CreateClient( Worker );
 
-		// The caller is granted for its own claimant identity only.
+		// The caller is granted for its own claimant identity only. A dedicated claim is checked in its
+		// domain whatever work is due; a shared one is never refused for missing grants.
 		HttpResponseMessage response =
-			await PostClaimAsync( client, new JobRunClaimRequest { Claimant = OtherWorker, Worker = _worker } );
+			await PostClaimAsync(
+					client,
+					new JobRunClaimRequest { Claimant = OtherWorker, Worker = _worker, Domain = SchedulingApiFixture.Domain } );
 
 		Assert.Equal( HttpStatusCode.Forbidden, response.StatusCode );
+	}
+
+	// The grants follow Pug.Authorized's fallback (TestAuthorizations): the operation granted on no
+	// object, a shared host's grant, covers every domain and every claimant, while a grant on the full
+	// qualifier covers its own domain and claimant only.
+	[Fact]
+	public async Task AGrantOnNoObjectCoversEveryDomainAndClaimant()
+	{
+		const string sharedHost = "shared-worker-host";
+		string domain = $"tenant-{Guid.NewGuid():N}";
+
+		_fixture.Authorizations.GrantEverywhere( sharedHost, CoordinatorSecurityOperations.ClaimJobs );
+
+		using HttpClient shared = _fixture.CreateClient( sharedHost );
+		using HttpClient dedicated = _fixture.CreateClient( Worker );
+
+		foreach( string claimant in new[] { "claimant-a", "claimant-b" } )
+			Assert.Equal(
+					HttpStatusCode.NoContent,
+					( await PostClaimAsync(
+							shared, new JobRunClaimRequest { Claimant = claimant, Worker = _worker, Domain = domain } ) ).StatusCode );
+
+		Assert.Equal(
+				HttpStatusCode.Forbidden,
+				( await PostClaimAsync(
+						dedicated, new JobRunClaimRequest { Claimant = Worker, Worker = _worker, Domain = domain } ) ).StatusCode );
+	}
+
+	// A claim naming a domain (a dedicated claim) takes that domain's work only; an empty domain is a
+	// shared claim.
+	[Fact]
+	public async Task ClaimCarriesItsDomain()
+	{
+		string identifier = await RegisterDueScheduleAsync( "Claimed in its domain" );
+
+		using HttpClient client = _fixture.CreateClient( Worker );
+
+		// Granted in another domain with no work there: the claim is answered, with nothing.
+		_fixture.Authorizations.Grant(
+				Worker, CoordinatorSecurityOperations.ClaimJobs, SecurityObjectTypes.ExecutionCoordinator, "another-domain",
+				Worker );
+
+		HttpResponseMessage elsewhere = await PostClaimAsync(
+				client, new JobRunClaimRequest { Claimant = Worker, Worker = _worker, Domain = "another-domain" } );
+
+		Assert.Equal( HttpStatusCode.NoContent, elsewhere.StatusCode );
+
+		HttpResponseMessage response = await PostClaimAsync(
+				client, new JobRunClaimRequest { Claimant = Worker, Worker = _worker, Domain = SchedulingApiFixture.Domain } );
+
+		Assert.Equal( HttpStatusCode.OK, response.StatusCode );
+
+		ClaimedJob job = await SchedulingApiFixture.ReadAsync<ClaimedJob>( response );
+
+		Assert.Equal( identifier, job.Context.Schedule );
+		Assert.Equal( SchedulingApiFixture.Domain, job.Context.Domain );
+
+		// Released, then deleted, so that the next test of the class does not claim it.
+		Assert.True( ( await client.PostAsync(
+								$"/executionCoordinator/JobRuns/{job.Context.Run}/abandonment?{CallerQuery( Worker )}", null ) )
+					.IsSuccessStatusCode );
+
+		using HttpClient ownerClient = _fixture.CreateClient( Owner );
+
+		Assert.True( ( await ownerClient.DeleteAsync( $"/schedules/{identifier}" ) ).IsSuccessStatusCode );
+	}
+
+	// Claims a fresh run as Worker, for a test acting on it as OtherWorker; returns the run and its
+	// schedule, which the test deletes when done.
+	private async Task<(string Run, string Schedule)> ClaimFreshRunAsync()
+	{
+		string identifier = await RegisterDueScheduleAsync( "Acted on by another worker" );
+
+		using HttpClient client = _fixture.CreateClient( Worker );
+
+		return ( ( await ClaimAsync( client, Worker ) ).Context.Run, identifier );
+	}
+
+	private async Task DeleteScheduleAsync( string identifier )
+	{
+		using HttpClient ownerClient = _fixture.CreateClient( Owner );
+
+		Assert.True( ( await ownerClient.DeleteAsync( $"/schedules/{identifier}" ) ).IsSuccessStatusCode );
 	}
 
 	[Theory]
@@ -193,7 +280,7 @@ public class ExecutionCoordinatorEndpointsTests : IClassFixture<SchedulingApiFix
 
 		_fixture.Authorizations.Grant(
 				OtherWorker, CoordinatorSecurityOperations.ClaimJobs, SecurityObjectTypes.ExecutionCoordinator,
-				identifier: OtherWorker );
+				SchedulingApiFixture.Domain, identifier: OtherWorker );
 
 		using HttpClient first = _fixture.CreateClient( Worker );
 		using HttpClient second = _fixture.CreateClient( OtherWorker );
@@ -235,7 +322,7 @@ public class ExecutionCoordinatorEndpointsTests : IClassFixture<SchedulingApiFix
 		// A worker that does not hold the claim is told so rather than given an error status.
 		_fixture.Authorizations.Grant(
 				OtherWorker, CoordinatorSecurityOperations.RenewClaim, SecurityObjectTypes.ExecutionCoordinator,
-				identifier: OtherWorker );
+				SchedulingApiFixture.Domain, identifier: OtherWorker );
 
 		using HttpClient other = _fixture.CreateClient( OtherWorker );
 
@@ -289,12 +376,17 @@ public class ExecutionCoordinatorEndpointsTests : IClassFixture<SchedulingApiFix
 	[Fact]
 	public async Task AbandoningAsAnotherWorkerIsForbidden()
 	{
+		// A real run: the grant is checked in the run's domain, and a run that does not exist has none.
+		( string run, string schedule ) = await ClaimFreshRunAsync();
+
 		using HttpClient client = _fixture.CreateClient( Worker );
 
 		HttpResponseMessage response = await client.PostAsync(
-				$"/executionCoordinator/JobRuns/some-run/abandonment?{CallerQuery( OtherWorker )}", null );
+				$"/executionCoordinator/JobRuns/{run}/abandonment?{CallerQuery( OtherWorker )}", null );
 
 		Assert.Equal( HttpStatusCode.Forbidden, response.StatusCode );
+
+		await DeleteScheduleAsync( schedule );
 	}
 
 	[Theory]
@@ -406,14 +498,18 @@ public class ExecutionCoordinatorEndpointsTests : IClassFixture<SchedulingApiFix
 	[Fact]
 	public async Task CompletionAsAnotherWorkerIsForbidden()
 	{
+		( string run, string schedule ) = await ClaimFreshRunAsync();
+
 		using HttpClient client = _fixture.CreateClient( Worker );
 
 		HttpResponseMessage response = await client.PostAsync(
-				$"/executionCoordinator/JobRuns/some-run/completion?{CallerQuery( OtherWorker )}",
+				$"/executionCoordinator/JobRuns/{run}/completion?{CallerQuery( OtherWorker )}",
 				SchedulingApiFixture.JsonContent(
 						new JobRunCompletion { Result = RunResults.Succeeded, Outcome = null } ) );
 
 		Assert.Equal( HttpStatusCode.Forbidden, response.StatusCode );
+
+		await DeleteScheduleAsync( schedule );
 	}
 
 	[Fact]

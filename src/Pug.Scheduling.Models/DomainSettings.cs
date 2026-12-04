@@ -7,7 +7,8 @@ namespace Pug.Scheduling.Models
 	// store and managed through ISchedulingAdministration. A null setting means the default below; a
 	// domain that was never configured has every setting null. The defaults are constants rather than
 	// host options because every host sharing a store must agree on them, as they must agree on the
-	// one clock. Issue #54 extends these settings with the domain's exclusions.
+	// one clock. A domain's exclusions from shared claims (DomainExclusion, issue #54) are stored apart,
+	// one row per exclusion.
 	[DataContract]
 	public record DomainSettings
 	{

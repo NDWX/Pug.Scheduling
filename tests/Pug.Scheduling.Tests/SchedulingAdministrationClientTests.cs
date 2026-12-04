@@ -105,4 +105,57 @@ public class SchedulingAdministrationClientTests : IClassFixture<SchedulingApiFi
 		Assert.Equal( 6, settings.MaximumInstances );
 		Assert.Null( ( await administration.GetDomainSettingsAsync( _domain ) ).MaximumInstances );
 	}
+
+	// == Exclusions (issue #54) ==
+
+	// Added, listed and removed through the client, a null job type meaning every job type; without the
+	// grant, NotAuthorized; a blank job type, ArgumentException naming it.
+	[Fact]
+	public async Task ExclusionsRoundTrip()
+	{
+		foreach( string operation in new[]
+				{
+					AdministrationSecurityOperations.GetDomainExclusions, AdministrationSecurityOperations.AddDomainExclusion,
+					AdministrationSecurityOperations.RemoveDomainExclusion
+				} )
+			_fixture.Authorizations.Grant( Administrator, operation, SecurityObjectTypes.SchedulingDomain, _domain );
+
+		ISchedulingAdministration administration = Client( Administrator );
+
+		await administration.AddDomainExclusionAsync( _domain, null );
+		await administration.AddDomainExclusionAsync( _domain, "report/monthly" );
+
+		DomainExclusion[] exclusions = ( await administration.GetDomainExclusionsAsync( _domain ) ).ToArray();
+
+		Assert.Equal( new[] { null, "report/monthly" }, exclusions.Select( exclusion => exclusion.JobType ) );
+		Assert.Contains( await administration.GetDomainExclusionsAsync(), exclusion => exclusion.Domain == _domain );
+
+		await administration.RemoveDomainExclusionAsync( _domain, "report/monthly" );
+
+		Assert.Null( Assert.Single( await administration.GetDomainExclusionsAsync( _domain ) ).JobType );
+
+		await Assert.ThrowsAsync<NotAuthorized>( () => Client( OtherUser ).AddDomainExclusionAsync( _domain, null ) );
+		await Assert.ThrowsAsync<NotAuthorized>( () => Client( OtherUser ).GetDomainExclusionsAsync( _domain ) );
+
+		Assert.Equal(
+				"jobType",
+				( await Assert.ThrowsAsync<ArgumentException>( () => administration.RemoveDomainExclusionAsync( _domain, " " ) ) )
+				.ParamName );
+
+		// An empty value is refused as in-process, never sent as an omitted one ("every job type" or
+		// "every domain"), and nothing changes.
+		Assert.Equal(
+				"jobType",
+				( await Assert.ThrowsAsync<ArgumentException>( () => administration.AddDomainExclusionAsync( _domain, "" ) ) )
+				.ParamName );
+		Assert.Equal(
+				"jobType",
+				( await Assert.ThrowsAsync<ArgumentException>( () => administration.RemoveDomainExclusionAsync( _domain, "" ) ) )
+				.ParamName );
+		Assert.Equal(
+				"domain",
+				( await Assert.ThrowsAsync<ArgumentException>( () => administration.GetDomainExclusionsAsync( "" ) ) ).ParamName );
+
+		Assert.Null( Assert.Single( await administration.GetDomainExclusionsAsync( _domain ) ).JobType );
+	}
 }

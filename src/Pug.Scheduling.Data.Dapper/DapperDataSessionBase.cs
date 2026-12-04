@@ -130,6 +130,15 @@ namespace Pug.Scheduling.Data.Dapper
 			public DateTime created { get; set; }
 		}
 
+		// Flat row shape of the domainExclusion table, with the listing's oldest due time.
+		private sealed class DomainExclusionRow
+		{
+			public string domain { get; set; } = null!;
+			public string? jobType { get; set; }
+			public ActionContext<Reference>? added { get; set; }
+			public DateTime? oldestDue { get; set; }
+		}
+
 		// Flat row shape of the domainSettings table.
 		private sealed class DomainSettingsRow
 		{
@@ -519,7 +528,7 @@ namespace Pug.Scheduling.Data.Dapper
 			return row is null ? null : ReadTimestamp( row.scheduledFor );
 		}
 
-		// The claim's pre-filter (see IDataSession.GetClaimDomainAsync), as conditions on occurrences.
+		// The claim's pre-filter (see IDataSession.GetHeldClaimDomainsAsync), as conditions on occurrences.
 		// RunningStatuses is written exactly as in the ixOccurrenceRunning index's predicate, so both
 		// providers match the index (SQLite only when the query repeats the term).
 		private static readonly string RunningStatuses =
@@ -538,68 +547,136 @@ namespace Pug.Scheduling.Data.Dapper
 			$"(select count(*) from occurrence r where r.schedule = o.schedule and r.status in {RunningStatuses}) < " +
 			"coalesce((select d.maximumInstances from domainSettings d where d.domain = o.domain), @defaultMaximumInstances)";
 
-		// The held candidates: running, and held by the caller or with a lapsed lease. The 'or' is read
-		// through the running statuses' partial index, which holds about one row per working worker,
-		// so it is no scan of the table on SQLite.
-		private static readonly string HeldCandidates =
-			$"o.status in {RunningStatuses} and (o.holder = @holder or o.leaseExpiry <= @now)";
+		// For an occurrence aliased o: no DomainExclusion covers it, by its domain and its job type (the
+		// occurrence's copy). Read through uxDomainExclusion, whose leading column is the domain.
+		private const string NotExcluded =
+			"not exists (select 1 from domainExclusion e where e.domain = o.domain and (e.jobType is null or e.jobType = o.jobType))";
+
+		// The held candidates: running, and held by the caller or with a lapsed lease; with exclusions
+		// applied (a shared claim), a lapsed one an exclusion covers is left to the domain's dedicated
+		// claims, while the caller's own is never left out (it may hold an unrecorded success to replay).
+		// The 'or' is read through the running statuses' partial index, which holds about one row per
+		// working worker, so it is no scan of the table on SQLite.
+		private static string HeldCandidates( bool applyExclusions ) =>
+			$"o.status in {RunningStatuses} and (o.holder = @holder or (o.leaseExpiry <= @now" +
+			( applyExclusions ? $" and {NotExcluded}))" : "))" );
 
 		// The due candidates, by ClaimRules.Decide's instance limit: an occurrence of a single-instance
 		// schedule when nothing of its schedule runs, one of a multi-instance schedule when fewer run than
 		// its domain's limit. The flag tested is the occurrence's copy (OccurrenceInfo.AllowMultipleInstances).
-		// The domain choice and the due read both use it, so a domain whose due work is all at its limit
-		// is never chosen: it would yield nothing and cost the claim a candidate.
-		private static readonly string DueCandidates =
+		// The due domains' read and the due candidate read both use it, so a domain whose due work is all at
+		// its limit is never offered: it would yield nothing. With exclusions applied, covered work is left
+		// out.
+		private static string DueCandidates( bool applyExclusions ) =>
 			$"o.status = '{OccurrenceStatuses.Pending}' and o.dueAt <= @now and " +
-			$"((not o.allowMultipleInstances and {NoRunningSibling}) or (o.allowMultipleInstances and {FewerRunningThanTheLimit}))";
+			$"((not o.allowMultipleInstances and {NoRunningSibling}) or (o.allowMultipleInstances and {FewerRunningThanTheLimit}))" +
+			( applyExclusions ? $" and {NotExcluded}" : string.Empty );
 
 		// The job-type filter and the exclusions are appended rather than written '@jobType is null or
 		// …': a null parameter carries no type, which Npgsql rejects, and the unfiltered read keeps the
 		// plain index plans. An empty exclusion list is left out (InList).
-		private string Filters( string? jobType, IReadOnlyCollection<string> excluded, string excludedColumn ) =>
+		private string Filters( string? jobType, IReadOnlyCollection<string> excluded ) =>
 			( jobType is null ? string.Empty : " and o.jobType = @jobType" ) +
-			( excluded.Count == 0 ? string.Empty : $" and not {InList( excludedColumn, "@excluded" )}" );
+			( excluded.Count == 0 ? string.Empty : $" and not {InList( "o.identifier", "@excluded" )}" );
 
-		public Task<string?> GetClaimDomainAsync( DateTime now, string holder, string? jobType, int defaultMaximumInstances,
-												IReadOnlyCollection<string> excludedDomains )
+		// The shape of a row of GetHeldClaimDomainsAsync: ownHeld is 1 or 0, which both providers return
+		// as an integer.
+		private sealed class ClaimDomainRow
 		{
-			// Two branches, each bounded on its own index: the held one on the running statuses' index
-			// (the caller's own first, then the oldest lapse), the due one on the PENDING partial index
-			// ordered by due time. The ordering is the claim's priority rule (IDataSession): the caller's
-			// own claim ranks first; otherwise the older of a lapse (by its expiry) and a due time wins.
-			// Postgres allows no locking clause with 'union', and this read locks nothing anyway.
-			string filters = Filters( jobType, excludedDomains, "o.domain" );
+			public string domain { get; set; } = null!;
+			public long ownHeld { get; set; }
+		}
 
-			return Connection.QueryFirstOrDefaultAsync<string?>(
-					$@"select domain from (
-							select * from (
-								select o.domain, case when o.holder = @holder then 0 else 1 end as rank, o.leaseExpiry as since
-								from occurrence o
-								where {HeldCandidates}{filters}
-								order by rank, o.leaseExpiry limit 1
-							) held
-							union all
-							select * from (
-								select o.domain, 1 as rank, o.dueAt as since
-								from occurrence o
-								where {DueCandidates}{filters}
-								order by o.dueAt limit 1
-							) due
-						) candidates
-						order by rank, since
-						limit 1;",
-					new { now, holder, jobType, defaultMaximumInstances, excluded = excludedDomains }
-				);
+		public async Task<IEnumerable<ClaimDomain>> GetHeldClaimDomainsAsync( DateTime now, string holder, string? jobType,
+																			bool applyExclusions )
+		{
+			string jobTypeFilter = jobType is null ? string.Empty : " and o.jobType = @jobType";
+
+			// The running statuses' small partial index (ixOccurrenceRunning), about one row per working
+			// worker.
+			IEnumerable<ClaimDomainRow> rows = await Connection.QueryAsync<ClaimDomainRow>(
+													$@"select o.domain, max(case when o.holder = @holder then 1 else 0 end) as ownHeld
+														from occurrence o
+														where {HeldCandidates( applyExclusions )}{jobTypeFilter}
+														group by o.domain;",
+													new { now, holder, jobType }
+												).ConfigureAwait( false );
+
+			return rows.Select( row => new ClaimDomain( row.domain, row.ownHeld != 0 ) ).ToList();
+		}
+
+		// The shape of a row of GetDueClaimDomainsAsync: fromFirst is 1 for a domain the scan reached after
+		// wrapping round to the first domain, 0 otherwise.
+		private sealed class DueClaimDomainRow
+		{
+			public string domain { get; set; } = null!;
+			public long fromFirst { get; set; }
+		}
+
+		public async Task<IEnumerable<(string Domain, bool FromFirst)>> GetDueClaimDomainsAsync(
+			DateTime now, string? jobType, int defaultMaximumInstances, bool applyExclusions, string? after, bool wrap,
+			int limit )
+		{
+			string jobTypeFilter = jobType is null ? string.Empty : " and o.jobType = @jobType";
+			string afterFilter = after is null ? string.Empty : " and o.domain > @after";
+
+			// The probe of one domain aliased p: does it hold a due candidate? A scalar subquery with 'limit
+			// 1' rather than 'exists': Postgres may turn an 'exists' into a semi join that reads every
+			// PENDING row of the domain (measured for #54, D33), and it never does that to a scalar
+			// subquery. It reads the same index by due time and stops at the first candidate.
+			string due = $@"(select 1 from occurrence o
+								where o.domain = p.domain and {DueCandidates( applyExclusions )}{jobTypeFilter}
+								limit 1) is not null";
+
+			// A loose index scan over the distinct domains of the PENDING partial index (ixOccurrenceDue,
+			// domain first): each recursive step moves to the next domain by one 'min' over the index, so it
+			// reads one entry per domain rather than every PENDING row. The first 'min' and the step are
+			// written alike, as scalar subqueries, because SQLite allows no 'limit' in a compound select's
+			// member. fromAfter scans from after; fromFirst, only with wrap, from the first domain.
+			string Step( string name, string filter ) =>
+				$@"{name}(domain) as (
+						select (select min(o.domain) from occurrence o where o.status = '{OccurrenceStatuses.Pending}'{filter})
+						union all
+						select (select min(o.domain) from occurrence o
+								where o.status = '{OccurrenceStatuses.Pending}' and o.domain > s.domain)
+						from {name} s
+						where s.domain is not null
+					)";
+
+			string fromFirstScan = !wrap || after is null
+								? string.Empty
+								: $@"
+									union all
+									select p.domain, 1 as fromFirst from fromFirst p where p.domain is not null and {due}";
+
+			// What bounds it: both providers produce a recursive query's rows one step at a time, as the
+			// outer query asks for them (Postgres's CTE scans and Append, SQLite's co-routines and compound
+			// select), and the outer 'limit' stops asking once limit domains qualified. So the scan from the
+			// first domain is read only when the scan from after ended first, and one read visits the
+			// domains up to the limit-th with due work, never every tenant at once. The rows come in the
+			// order the scans step, each ascending in the store's collation, the domains after after first;
+			// the caller continues the next window from the last one. An 'order by' would make the outer
+			// query read every scan whole first.
+			IEnumerable<DueClaimDomainRow> rows = await Connection.QueryAsync<DueClaimDomainRow>(
+													$@"with recursive {Step( "fromAfter", afterFilter )}{( fromFirstScan.Length == 0 ? string.Empty : ", " + Step( "fromFirst", string.Empty ) )}
+														select domain, fromFirst from (
+															select p.domain, 0 as fromFirst from fromAfter p where p.domain is not null and {due}{fromFirstScan}
+														) dueDomain
+														limit @limit;",
+													new { now, jobType, defaultMaximumInstances, after, limit }
+												).ConfigureAwait( false );
+
+			return rows.Select( row => ( row.domain, row.fromFirst != 0 ) ).ToList();
 		}
 
 		public async Task<OccurrenceInfo?> GetHeldClaimCandidateAsync( string domain, DateTime now, string holder,
-																		string? jobType, IReadOnlyCollection<string> excluded,
-																		RowLock rowLock )
+																		string? jobType, bool applyExclusions,
+																		IReadOnlyCollection<string> excluded, RowLock rowLock )
 		{
 			// The priority rule (IDataSession): the caller's own claim first, then the oldest lapse.
 			OccurrenceRow? row = await Connection.QueryFirstOrDefaultAsync<OccurrenceRow?>(
 										$@"select {OccurrenceColumns} from occurrence o
-											where o.domain = @domain and {HeldCandidates}{Filters( jobType, excluded, "o.identifier" )}
+											where o.domain = @domain and {HeldCandidates( applyExclusions )}{Filters( jobType, excluded )}
 											order by case when o.holder = @holder then 0 else 1 end, o.leaseExpiry
 											limit 1{LockClause( rowLock )};",
 										new { domain, now, holder, jobType, excluded }
@@ -609,14 +686,14 @@ namespace Pug.Scheduling.Data.Dapper
 		}
 
 		public async Task<OccurrenceInfo?> GetDueClaimCandidateAsync( string domain, DateTime now, string? jobType,
-																	int defaultMaximumInstances,
+																	int defaultMaximumInstances, bool applyExclusions,
 																	IReadOnlyCollection<string> excluded, RowLock rowLock )
 		{
 			// The priority rule (IDataSession): oldest due time first; a MANUAL occurrence has no
 			// priority of its own.
 			OccurrenceRow? row = await Connection.QueryFirstOrDefaultAsync<OccurrenceRow?>(
 										$@"select {OccurrenceColumns} from occurrence o
-											where o.domain = @domain and {DueCandidates}{Filters( jobType, excluded, "o.identifier" )}
+											where o.domain = @domain and {DueCandidates( applyExclusions )}{Filters( jobType, excluded )}
 											order by o.dueAt
 											limit 1{LockClause( rowLock )};",
 										new { domain, now, jobType, defaultMaximumInstances, excluded }
@@ -840,6 +917,70 @@ namespace Pug.Scheduling.Data.Dapper
 						maximumResumeOccurrences = settings.MaximumResumeOccurrences,
 						lastUpdate = settings.LastUpdate
 					}
+				);
+		}
+
+		// == Domain exclusions ==
+
+		public async Task<IEnumerable<DomainExclusion>> GetDomainExclusionsAsync( string? domain, DateTime? dueBy )
+		{
+			string filter = domain is null ? string.Empty : " where e.domain = @domain";
+
+			// Each exclusion's oldest due time is read from the PENDING partial index ixOccurrenceDue
+			// (domain, dueAt), in due-time order, stopping at the first row whose job type the exclusion
+			// covers: an administrator's listing, not a claim's path. Like the claim's reads, the subquery
+			// mirrors a rule (see IDataSession.GetDomainExclusionsAsync): the exclusion's coverage, its
+			// domain and its job type or every one, which ClaimRules.Decide decides for the claim. It
+			// decides nothing here; the value is only shown. It is read as a column of a row, as
+			// GetLatestScheduledForAsync reads a time, never as a scalar: SQLite returns a time as text,
+			// which the row mapping converts. Exclusions are few, so the listing reads them all.
+			string oldestDue = dueBy is null
+									? "null"
+									: $@"(select o.dueAt from occurrence o
+											where o.status = '{OccurrenceStatuses.Pending}' and o.domain = e.domain and o.dueAt <= @dueBy
+												and (e.jobType is null or o.jobType = e.jobType)
+											order by o.dueAt limit 1)";
+
+			IEnumerable<DomainExclusionRow> rows = await Connection.QueryAsync<DomainExclusionRow>(
+														$@"select e.domain, e.jobType, e.added, {oldestDue} as oldestDue
+															from domainExclusion e{filter}
+															order by e.domain, coalesce(e.jobType, '');",
+														new { domain, dueBy }
+													).ConfigureAwait( false );
+
+			return rows.Select(
+							row => new DomainExclusion
+							{
+								Domain = row.domain,
+								JobType = row.jobType,
+								Added = row.added,
+								OldestDue = ReadTimestamp( row.oldestDue )
+							} )
+						.ToList();
+		}
+
+		public Task InsertDomainExclusionAsync( DomainExclusion exclusion )
+		{
+			// One statement on both providers (Postgres, and SQLite 3.24 and later): the unique index on
+			// (domain, coalesce(jobType, '')) (uxDomainExclusion) refuses a second exclusion of the same
+			// job type, or a second of every job type, and 'do nothing' keeps the first, so two first
+			// adds of one exclusion cannot both insert.
+			return Connection.ExecuteAsync(
+					@"insert into domainExclusion(domain, jobType, added) values(@domain, @jobType, @added)
+						on conflict do nothing;",
+					new { domain = exclusion.Domain, jobType = exclusion.JobType, added = exclusion.Added }
+				);
+		}
+
+		public Task DeleteDomainExclusionAsync( string domain, string? jobType )
+		{
+			// 'jobType = @jobType' never matches a null jobType, and a null parameter carries no type,
+			// which Npgsql rejects: the exclusion of every job type is addressed by its own predicate.
+			string jobTypeMatch = jobType is null ? "jobType is null" : "jobType = @jobType";
+
+			return Connection.ExecuteAsync(
+					$"delete from domainExclusion where domain = @domain and {jobTypeMatch};",
+					new { domain, jobType }
 				);
 		}
 	}

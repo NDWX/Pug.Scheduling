@@ -32,7 +32,7 @@ public class SchedulerWorkerTests
 			new( TaskCreationOptions.RunContinuationsAsynchronously );
 
 		// The caller identity of the claim that handed out the job.
-		public (string Claimant, int Worker, string? JobType)? ClaimedBy { get; private set; }
+		public (string Claimant, int Worker, string? JobType, string? Domain)? ClaimedBy { get; private set; }
 
 		public (string Claimant, int Worker)? ReportedBy { get; private set; }
 
@@ -103,7 +103,7 @@ public class SchedulerWorkerTests
 			}
 		}
 
-		public Task<ClaimedJob?> ClaimDueJobAsync( string claimant, int worker, string? jobType )
+		public Task<ClaimedJob?> ClaimDueJobAsync( string claimant, int worker, string? jobType, string? domain )
 		{
 			ClaimTimes.Enqueue( Stopwatch.GetTimestamp() );
 
@@ -119,7 +119,7 @@ public class SchedulerWorkerTests
 
 				if( job is not null )
 				{
-					ClaimedBy = ( claimant, worker, jobType );
+					ClaimedBy = ( claimant, worker, jobType, domain );
 					Volatile.Write( ref _offered, job );
 				}
 
@@ -307,7 +307,7 @@ public class SchedulerWorkerTests
 		Assert.True( outcome.Successful );
 
 		// A lone worker claims any job type as worker 1 of its claimant, and reports as the same.
-		Assert.Equal( ( "test-worker", 1, (string?)null ), coordinator.ClaimedBy );
+		Assert.Equal( ( "test-worker", 1, (string?)null, (string?)null ), coordinator.ClaimedBy );
 		Assert.Equal( ( "test-worker", 1 ), coordinator.ReportedBy );
 
 		Assert.Equal( 1, handler.Disposals );
@@ -1025,9 +1025,23 @@ public class SchedulerWorkerTests
 				},
 				number: 3 );
 
-		Assert.Equal( ( "report-workers", 3, (string?)"test" ), coordinator.ClaimedBy );
+		Assert.Equal( ( "report-workers", 3, (string?)"test", (string?)null ), coordinator.ClaimedBy );
 		Assert.Equal( ( "report-workers", 3 ), coordinator.RenewedBy );
 		Assert.Equal( ( "report-workers", 3 ), coordinator.ReportedBy );
+	}
+
+	// A dedicated worker group names its domain on every claim (issue #54).
+	[Fact]
+	public async Task ADedicatedWorkerClaimsInItsDomain()
+	{
+		FakeCoordinator coordinator = new( NewJob() );
+
+		await RunWorkerAsync(
+				coordinator, Registry( Succeeding() ),
+				new WorkerOptions { Claimant = "tenant-1-workers", Domain = "tenant-1", PollInterval = TimeSpan.FromMilliseconds( 50 ) },
+				number: 2 );
+
+		Assert.Equal( ( "tenant-1-workers", 2, (string?)null, (string?)"tenant-1" ), coordinator.ClaimedBy );
 	}
 
 	[Fact]
@@ -1043,11 +1057,23 @@ public class SchedulerWorkerTests
 		Assert.Equal( "report-workers", info.Claimant );
 		Assert.Equal( 7, info.Worker );
 		Assert.Equal( "report", info.JobType );
+		Assert.Null( info.Domain );
 		Assert.Equal( 7, worker.Number );
 		Assert.False( info.Paused );
 		Assert.Null( info.LastPoll );
 		Assert.Equal( 0, info.ActiveJobs );
 		Assert.Equal( 0, info.DetachedJobs );
+	}
+
+	[Fact]
+	public void InfoReportsADedicatedWorkersDomain()
+	{
+		using SchedulerWorker worker = NewWorker(
+				new FakeCoordinator( NewJob() ), Registry( new DelegateJobHandler( ( _, _, _ ) => null! ) ),
+				new WorkerOptions { Claimant = "tenant-1-workers", Domain = "tenant-1" },
+				1 );
+
+		Assert.Equal( "tenant-1", worker.GetInfo().Domain );
 	}
 
 	[Fact]
@@ -1111,6 +1137,7 @@ public class SchedulerWorkerTests
 		Assert.Equal( Environment.MachineName, options.Claimant );
 		Assert.Equal( 1, options.Workers );
 		Assert.Null( options.JobType );
+		Assert.Null( options.Domain );
 		Assert.Equal( TimeSpan.FromSeconds( 10 ), options.CancellationGrace );
 		Assert.Equal( 2, options.MaxDetachedHandlers );
 		Assert.Equal( TimeSpan.FromSeconds( 5 ), options.AbandonTimeout );
@@ -1140,9 +1167,11 @@ public class SchedulerWorkerTests
 	[InlineData( "host", -2, null, nameof(WorkerOptions.Workers) )]
 	[InlineData( "host", 1, "", nameof(WorkerOptions.JobType) )]
 	[InlineData( "host", 1, " ", nameof(WorkerOptions.JobType) )]
-	public void InvalidOptionsAreRejected( string? claimant, int workers, string? jobType, string property )
+	[InlineData( "host", 1, null, nameof(WorkerOptions.Domain), "" )]
+	[InlineData( "host", 1, null, nameof(WorkerOptions.Domain), " " )]
+	public void InvalidOptionsAreRejected( string? claimant, int workers, string? jobType, string property, string? domain = null )
 	{
-		WorkerOptions options = new() { Claimant = claimant!, Workers = workers, JobType = jobType! };
+		WorkerOptions options = new() { Claimant = claimant!, Workers = workers, JobType = jobType!, Domain = domain! };
 
 		ArgumentException exception = Assert.Throws<ArgumentException>( options.Validate );
 

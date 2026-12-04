@@ -6,8 +6,8 @@ namespace Pug.Scheduling
 	internal enum ClaimAction
 	{
 		// Nothing: the occurrence no longer qualifies (not due, not claimable in its status, its
-		// schedule of another job type, the schedule's instance limit reached, or a live claim held by
-		// another worker).
+		// schedule of another job type, the schedule's instance limit reached, a live claim held by
+		// another worker, or, for a shared claim, excluded from shared claims).
 		PassOver,
 
 		// Claim again an IN_PROGRESS occurrence the claiming worker holds: the same claimant and
@@ -52,8 +52,9 @@ namespace Pug.Scheduling
 
 	// The claim's rule (docs/design/occurrences.md, sections 6 and 9). A pure function of the
 	// candidate occurrence and its schedule as locked, the schedule's live occurrences read under that
-	// lock, the domain's instance limit, and the time read after locking. The claim's SQL (IDataSession.GetClaimDomainAsync and
-	// the candidate reads) is a coarse pre-filter mirroring it.
+	// lock, the domain's instance limit and exclusions, and the time read after locking. The claim's SQL
+	// (IDataSession.GetHeldClaimDomainsAsync, GetDueClaimDomainsAsync and the candidate reads) is a
+	// coarse pre-filter mirroring it.
 	internal static class ClaimRules
 	{
 		private static readonly ClaimDecision PassOver = new( ClaimAction.PassOver );
@@ -61,9 +62,12 @@ namespace Pug.Scheduling
 		// jobType is the claim's job-type filter (null for any); holder is the claiming worker,
 		// "{claimant}/{worker}"; maximumInstances is the domain's effective
 		// DomainSettings.MaximumInstances, which applies when the schedule allows multiple instances.
+		// exclusions are the domain's DomainExclusions for a shared claim, and empty for a dedicated
+		// one, which exclusions do not concern.
 		public static ClaimDecision Decide( OccurrenceInfo candidate, ScheduleInfo schedule,
 											IReadOnlyCollection<OccurrenceInfo> live, string jobType, string holder,
-											int maximumInstances, DateTime now )
+											int maximumInstances, IReadOnlyCollection<DomainExclusion> exclusions,
+											DateTime now )
 		{
 			ScheduleDefinition definition = schedule.Definition;
 
@@ -75,12 +79,22 @@ namespace Pug.Scheduling
 			if( jobType is not null && definition.JobType != jobType )
 				return PassOver;
 
+			ExecutionLease lease = candidate.Lease;
+
+			// An exclusion leaves the domain's work of its job type (or of every job type) to the domain's
+			// dedicated claims, judged by the schedule's job type as locked, like the filter above. The
+			// caller's own running occurrence is the exception: it is re-taken or finished whatever the
+			// exclusions, since the worker may hold an unrecorded success of it to replay (D29).
+			bool ownHeld = OccurrenceStatuses.Running.Contains( candidate.Status ) && lease?.ClaimedBy == holder;
+
+			if( !ownHeld && exclusions.Any( exclusion => exclusion.Domain == definition.Domain &&
+														( exclusion.JobType is null || exclusion.JobType == definition.JobType ) ) )
+				return PassOver;
+
 			RetryPolicy retry = definition.RetryPolicy;
 
 			if( candidate.Status == OccurrenceStatuses.InProgress )
 			{
-				ExecutionLease lease = candidate.Lease;
-
 				if( lease?.ClaimedBy == holder )
 					// One re-take beyond the limit (at Attempt == MaximumAttempts): the restarted worker
 					// may hold an unrecorded success to replay (D29), or a failure to report. Any later
@@ -100,8 +114,6 @@ namespace Pug.Scheduling
 
 			if( candidate.Status == OccurrenceStatuses.Pausing || candidate.Status == OccurrenceStatuses.Cancelling )
 			{
-				ExecutionLease lease = candidate.Lease;
-
 				// The holder restarted, or its claim lapsed: the run is over either way.
 				return lease is null || lease.ClaimedBy == holder || lease.Expiry <= now
 							? new ClaimDecision( ClaimAction.Finish )

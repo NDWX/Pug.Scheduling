@@ -449,6 +449,13 @@ swallows a failed completion report" above is history.
 (`Scheduler` is unaffected and still requires a principal — it derives schedule `Owner` and audit
 contexts from it.)
 
+**Amended (#54, D33):** the grants are qualified by the domain as well as by the claimant:
+`{ Domain, Type = EXECUTION_COORDINATOR, Identifier = claimant }`
+(`ResourceQualifiers.ExecutionCoordinator( claimant, domain )`). The domain is a dedicated claim's
+domain, each domain a shared claim tries, or the run's domain for a renewal, release or report, read
+in a read unit before the transition's write unit. "Grants are qualified by the claimant alone" above
+is history.
+
 ## D17 — API clients
 
 `Pug.Scheduling.Client` implements **both** facades over the 1e routes: `SchedulerClient`
@@ -629,6 +636,14 @@ Trade-offs of leaving Serializable:
   `TransactionScope`. A host that wrapped `RegisterAsync` in a transaction of its own no longer has
   the registration enlisted in it (Postgres; SQLite never enlisted).
 
+**Amended (#54, D33):** a group may name a `WorkerOptions.Domain`, which makes it a dedicated group
+(its claims take that domain's work only); without one it is a shared group, offered the domains in
+turn. `WorkerInfo` gains `Domain`, and the worker's log lines name the domain, or `shared`. Restart
+takeover still holds: a shared claim tries the domains where its worker holds a running occurrence
+first, and a dedicated group's worker re-takes its own occurrence in its domain. A worker moved from
+one domain to another under the same claimant and number no longer reaches the occurrence it held
+in the old domain; that occurrence lapses and is put back.
+
 ## D23 — Execution state on the schedule row; every transition is lock, decide, write (#10; supersedes D6 and D21)
 
 The coordinator's bugs (#7, #8, #9, F1, F3, the PR #6 patches) shared two causes. A running schedule
@@ -717,6 +732,11 @@ locked` and then locks its schedule with `RowLock.SkipLocked`, so it never waits
 the occurrence; release and report lock the schedule, then the occurrence. `GetScheduleByActiveRunAsync`,
 `GetDueCandidatesAsync`, `SetExecutionAsync`, `SetOccurrenceStateAsync`, `SetRunRequestedAsync`,
 `SetRunClaimantAsync`, `OccurrenceState`, `CompletionRules` and `RepairExecutionAsync` are gone.
+
+**Amended (#54, D33):** the coordinator's grants are qualified by domain. A shared claim checks
+`CLAIM_JOBS` once per domain it tries, outside every unit of work, so the security provider is never
+called under a row lock; renewal, release and report read the run's domain in a read unit before
+their write unit. The claim's lock modes are unchanged: `SkipLocked` in the claim alone.
 
 ## D24 — SQLite self-enlistment, UnitsOfWork, row locks, shared session base (#10; partly supersedes D22)
 
@@ -1133,6 +1153,17 @@ keep their earlier meaning until stage 2; schedules cannot be disabled yet (`ena
 - the known cost "concluded occurrences accumulate until stage 3's retention" is resolved by the
   opt-in retention (D32).
 
+**Amended (#54, D33):**
+- the claim's choice of domain ("the domain of the oldest claimable work") is replaced: a dedicated
+  claim works in its own domain; a shared claim reads the domains with claimable work in windows from
+  the rotation's cursor (`GetHeldClaimDomainsAsync` and `GetDueClaimDomainsAsync`, which replace
+  `GetClaimDomainAsync`) and tries them in `RotationRules` order. The priority rule within a domain (own-held, then the oldest lapse, then due time) is
+  unchanged;
+- a candidate read that finds nothing no longer uses one of the claim's `ClaimCandidates` attempts;
+- `ixOccurrenceOldestDue`, the stage-1 domain choice's index, is dropped, and "the domain choice reads
+  `ixOccurrenceInProgress` and `ixOccurrenceOldestDue`" under "Verified plans" is history (D33 has the
+  new plans).
+
 ## D31 — The management actions on occurrence rows (#53, stage 2)
 
 Stage 2 gives pause, resume, delete and the new enable and disable the behaviour of
@@ -1372,6 +1403,218 @@ schedules' own retention period and the separate administration facade (marked b
   walks `ixOccurrenceSchedule` in schedule order with `ended` as a filter; acceptable for a
   background sweep.
 
+**Amended (#54, D33):** the pre-filter's instance limit and running-sibling checks are shared by the new
+domain reads (`GetHeldClaimDomainsAsync`, `GetDueClaimDomainsAsync`), which replace the domain choice;
+"the domain choice on
+`ixOccurrenceOldestDue`" under "Verified plans" is history. A shared claim's reads also leave out work a
+`DomainExclusion` covers. The exclusions are not part of `domainSettings`, as section 17 of the
+occurrence design had planned: they live in their own table.
+
+## D33 — Claims partitioned by domain (#54)
+
+A schedule's domain is, in practice, a tenant. Until #54 the claim chose the domain of the oldest
+claimable work, so one tenant's backlog held every claim until it was cleared, every coordinator
+competed for the same rows, and a tenant could not run worker hosts that claim only its own work.
+Design: `docs/design/domain-partitioned-claims.md` (its section 14 records the resolutions). The user
+decided the grants' qualifier and the "any domain" grant, the domain read before renew, release and
+report, the exclusion listing's `OldestDue`, and that a shared claim is never refused for missing
+grants (marked below); the approved plan decided the rest, open to objection at review (marked "plan
+decision"). A review of the first implementation added the windows of the rotation, the cap of the
+missing-grant log, and the refusal of empty exclusion query values (marked "review").
+
+- **The claim contract.** `IExecutionCoordinator.ClaimDueJobAsync( claimant, worker, jobType, domain )`,
+  `JobRunClaimRequest.Domain` (the endpoint maps an empty one to null), `WorkerOptions.Domain` (null,
+  or not blank) and `WorkerInfo.Domain`. A blank domain is an `ArgumentException`. The client and the
+  worker pass it; the worker's log lines name it, or `shared`.
+- **A dedicated claim** (a domain named) checks `CLAIM_JOBS` in its domain once, and is refused
+  (`NotAuthorized`) without it. It then runs the per-domain attempts of D30 in that domain only: no
+  domain list, no cursor, no exclusions.
+- **A shared claim** (no domain named) reads, in one read unit, the domains of the running occurrences
+  the caller holds or whose lease lapsed (`IDataSession.GetHeldClaimDomainsAsync`, the running
+  statuses' small index, with whether the caller holds one there) and the first **window** of the
+  domains with due work (review): at most `ClaimCandidates` of them, from the rotation's cursor on,
+  wrapping round to the first domain within the same statement when the domains after the cursor end
+  first (`GetDueClaimDomainsAsync( …, after, wrap, limit )`). A first version read the wrapped part with
+  a second statement or unit; with one busy tenant the cursor usually sits on the last domain with work,
+  so every poll paid for it, which cost about a fifth of the throughput in the measurement. It tries the domains it knows in the order
+  `RotationRules.Next( domains, cursor, tried )` gives:
+  - the domains where the caller holds a running occurrence first, so a restarted worker re-takes its
+    own work at once (D20). Choosing one is no turn of the rotation: the cursor stays;
+  - then the rotation: the first untried domain after the cursor, wrapping round. Domains are ordered
+    by ordinal comparison in C#, not by the database's collation.
+  For each domain it checks `CLAIM_JOBS` outside any unit of work (the security provider is never
+  called under a row lock), then runs the held-then-due attempts of D30 in it. A domain that yields
+  no job is left for the next. When every known domain was tried, it reads the next window from the
+  last domain the previous one returned, wrapping round to the first domain at the end, until it has
+  gone round once. So no claim reads every tenant at once (every recurring schedule keeps a future
+  PENDING head, so every tenant is in the PENDING index), and a claim still reaches a domain with work
+  it may take further on, unless its attempts run out. A window reads the domains from its start in
+  the store's collation, while `RotationRules` orders the domains it knows ordinally: under a
+  non-ordinal collation the order across windows can differ slightly from ordinal, which changes the
+  order domains are offered in, never whether they are reached.
+- **A shared claim is never refused for missing grants** (user decision). A domain the claimant is not
+  granted is skipped and logged, and the claim answers no job (null) even when every domain it tried
+  was ungranted. A claimant granted nowhere therefore shows only through the missing-grant Errors,
+  never as `WorkerInfo.Fault = CLAIM_REFUSED`, and its worker keeps polling every `PollInterval`. A
+  dedicated claim is still refused (`NotAuthorized`) when its one domain is not granted.
+- **The cursor** (plan decision: a rotation per coordinator instance is fair enough) is a field of the
+  coordinator, a singleton: one entry per job-type filter of shared claims (the empty string for any
+  job type), holding the last domain the rotation offered. It is read and moved under a `lock` around
+  the pure `RotationRules.Next` only, and moved when its domain is offered, before the claim tries it,
+  so concurrent claims are offered different domains. Each instance rotates on its own; a restart
+  starts afresh. Every instance cycles through every domain with work, so no domain starves; a stored
+  "last served" time per domain stays in reserve.
+- **Attempts** (plan decision, amended by review): a domain refused for lack of a grant and a candidate
+  read that finds nothing use none of the claim's `ClaimCandidates` attempts. A candidate examined, a
+  failed attempt, and every window read after the first use one, so a claim that finds no work it may
+  take (a caller granted nowhere, or a long run of refused domains) reads a bounded number of windows
+  and calls the security provider for a bounded number of domains.
+- **The missing-grant log** (plan decision): a shared claim that skips a domain for a missing
+  `CLAIM_JOBS` logs an Error once per (claimant, domain), naming both and the grant, then Debug while it
+  stays missing, and Information when a claim finds it granted again. The pairs are kept in a
+  `ConcurrentDictionary`, **capped** (review) at `ExecutionCoordinator.MissingGrantLogCapacity`
+  (10,000): the claimant is the caller's to name, so a remote caller naming ever new claimants could
+  otherwise grow it without bound. Once full, one Error says further missing grants are logged at Debug
+  until an entry is removed (a grant appearing); concurrent claims may each add one entry past the
+  count's check, so it may exceed the cap by the claims in flight.
+- **Exclusions.** A `domainExclusion( domain, jobType, added )` row (a null `jobType`: every job type;
+  `added`: an `ActionContext` as JSON) leaves the domain's work of that job type to its dedicated
+  claims. It is not a permission. The unique expression index `uxDomainExclusion ( domain, coalesce(
+  jobType, '' ) )` keeps one exclusion per job type and one of every job type; adding is `insert … on
+  conflict do nothing`, so it is idempotent and keeps the first record.
+  - **In the claim:** the domain reads and both candidate reads apply the exclusions to shared claims
+    only (`applyExclusions`), as a pre-filter by the occurrence's job-type copy, and never to the
+    caller's own running occurrence. The rule decides: a shared claim reads its domain's exclusions
+    inside its unit, as a plain read like the settings, and `ClaimRules.Decide` passes over work an
+    exclusion covers, judged by the schedule's job type as locked.
+  - **A shared worker re-takes its own held occurrence in an excluded domain** (plan decision): the
+    replay of an unrecorded success (D29) depends on that re-take. A lapsed claim of another worker in
+    an excluded domain is left to the domain's dedicated claims. Grants are checked on a re-take as on
+    any claim.
+  - **Management** on `ISchedulingAdministration`: `GetDomainExclusionsAsync( domain = null )`,
+    `AddDomainExclusionAsync( domain, jobType )`, `RemoveDomainExclusionAsync( domain, jobType )`, both
+    writes idempotent; the security operations `GET_DOMAIN_EXCLUSIONS`, `ADD_DOMAIN_EXCLUSION` and
+    `REMOVE_DOMAIN_EXCLUSION` on `SCHEDULING_DOMAIN`, qualified by the domain, no owner rule. Without a
+    domain, the listing reads every exclusion in one read unit and keeps the domains the caller is
+    granted, each checked once after the unit ended. The job type is not checked against the registry
+    (plan decision), so an exclusion may precede its job type. Routes: `GET`, `PUT` and `DELETE
+    {base}/exclusions?domain=&jobType=` (an omitted job type: every job type; the domain is optional on
+    `GET`); client methods on `SchedulingAdministrationClient`. Only an omitted value means "every job
+    type" or "every domain" (review): an empty one reaches the facade as it is and is refused (400,
+    `ArgumentException` through the client), as in-process, rather than widening the exclusion. The
+    claim's `JobType` and `Domain` keep mapping an empty value to null, as they did before.
+  - **Visibility** (user decision): each listed exclusion carries `OldestDue`, the due time of the
+    oldest due PENDING occurrence it covers, read at the scheduling clock's time in the listing's unit.
+    Excluded work that no dedicated group claims is never claimed; the docs warn of it, and an old
+    `OldestDue` shows it.
+- **Grants** (user decision). `CLAIM_JOBS`, `RENEW_CLAIM`, `ABANDON_CLAIM` and `REPORT_COMPLETION` are
+  checked on `{ Domain, Type = EXECUTION_COORDINATOR, Identifier = claimant }`
+  (`ResourceQualifiers.ExecutionCoordinator( claimant, domain )`). A dedicated host is granted per
+  domain, on the full qualifier (domain, `EXECUTION_COORDINATOR`, claimant). A shared host's grant for
+  any domain is the security provider's to express. Pug.Authorized falls back from the exact object
+  (domain, type, identifier) to the type in the domain (domain, type, no identifier), then to the
+  operation in the domain on no type (domain, no type, no identifier), which lets a host act as **every
+  claimant in that domain**, and last to the operation on no object, which covers **every domain and
+  every claimant**: that last is the shared host's grant (documented in the README and the host and
+  workers skills). Renew, release and report read the run's domain in a read unit of
+  their own, check the grant, then run their unchanged write unit (user decision); a domain never
+  changes, so reading it outside the transition's lock is safe. A run that does not exist has no
+  domain and is answered as before (not held, or `UnknownRunException`) without a check. Accepted
+  consequence (review): a caller with no grant can tell an existing run identifier from an unknown one.
+  The behaviour is kept because the worker's handling of "not held" depends on it, and run identifiers
+  are random. An in-process
+  caller (no principal) is not checked and pays no extra read.
+- **Storage.** `IDataSession.GetHeldClaimDomainsAsync( now, holder, jobType, applyExclusions )` and
+  `GetDueClaimDomainsAsync( now, jobType, defaultMaximumInstances, applyExclusions, after, wrap, limit )`
+  replace stage 1's `GetClaimDomainAsync`. The held read uses `ixOccurrenceRunning`. The due read walks
+  the distinct domains of `ixOccurrenceDue` from `after`, and with `wrap`, in a second scan joined by
+  `union all`, from the first domain (its rows marked `FromFirst`), each with a recursive loose index
+  scan (one
+  `min( domain )` step per domain, written as scalar subqueries because SQLite allows no `limit` in a
+  compound member) and probes each for one due candidate, so D32's instance-limit pre-filter is kept.
+  The probe is a scalar subquery with `limit 1`, not `exists`, which Postgres may turn into a semi join
+  reading every PENDING row of the domain (found by the measurement, below). Both providers produce a
+  recursive query's rows as the outer query asks for them, and the outer `limit` stops asking at the
+  limit-th domain with due work, so one read visits the domains from `after` to that one, and the scan
+  from the first domain runs only when the first scan ended early (checked on both providers with 300
+  domains: 99 steps to reach the second qualifying domain after `t000`, the wrapped scan never executed;
+  from `t250`, 49 steps to the end, then 50 from the first domain). The rows come in the
+  recursion's order, ascending in the store's collation, which the next window continues from; an
+  `order by` would make the outer query read the whole recursion first. The candidate reads take `applyExclusions`. New primitives:
+  `GetDomainExclusionsAsync( domain?, dueBy? )` (`OldestDue` only with `dueBy`, so the claim's plain read
+  computes none), `InsertDomainExclusionAsync`, `DeleteDomainExclusionAsync( domain, jobType? )` (the
+  `is null` or `= @jobType` form chosen in C#). The new script of version 1 on both providers,
+  `Schedule store, #54: domain exclusions`, creates the table and drops `ixOccurrenceOldestDue`, which
+  had no other reader. The listing's `OldestDue` subquery is the store's second query mirroring a rule,
+  beside the claim's reads: it states the exclusion's coverage that `ClaimRules.Decide` decides
+  (documented on `IDataSession.GetDomainExclusionsAsync` and in its SQL).
+- **Verified plans** (Postgres 17 generic plans, 2,000 schedules × 50 occurrences over 20 domains, two exclusions; SQLite
+  `EXPLAIN QUERY PLAN`): the held domains' read uses `ixOccurrenceRunning`; the due domains' first
+  `min( domain )` and each step are one-row index-only scans of a PENDING partial index (`domain > ?`);
+  each domain's probe is a `limit 1` scan of `ixOccurrenceDue` (or `ixOccurrenceJobTypeDue` with a
+  job-type filter) by due time, with the running-sibling checks as `ixOccurrenceSchedule` index-only probes, the
+  domain's limit a `domainSettings` lookup and the exclusions a `domainExclusion` lookup by domain
+  (`uxDomainExclusion` on SQLite; a sequential scan of the few rows on Postgres). The candidate reads keep
+  D32's plans under `LockRows` with `limit 1`, plus the exclusion lookup. The listing's `OldestDue` is a
+  `limit 1` scan of `ixOccurrenceDue`. On SQLite, `insert … on conflict do nothing` with no conflict
+  target honours the expression index: a second add keeps the first row.
+- **Measurement** (the method of #14, PR #25: a throwaway harness, not committed, on Postgres 17 in Testcontainers
+  with the database clock; N coordinator instances claim back to back, each claim as a worker number of
+  its own, runs left active, until every claimable occurrence is claimed; median of 3 runs). Workload: 20
+  domains, `tenant-00` with 2,000 occurrences due 2 h ago, the 19 others with 5 each due 1 min ago.
+  "Empty before the last" counts claims that returned no job while claimable work remained; "small
+  domains served by" is the claim at which the last of the 19 small domains was first served.
+
+  | version | N | claims/s | p50 / p95 ms | empty before the last | small domains served by claim |
+  |---|---|---|---|---|---|
+  | 74b049a | 1 | 58 | 9.2 / 32.9 | 0 | 2,019 |
+  | 74b049a | 4 | 125 | 33.9 / 52.4 | 0 | 2,073 |
+  | 74b049a | 8 | 150 | 54.7 / 74.0 | 0 | 2,091 |
+  | 74b049a | 16 | 147 | 105.1 / 174.1 | 4 | 2,091 |
+  | 74b049a | 32 | 139 | 214.5 / 393.4 | 14 | 2,091 |
+  | #54 | 1 | 103 | 9.4 / 12.0 | 0 | 20 |
+  | #54 | 8 | 428 | 18.2 / 23.8 | 2 | 99 |
+  | #54 | 32 | 405 | 71.5 / 130.3 | 8 | 123 |
+
+  The #54 rows are the final implementation, with the windows of the review. Before the review, with
+  one statement reading the held and the due domains together and no windows, the branch measured 123,
+  509 and 475 claims/s at N = 1, 8 and 32 (395 and 514 at N = 4 and 16): the separate held read and the
+  window cost about 15 % of the throughput at each N, which is attributed to the extra statement per
+  claim rather than measured. A re-run of the baseline binary gave 58 and 126 claims/s at
+  N = 1 and 4 again, so the machine did not change between the runs. With `tenant-07` excluded (shared
+  claims only), or its claimant not granted there, the numbers are within about 10 % of these, `tenant-07`
+  is never claimed, and no claim is refused. Empty claims stay within N − 1 at every N, which is what
+  the tail alone accounts for (each of the N claimers can find the last rows held by its peers once);
+  the harness counts them but does not record which rows remained at each one. The baseline served the
+  19 small domains only after the whole 2,000-occurrence backlog; the rotation serves each within about the
+  first 120 claims. The first run of the harness found that Postgres planned the domain list's `exists`
+  probe as a merge semi join reading every PENDING row of `tenant-00` whenever another domain still had
+  PENDING work (throughput flat near 130 claims/s from N = 4, as on the baseline, whose domain choice
+  has the same shape); the probe became a scalar subquery with `limit 1`, which Postgres never pulls up
+  into a join, and the table above is after that change. Runs left active make every due read scan the
+  running statuses' index (about 2,000 rows by the end): a cost of the method, the same in both
+  versions, that a deployment, with about one running row per worker, does not have. In that first
+  implementation the ungranted variant saw a few claims (1 to 3 per run from N = 4) refused
+  (`NotAuthorized`) when the only domain left with work was the ungranted one; since the user's decision
+  that a shared claim is never refused for missing grants, those claims answer no job.
+- **Tests.** Pure: `RotationRulesTests` (start, wrap, a cursor whose domain left, tried domains,
+  own-held first, ordinal order) and the exclusion cases of `ClaimRulesTests`. On both providers:
+  `DomainPartitionedClaimsTests` (dedicated claims, the rotation's order, a rotation per job type, a
+  dedicated claim leaving the rotation alone, concurrent shared claims spreading over the domains, an
+  excluded domain, an exclusion of one job type, an own-held re-take in an excluded domain, an
+  ungranted domain skipped with one Error, a shared claimant granted no domain getting no job while a
+  dedicated one is refused, the capped missing-grant log, a claim reaching due work beyond the first
+  window and wrapping round to it, renew, release and report with and without the run's domain grant)
+  and the exclusion cases of `SchedulingAdministrationTests` (idempotency, a null job type, `OldestDue`,
+  grants, validation). HTTP and client (SQLite): the claim's domain, the exclusion routes with their 400
+  and 403 answers, an empty job type or domain refused rather than read as omitted, the filtered
+  listing. Worker: `Validate()`, `WorkerInfo.Domain`, the domain on every claim. The test double
+  `TestAuthorizations` falls back as Pug.Authorized does ((domain, type, identifier), then (domain, type),
+  then (domain), then no object); the coordinator grants of the HTTP tests are on the full qualifier, so
+  the tests refusing a worker that acts as another claimant prove an isolation a real host can
+  configure. Tests that relied on a shared claim being refused, or on an unknown run being checked, now
+  use a dedicated claim or a real run.
+
 ## Verification conventions
 
 Completion gate: `dotnet build Pug.Scheduling.slnx -warnaserror -m:1` clean **and**
@@ -1428,7 +1671,13 @@ Docker run `--filter "Category!=Postgres"`. The HTTP/API suites stay on SQLite.
   `domainSettings` table with `ISchedulingAdministration` (facade, endpoints, client), the resume cap
   from the domain, opt-in retention of ended occurrences and deleted schedules (D32) — **implemented,
   awaiting review**. Issue #53 is complete once stages 1 to 3 are merged. Next: issue #54 (the domain
-  rotation and exclusions, extending `domainSettings`).
+  rotation and exclusions; the exclusions got a table of their own rather than extending
+  `domainSettings`, D33).
+- **Claims partitioned by domain (#54)** — dedicated and shared claims, the rotation per job-type
+  filter (`RotationRules`, own-held domains first), exclusions (`domainExclusion`, managed through
+  `ISchedulingAdministration`, with `OldestDue`), coordinator grants qualified by domain, the domain on
+  `WorkerOptions`, `WorkerInfo` and the claim route, and the measurement (D33) — **implemented,
+  awaiting review**.
 - **Phase 1 COMPLETE.** Carry-over: webhook dispatch (D14, superseded by D19: a webhook is now a
   handler) still deferred.
 - **Phase 2** `Pug.ReportConfigurations` (sub-phases 2a–2e, same shape as this repo).

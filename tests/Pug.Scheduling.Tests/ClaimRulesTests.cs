@@ -8,8 +8,10 @@ public class ClaimRulesTests
 {
 	private static ClaimDecision Decide( OccurrenceInfo candidate, ScheduleInfo? schedule = null,
 										IReadOnlyCollection<OccurrenceInfo>? live = null, string? jobType = null,
-										int maximumInstances = DomainSettings.DefaultMaximumInstances ) =>
-		ClaimRules.Decide( candidate, schedule ?? Schedule(), live ?? new[] { candidate }, jobType, Holder, maximumInstances, Now );
+										int maximumInstances = DomainSettings.DefaultMaximumInstances,
+										IReadOnlyCollection<DomainExclusion>? exclusions = null ) =>
+		ClaimRules.Decide( candidate, schedule ?? Schedule(), live ?? new[] { candidate }, jobType, Holder, maximumInstances,
+							exclusions ?? Array.Empty<DomainExclusion>(), Now );
 
 	// The action is an object: xunit needs public signatures, and ClaimAction is internal.
 	[Theory]
@@ -217,5 +219,76 @@ public class ClaimRulesTests
 		Assert.Equal(
 				ClaimAction.PassOver,
 				Decide( Pending( Now.AddMinutes( -1 ) ) with { Status = OccurrenceStatuses.Completed } ).Action );
+	}
+
+	// == Exclusions (issue #54) ==
+
+	// The domain's exclusion of the schedule's job type, of every job type, or of another job type.
+	private static DomainExclusion[] Excluding( string? jobType, string domain = "tenant-1" ) =>
+		new[] { new DomainExclusion { Domain = domain, JobType = jobType } };
+
+	// A shared claim passes over work an exclusion covers: of the schedule's job type, or of every one.
+	[Theory]
+	[InlineData( "test" )]
+	[InlineData( null )]
+	public void ExcludedPendingWorkIsPassedOver( string? excludedJobType )
+	{
+		Assert.Equal(
+				new ClaimDecision( ClaimAction.PassOver ),
+				Decide( Pending( Now.AddMinutes( -1 ) ), exclusions: Excluding( excludedJobType ) ) );
+	}
+
+	// Another job type's exclusion, or another domain's, does not concern the occurrence.
+	[Theory]
+	[InlineData( "other", "tenant-1" )]
+	[InlineData( "test", "tenant-2" )]
+	public void AnExclusionThatDoesNotCoverTheWorkChangesNothing( string excludedJobType, string domain )
+	{
+		Assert.Equal(
+				new ClaimDecision( ClaimAction.Start, RunTriggers.Schedule ),
+				Decide( Pending( Now.AddMinutes( -1 ) ), exclusions: Excluding( excludedJobType, domain ) ) );
+	}
+
+	// Judged by the schedule's job type as locked, not by the occurrence's copy: a definition update
+	// may have changed it since the candidate read selected the occurrence.
+	[Fact]
+	public void TheExclusionIsJudgedByTheSchedulesJobType()
+	{
+		OccurrenceInfo copyOfTheOldType = Pending( Now.AddMinutes( -1 ) ) with { JobType = "old" };
+
+		Assert.Equal(
+				ClaimAction.PassOver,
+				Decide( copyOfTheOldType, exclusions: Excluding( "test" ) ).Action );
+		Assert.Equal(
+				ClaimAction.Start,
+				Decide( copyOfTheOldType, exclusions: Excluding( "old" ) ).Action );
+	}
+
+	// A lapsed claim of another worker in an excluded domain is left to the domain's dedicated claims:
+	// a shared claim neither puts it back nor finishes it.
+	[Fact]
+	public void ExcludedLapsedWorkOfAnotherWorkerIsPassedOver()
+	{
+		OccurrenceInfo lapsed = Running( Now.AddMinutes( -10 ), "elsewhere/1", Now.AddMinutes( -1 ) );
+
+		Assert.Equal( ClaimAction.PassOver, Decide( lapsed, exclusions: Excluding( null ) ).Action );
+		Assert.Equal(
+				ClaimAction.PassOver,
+				Decide( lapsed with { Status = OccurrenceStatuses.Cancelling }, exclusions: Excluding( null ) ).Action );
+	}
+
+	// The worker's own running occurrence is re-taken (or finished) whatever the exclusions: it may
+	// hold an unrecorded success of it to replay.
+	[Fact]
+	public void OwnHeldWorkIsReTakenDespiteAnExclusion()
+	{
+		OccurrenceInfo own = Running( Now.AddMinutes( -10 ), Holder, Now.AddMinutes( 1 ) );
+
+		Assert.Equal(
+				new ClaimDecision( ClaimAction.Retake, RunTriggers.Retry ),
+				Decide( own, exclusions: Excluding( null ) ) );
+		Assert.Equal(
+				ClaimAction.Finish,
+				Decide( own with { Status = OccurrenceStatuses.Pausing }, exclusions: Excluding( null ) ).Action );
 	}
 }

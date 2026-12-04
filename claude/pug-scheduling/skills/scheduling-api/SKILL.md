@@ -189,7 +189,7 @@ catch( RunNowRefusedException e )
 - **Accepted while a run is in progress:** the manual occurrence waits for that run to end (one run of a schedule at a time), unless the schedule allows multiple instances and fewer than the domain's `MaximumInstances` run.
 - **Refused while disabled or paused, or while an earlier manual occurrence is still pending**, so requesting twice before a worker claims gives one run.
 - **A manual run is retried** on failure like any occurrence (`RetryPolicy`).
-- It has no priority: claims take due work oldest first, so it may wait behind older due occurrences of the schedule's domain.
+- It has no priority: within a domain, claims take due work oldest first, so it may wait behind older due occurrences of the schedule's domain.
 - It works on an exhausted schedule.
 - It takes no parameters: the run uses the stored payload.
 
@@ -215,6 +215,26 @@ await administration.SetDomainSettingsAsync(
 - Over HTTP the domain is a query value (`schedulingDomains/settings?domain=`), so any domain, one holding `/` included, can be addressed.
 - A set replaces both values (null restores the default) and records `LastUpdate`. Outside the bounds: `ArgumentException` (400, parameter `settings`). A domain never configured reads back with every value null; there is no 404.
 - Grants: `GET_DOMAIN_SETTINGS` and `SET_DOMAIN_SETTINGS` (`AdministrationSecurityOperations`) on `{ Domain, Type = "SCHEDULING_DOMAIN" }` (`SecurityObjectTypes.SchedulingDomain`). No owner rule: everyone needs the grant.
+
+## Domain exclusions
+
+The same facade excludes a domain's work from **shared** worker groups (those without `WorkerOptions.Domain`), leaving it to the domain's **dedicated** groups (`scheduling-concepts`, "Domains"; DECISIONS D33):
+
+```csharp
+await administration.AddDomainExclusionAsync( "tenant-42", "report" );   // null job type: every job type
+
+foreach( DomainExclusion exclusion in await administration.GetDomainExclusionsAsync( "tenant-42" ) )
+	Console.WriteLine( $"{exclusion.JobType ?? "(every job type)"}: oldest due {exclusion.OldestDue}" );
+
+await administration.RemoveDomainExclusionAsync( "tenant-42", "report" );
+```
+
+- **Add and remove are idempotent.** An exclusion of every job type (null) and one of a single job type are separate: removing one leaves the other. The job type need not be registered. A change takes effect at the next claim.
+- **`DomainExclusion { Domain, JobType, Added, OldestDue }`:** `Added` records who added it and when (a second add keeps the first record); `OldestDue` is the due time of the oldest due `PENDING` occurrence it covers, null when none is due. **Excluded work that no dedicated group claims is never claimed**: an old `OldestDue` says so.
+- **Listing without a domain** (`GetDomainExclusionsAsync()`) returns the exclusions of every domain in which the caller holds `GET_DOMAIN_EXCLUSIONS`, and silently none of the others; with a domain, the grant is required (`NotAuthorized` otherwise).
+- An exclusion is not a permission: it denies and authorizes no one. A worker's own running occurrence in an excluded domain is still re-taken by it.
+- Errors: a blank domain, or a job type that is not null but blank (empty included), is `ArgumentException` (400). Through `SchedulingAdministrationClient` too: an empty job type or domain is refused, never sent as an omitted one, so it never widens an exclusion to every job type.
+- Grants: `GET_DOMAIN_EXCLUSIONS`, `ADD_DOMAIN_EXCLUSION` and `REMOVE_DOMAIN_EXCLUSION` on `{ Domain, Type = "SCHEDULING_DOMAIN" }`. No owner rule.
 
 ## Permissions
 

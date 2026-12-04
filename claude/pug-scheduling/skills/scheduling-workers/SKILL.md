@@ -1,6 +1,6 @@
 ---
 name: scheduling-workers
-description: Use when hosting Pug.Scheduling workers, in the scheduler's process or in a separate worker host, i.e. AddSchedulingWorkers and worker groups, host-wide worker numbering, claimants and JobType filters, a remote worker binding ExecutionCoordinatorClient with per-group credentials and the coordinator grants it needs (CLAIM_JOBS, RENEW_CLAIM, ABANDON_CLAIM, REPORT_COMPLETION), WorkerOptions (PollInterval, HeartbeatInterval, CancellationGrace, MaxDetachedHandlers, AbandonTimeout), timeouts, heartbeats and leases, detached handlers, graceful shutdown and restart takeover, or the worker management endpoints (MapSchedulerWorkerEndpoints, WorkerInfo, pause and resume).
+description: Use when hosting Pug.Scheduling workers, in the scheduler's process or in a separate worker host, i.e. AddSchedulingWorkers and worker groups, host-wide worker numbering, claimants, JobType filters and dedicated (per-domain) or shared groups, a remote worker binding ExecutionCoordinatorClient with per-group credentials and the coordinator grants it needs (CLAIM_JOBS, RENEW_CLAIM, ABANDON_CLAIM, REPORT_COMPLETION), WorkerOptions (PollInterval, HeartbeatInterval, CancellationGrace, MaxDetachedHandlers, AbandonTimeout), timeouts, heartbeats and leases, detached handlers, graceful shutdown and restart takeover, or the worker management endpoints (MapSchedulerWorkerEndpoints, WorkerInfo, pause and resume).
 ---
 
 # Hosting Pug.Scheduling workers
@@ -43,6 +43,12 @@ services.AddSchedulingWorkers(
 - **The coordinator factory** supplies the group's `IExecutionCoordinator`. It is invoked once per group, at startup, and the group's workers share the result. Without it, the group resolves `IExecutionCoordinator` from the container: the in-process one from `AddScheduling`, or a client you registered. A factory returning null throws `InvalidOperationException` at startup.
 - **Invalid options throw `ArgumentException`** (naming the property) at the call, and the group consumes no numbers. The host must provide logging (`ILogger<SchedulerWorker>`).
 - **One `JobType` per group**, or null for any type. To serve several types exclusively, register several groups.
+- **One `Domain` per group, or none.** A **dedicated** group (`Domain` set) claims that domain's work only, exclusions notwithstanding. A **shared** group (`Domain` null) is offered every domain with claimable work in turn, by a rotation the coordinator keeps per job-type filter, except work an exclusion leaves to the domain's dedicated groups (`scheduling-concepts`, "Domains"). A host that gives several tenants dedicated workers registers one group per domain:
+
+```csharp
+// Workers 7-8: tenant-a's work only, under a claimant granted in tenant-a.
+services.AddSchedulingWorkers( new WorkerOptions { Claimant = "jobs-host-a-tenant-a", Workers = 2, Domain = "tenant-a" } );
+```
 - **Handlers are registered separately:** `AddScheduledJobHandler<T>( jobType )` (keyed scoped, one DI scope per run) or `AddScheduledJobHandlerFactory<T>( jobType )` (keyed singleton). Registering a handler does not make the type schedulable (`scheduling-host`). A claimed run whose type has no handler in this host is reported `FAILED` ("No handler registered…"), and the schedule's retry policy applies.
 
 ## A remote worker host
@@ -76,11 +82,16 @@ builder.Services.AddSchedulingWorkers( new WorkerOptions { Claimant = "reports-h
 builder.Build().Run();
 ```
 
-**Grants.** The coordinator checks each call against the caller's principal, qualified by the claimant acted as: `{ Type = "EXECUTION_COORDINATOR", Identifier = claimant }`. Grant each group's service principal all four operations (`CoordinatorSecurityOperations`) on its claimant:
+**Grants.** The coordinator checks each call against the caller's principal, qualified by the claimant acted as and by the domain of the work: `{ Domain, Type = "EXECUTION_COORDINATOR", Identifier = claimant }`. Grant each group's service principal all four operations (`CoordinatorSecurityOperations`) on its claimant:
+
+- **A dedicated group:** in its domain, on the full qualifier (domain, `EXECUTION_COORDINATOR`, its claimant).
+- **A shared group:** in every domain it should serve. How "any domain" is expressed is the security provider's. Pug.Authorized looks a grant up from the exact object (domain, `EXECUTION_COORDINATOR`, claimant), to the type in the domain (domain, `EXECUTION_COORDINATOR`), to the operation in the domain on no type (domain), both of which let a host act as **every claimant in that domain**, to the operation on no object, which covers **every domain and every claimant**; that last is a shared group's grant. A domain the claimant lacks `CLAIM_JOBS` in is skipped by its shared claims and logged at Error once per claimant and domain (`Claimant {Claimant} is not granted CLAIM_JOBS in domain {Domain}: …`). A shared claim is **never refused** for missing grants: it answers no job. So a shared group granted nowhere never shows `WorkerInfo.Fault` = `CLAIM_REFUSED`; only those Errors tell.
+- Renewing, releasing and reporting a run are checked in the run's domain.
+
 
 | Operation | Used for | Without it |
 |---|---|---|
-| `CLAIM_JOBS` | every poll | each claim is refused: the worker claims nothing, shows `WorkerInfo.Fault` = `CLAIM_REFUSED`, logs one Error naming the grant, and polls every `RefusedPollRetryInterval` (1 min) until a claim is answered again |
+| `CLAIM_JOBS` | every poll | a **dedicated** group's claim is refused: the worker claims nothing, shows `WorkerInfo.Fault` = `CLAIM_REFUSED`, logs one Error naming the grant, and polls every `RefusedPollRetryInterval` (1 min) until a claim is answered again. A **shared** group's claim skips the ungranted domains and answers no job: no fault, normal polling, one coordinator Error per claimant and domain |
 | `RENEW_CLAIM` | every heartbeat | renewals are refused and retried each beat until the claim's deadline; then the claim is lost (Error naming the grant), the handler is cancelled and nothing is reported. Every run longer than the window (`ClaimDuration` − 0.5 s) is cut and executed again, once per lease plus `PollInterval`, its side effects repeated |
 | `REPORT_COMPLETION` | reporting the outcome | the report is refused and retried every `PollInterval` until the lease runs out, then dropped (Error naming the grant). The job runs once: its success is remembered and replayed whenever the occurrence is claimed again on this host (once per lease plus `PollInterval`), until granted. A failure is executed again |
 | `ABANDON_CLAIM` | releasing the claim on shutdown | the release is refused (logged at Warning) and the run waits out its lease before a claim puts the occurrence back |
@@ -90,7 +101,8 @@ builder.Build().Run();
 Other failures are retried the same way: 401 (a token may refresh), 5xx, network errors, timeouts, 400. A renewal that keeps failing for the whole lease loses the claim (the handler is cancelled, nothing is reported); a report that keeps failing is dropped at the lease deadline; the occurrence is claimed again (a new run, using an attempt), and a success is replayed rather than executed again (below).
 
 **Alert on these log lines (all Error):**
-- `Worker {Claimant}/{Worker} (job type {JobType}) was refused a claim: …`: once per episode, then Information `… is no longer refused claims.` when it recovers. Meanwhile `WorkerInfo.Fault` is `CLAIM_REFUSED`.
+- `Worker {Claimant}/{Worker} (job type {JobType}, domain {Domain}) was refused a claim: …` (`{Domain}` is `shared` for a shared group): once per episode, then Information `… is no longer refused claims.` when it recovers. Meanwhile `WorkerInfo.Fault` is `CLAIM_REFUSED`.
+- On the coordinator: `Claimant {Claimant} is not granted CLAIM_JOBS in domain {Domain}: …`, once per claimant and domain, while a shared group skips that domain.
 - `Worker {Claimant}/{Worker} lost its claim on run {Run} of schedule {Schedule}: the coordinator refused its renewals …`.
 - `Worker {Claimant}/{Worker} could not report completion of run {Run} of schedule {Schedule} (…)`: an outcome was dropped; when refused, the line names `REPORT_COMPLETION`.
 
@@ -105,6 +117,7 @@ Validated by `WorkerOptions.Validate()`, at `AddSchedulingWorkers` and again by 
 | `Claimant` | `Environment.MachineName` | not blank, no `/` | The group's identity: the coordinator grants are qualified by it, and the lease holder is `claimant/number` |
 | `Workers` | 1 | ≥ 1 | Workers in the group |
 | `JobType` | null (any type) | null or not blank | The only job type the group claims |
+| `Domain` | null (a shared group) | null or not blank | The only domain the group claims in (a dedicated group); null is offered every domain in turn |
 | `PollInterval` | 10 s | > 0, ≤ max | Wait after a poll that claimed nothing (or failed), after a run whose report was not recorded, and between retries of a completion report that did not get through. After a recorded run, the worker polls again at once |
 | `RefusedPollRetryInterval` | 1 min | > 0, ≤ max | Wait after a refused claim, instead of `PollInterval`. Pause, resume or shutdown cut it short |
 | `HeartbeatInterval` | 30 s | > 0, ≤ max | Claim renewal cadence while a run is attended. Capped at a third of the claim's window (`ClaimDuration` − 0.5 s), so even a failed renewal leaves a retry within the lease |
@@ -204,6 +217,7 @@ app.MapSchedulerWorkerEndpoints( new SchedulerWorkerEndpointOptions { BasePath =
 |---|---|
 | `Claimant`, `Worker` | Identity: the group's claimant and the host-wide number |
 | `JobType` | The group's filter; null for any type |
+| `Domain` | The group's domain (a dedicated group); null for a shared group |
 | `Paused` | Whether an operator paused claiming. A worker never pauses itself |
 | `Fault` | Why the coordinator is refusing the worker: `CLAIM_REFUSED` from a refused claim until a claim is answered again; null otherwise. It reflects the last claim answered or refused, dated by `LastPoll`, so it may stay set while the worker is paused or at its detached limit and not polling. Does not imply `Paused`, and clears by itself |
 | `LastPoll` | UTC time of the last poll, null before the first. Informational |
@@ -221,6 +235,8 @@ app.MapSchedulerWorkerEndpoints( new SchedulerWorkerEndpointOptions { BasePath =
 - **Missing or revoked coordinator grants for a remote group.** Nothing pauses, so nothing stops: without `REPORT_COMPLETION` each job runs once, and its occurrence is claimed and its success replayed once per lease plus `PollInterval` until granted (a failure runs again each time), while the stuck run holds back the schedule's later occurrences (misfire handling applies once it is recorded); without `RENEW_CLAIM`, every run longer than the window is cut and executed again, side effects repeated. Grant all four operations on each claimant, and alert on the Errors above.
 - **A security provider that fails closed without logging it.** The worker cannot tell an outage from a missing grant; only the provider's own logs can. Make sure they say which it was.
 - **Two processes sharing a claimant,** for example two services on one machine using the default. They re-take each other's live claims.
+- **A domain excluded from shared claims with no dedicated group.** Its excluded work is never claimed. Watch the exclusions' `OldestDue` (`scheduling-api`, domain administration).
+- **A shared group's claimant lacking a domain's grant.** That domain is skipped, not the whole group: the work waits, with one Error per claimant and domain.
 - **A `LeaseDuration` too short for the network.** The worker caps its beat at a third of its window, but renewals must still get through within the lease; near the 10 s minimum, two slow renewals lose the claim. Keep the scheduler host's `LeaseDuration` well above the worker's round trip.
 - **Upgrading worker hosts before the scheduler hosts.** An older coordinator sends no `ClaimDuration`; the worker reads it as zero and fails every run it claims, unexecuted. Upgrade the scheduler first.
 - **A coordinator transport without a timeout.** A single completion report is not bounded by the worker; it waits as long as the transport does (HttpClient's default is 100 s). Never set an infinite timeout on the worker's `HttpClient`.

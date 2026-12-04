@@ -19,6 +19,13 @@ namespace Pug.Scheduling.Worker
 		// The only job type the group's workers claim; null claims any type.
 		public string JobType { get; init; }
 
+		// The only domain the group's workers claim in: a dedicated worker group, which takes that
+		// domain's work only, exclusions notwithstanding, and needs CLAIM_JOBS in it. Null (the default)
+		// makes a shared group, which the coordinator's rotation offers every domain with claimable work,
+		// except work an exclusion leaves to the domain's dedicated groups. A host that gives several
+		// tenants dedicated workers registers one group per domain. Null or not blank.
+		public string Domain { get; init; }
+
 		// How long to wait between polls when no work was claimed, after a run whose report was not
 		// recorded, and between retries of a completion report that did not get through (D29).
 		// Positive, and within TimerBounds.Maximum.
@@ -57,7 +64,7 @@ namespace Pug.Scheduling.Worker
 		/// <summary>
 		/// Throws <see cref="ArgumentException"/> (naming the offending property) unless
 		/// <see cref="Claimant"/> is neither blank nor contains '/', <see cref="Workers"/> is at
-		/// least 1, <see cref="JobType"/> is null or not blank, <see cref="PollInterval"/>,
+		/// least 1, <see cref="JobType"/> and <see cref="Domain"/> are null or not blank, <see cref="PollInterval"/>,
 		/// <see cref="HeartbeatInterval"/> and <see cref="RefusedPollRetryInterval"/> are positive,
 		/// <see cref="CancellationGrace"/> is not negative, <see cref="AbandonTimeout"/> is positive,
 		/// each of <see cref="AbandonTimeout"/>, <see cref="PollInterval"/>,
@@ -78,6 +85,9 @@ namespace Pug.Scheduling.Worker
 
 			if( JobType is not null && string.IsNullOrWhiteSpace( JobType ) )
 				throw new ArgumentException( "Worker job type must be null (any type) or not blank.", nameof(JobType) );
+
+			if( Domain is not null && string.IsNullOrWhiteSpace( Domain ) )
+				throw new ArgumentException( "Worker domain must be null (a shared group) or not blank.", nameof(Domain) );
 
 			if( PollInterval <= TimeSpan.Zero )
 				throw new ArgumentException( "Poll interval must be positive.", nameof(PollInterval) );

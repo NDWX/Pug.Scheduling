@@ -70,7 +70,8 @@ Handlers must still be idempotent on `(Schedule, ScheduledFor)`: a restart or an
 job again. **The worker never pauses itself**: a coordinator refusal (403) is retried like any other
 failure, since a security provider failing closed during an outage refuses exactly as a missing grant
 does. A refused renewal is retried until the claim's deadline, a refused report until the lease runs
-out, and a refused claim every `WorkerOptions.RefusedPollRetryInterval` (1 min), shown meanwhile as
+out, and a refused claim (a dedicated group's: a shared group's claim is never refused for missing
+grants) every `WorkerOptions.RefusedPollRetryInterval` (1 min), shown meanwhile as
 `WorkerInfo.Fault` = `CLAIM_REFUSED`. Each case logs an Error naming the grant: alert on them, since a
 grant that really is missing keeps the occurrence claimed (and, for `RENEW_CLAIM`, cuts and repeats
 every run longer than the window, the lease less 0.5 s) until it is granted. After a run whose report was not recorded, the
@@ -90,7 +91,21 @@ progress (the manual occurrence waits for it: one run of a schedule at a time, u
 allows several) and is retried on
 failure like any occurrence. It is refused with `RunNowRefusedException` (409, reason `DISABLED`,
 `PAUSED`, or `MANUAL_PENDING` while an earlier manual occurrence is still pending). Manual occurrences have no
-priority of their own: claims take due work oldest first.
+priority of their own: within a domain, claims take due work oldest first.
+
+**Claims are partitioned by domain** (D33, `docs/design/domain-partitioned-claims.md`). A schedule's
+domain is, in practice, a tenant. A worker group with `WorkerOptions.Domain` set is **dedicated**: its
+claims take that domain's work only. A group without one is **shared**: each of its claims is offered
+the domains with claimable work in turn (a **rotation** the coordinator instance keeps per job-type
+filter, after the worker's own held work), so one tenant's backlog never holds every claim, concurrent
+claims spread over the domains, and a claim moves on to the next domain instead of returning nothing
+while another has work due. **Exclusions** (`ISchedulingAdministration.AddDomainExclusionAsync(
+domain, jobType )`, a null job type meaning every job type; `PUT`/`DELETE`/`GET
+schedulingDomains/exclusions?domain=&jobType=`, where only an omitted `jobType` means every job type
+and an empty one is a 400) leave a domain's work of a job type to its dedicated
+groups: shared claims pass it over, except an occurrence the claiming worker itself holds. An exclusion
+is not a permission. **Excluded work that no dedicated group claims is never claimed**: the exclusion
+listing shows each exclusion's `OldestDue`, the due time of the oldest due work it covers.
 
 A definition update that changes the recurrence replaces the future occurrence with the new
 recurrence's first; one that keeps the recurrence keeps the occurrences. Occurrences already due,
@@ -279,7 +294,8 @@ learns which implementation it holds.
 ## Worker groups
 
 Each `AddSchedulingWorkers` call registers a **group**: `Workers` workers sharing one `Claimant`
-(the identity grants are qualified by) and, optionally, one `JobType` they alone claim. Every
+(the identity grants are qualified by) and, optionally, one `JobType` they alone claim and one
+`Domain` they alone claim in (a dedicated group; without one, a shared group). Every
 worker attends a single job at once, so a slow job holds up only its own worker. A group may bring its
 own coordinator, for instance a client carrying the group's own credentials:
 
@@ -305,8 +321,8 @@ as `claimant/number`. `Claimant` defaults to the machine name, so a restarted ho
 same holders and re-takes its own claimed occurrences (each as a new run). **Two worker processes on one
 machine must therefore set distinct claimants.** The management endpoints address workers by
 number: `GET workers`, `GET workers/{worker}`, `POST workers/{worker}/pause|resume`. `WorkerInfo`
-reports `Paused` (an operator's) and `Fault` (`CLAIM_REFUSED` while the coordinator refuses its
-claims; it clears by itself).
+reports `JobType` and `Domain` (the group's filters), `Paused` (an operator's) and `Fault`
+(`CLAIM_REFUSED` while the coordinator refuses its claims; it clears by itself).
 
 ## Authorization
 
@@ -319,8 +335,27 @@ outcomes.
   of another owner is checked as `CREATE_ON_BEHALF` against the **owner principal** (its type and
   identifier as the object type and identifier) in the schedule's domain.
 - **Execution** — `CoordinatorSecurityOperations` on `SecurityObjectTypes.ExecutionCoordinator`,
-  qualified by the **claimant identity being acted as**, so one worker cannot claim or complete
-  runs as another. A call arriving with no security principal at all is taken for an in-process
+  qualified by the **claimant identity being acted as** and by the **domain** of the work (D33): a
+  dedicated claim's domain, each domain a shared claim tries, or the run's domain for a renewal,
+  release or report. So one worker cannot claim or complete runs as another, and a tenant's own worker
+  host cannot touch another tenant's work.
+
+  **Grants.** Pug.Authorized looks a grant up in this order, and the first it finds decides:
+  1. the exact object: (domain, `EXECUTION_COORDINATOR`, claimant);
+  2. the object's type in the domain: (domain, `EXECUTION_COORDINATOR`, any identifier), which lets a
+     host act as every claimant in that domain;
+  3. the operation in the domain on no type: (domain, no type, no identifier), which also lets a host
+     act as every claimant in that domain;
+  4. the operation on no object at all, which covers every domain and **every claimant**.
+
+  Grant a **dedicated host** on the full qualifier (domain, `EXECUTION_COORDINATOR`, its claimant), in
+  its domain. A **shared host** needs the grants in every domain it serves: under Pug.Authorized that is
+  the operation granted on no object, which covers every claimant too, so give it only to shared hosts'
+  service principals. A shared claim skips a domain its claimant is not granted (an Error once per
+  claimant and domain, for at most 10,000 such pairs) and is **never refused** for missing grants: it
+  answers no job. A shared claimant granted nowhere therefore shows only through those Errors, never as
+  `WorkerInfo.Fault` = `CLAIM_REFUSED`. A dedicated claim without its domain's grant is refused (403).
+  A call arriving with no security principal at all is taken for an in-process
   one and is trusted — an in-process worker needs no identity of its own. Under no supported
   configuration does a call through `MapExecutionCoordinatorEndpoints` arrive that way: their
   endpoint filter refuses a caller without authentication or without a principal, whatever the
@@ -329,9 +364,10 @@ outcomes.
   service, a message consumer — must establish the caller's principal before calling
   `IExecutionCoordinator`. Otherwise the coordinator takes its calls for in-process ones and skips
   every grant.
-- **Domain settings** — `AdministrationSecurityOperations` (`GET_DOMAIN_SETTINGS`,
-  `SET_DOMAIN_SETTINGS`) on `SecurityObjectTypes.SchedulingDomain`, qualified by the domain. No owner
-  exemption.
+- **Domain settings and exclusions** — `AdministrationSecurityOperations` (`GET_DOMAIN_SETTINGS`,
+  `SET_DOMAIN_SETTINGS`, `GET_DOMAIN_EXCLUSIONS`, `ADD_DOMAIN_EXCLUSION`, `REMOVE_DOMAIN_EXCLUSION`) on
+  `SecurityObjectTypes.SchedulingDomain`, qualified by the domain. No owner exemption. Listing the
+  exclusions without a domain returns those of the domains the caller is granted only.
 - **Worker management** — `WorkerSecurityOperations` on `SecurityObjectTypes.SchedulerWorker`,
   qualified by the addressed worker's claimant; `GET workers` lists only the workers the caller
   may view. No owner exemption: this is an operator concern.
