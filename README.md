@@ -40,8 +40,8 @@ coordinator — a worker sees none of it, and binds the same interface whether i
 against a remote scheduler.
 
 A schedule's position is a set of **occurrence** rows: each records that the schedule must run at a
-given time (`ScheduledFor`), with its own status (`PENDING`, `IN_PROGRESS`, `COMPLETED`, `FAILED`,
-`SKIPPED`), due time, attempt count, lease and last report. `ScheduleInfo.Occurrences` lists the live
+given time (`ScheduledFor`), with its own status (live: `PENDING`, `PAUSED`, `IN_PROGRESS`, `PAUSING`,
+`CANCELLING`; terminal: `COMPLETED`, `FAILED`, `CANCELLED`, `SKIPPED`), due time, attempt count, lease and last report. `ScheduleInfo.Occurrences` lists the live
 ones. Registration stores the first occurrence; each conclusion (`COMPLETED`, or `FAILED` with no
 attempt left) creates the next, unless another occurrence of the recurrence is still live (design:
 `docs/design/occurrences.md`). Exclusivity comes from the lease on the occurrence row (its current
@@ -87,13 +87,37 @@ claims without executing it.
 Run-now (`POST schedules/{identifier}/run`) creates a `MANUAL` occurrence, due now; it never moves
 the schedule's other occurrences, and its conclusion creates none. It is accepted while a run is in
 progress (the manual occurrence waits for it: one run of a schedule at a time) and is retried on
-failure like any occurrence. It is refused with `RunNowRefusedException` (409, reason `PAUSED`, or
-`MANUAL_PENDING` while an earlier manual occurrence is still pending). Manual occurrences have no
+failure like any occurrence. It is refused with `RunNowRefusedException` (409, reason `DISABLED`,
+`PAUSED`, or `MANUAL_PENDING` while an earlier manual occurrence is still pending). Manual occurrences have no
 priority of their own: claims take due work oldest first.
 
 A definition update that changes the recurrence replaces the future occurrence with the new
 recurrence's first; one that keeps the recurrence keeps the occurrences. Occurrences already due,
 running or waiting for a retry are kept either way, and run with the new definition.
+
+**Pause, resume, disable, enable, delete** (`docs/design/occurrences.md`, D31):
+- **Pause** turns `PENDING` occurrences into `PAUSED` (work a disable kept included); a run in progress
+  finishes as `PAUSING`, then is `COMPLETED` or `PAUSED`. Claims read statuses only, so nothing paused
+  is claimed.
+- **Resume** turns them back (even while disabled). Under `FIRE_ONCE` the late occurrence runs once as
+  a misfire, under `SKIP` it is skipped; both then continue after now. Under `RUN_ALL` the occurrences
+  missed during the pause (the paused occurrence that came due, then the times inserted after it) each
+  run; after a pause longer than `SchedulerOptions.LongPauseThreshold` (7 days) that missed anything,
+  or when more were missed than `MaximumResumeOccurrences` (1,000), the caller must say how many of the
+  missed ones run, most recent first (`ResumeAsync( id, occurrences )`,
+  `POST schedules/{id}/resume?occurrences=n`), or it is a 400 stating why.
+- **Disable** (`POST …/disable`) cancels the pending work and lets a run in progress finish as
+  `CANCELLING`; with `?keep=true` it cancels only what is scheduled after now, and earlier work still
+  runs. A second disable changes nothing. **Enable** brings back the cancelled occurrences still in the
+  future; the ones whose time passed stay cancelled, so the disabled period is skipped. With nothing to
+  bring back, it creates the next occurrence after now.
+- **Delete** marks the schedule deleted (who and when): it stays readable with its runs, is absent from
+  lists, and refuses every other action with `ScheduleDeletedException` (409). Its pending work is
+  cancelled; a run in progress finishes (`CANCELLING`), its report still recorded.
+- **Registration** may choose the initial state: `RegisterAsync( definition, owner, new
+  ScheduleStateRequirement { Enabled, Paused, NextRun } )`, over HTTP the body
+  `{ "definition": …, "state": … }`. `NextRun` is the first occurrence's time (UTC, within the window,
+  not in the past); a disabled schedule takes none.
 
 ## Hosting the scheduler
 
@@ -174,7 +198,8 @@ back:
 | 400 `BadRequestResultInfo` | `ArgumentException` | invalid definition, including a sub-second duration or a `Timeout` over `TimerBounds.Maximum` (about 49.7 days) |
 | 403 | `NotAuthorized` | any operation without the grant |
 | 404 | `UnknownScheduleException` / `UnknownRunException` | unknown schedule or run |
-| 409 `RunNowRefusedResultInfo` | `RunNowRefusedException` | run-now while paused, or while a manual run is pending |
+| 409 `RunNowRefusedResultInfo` | `RunNowRefusedException` | run-now while disabled or paused, or while a manual run is pending |
+| 409 `ScheduleDeletedResultInfo` | `ScheduleDeletedException` | any action but reading or deleting on a deleted schedule |
 | 409 | `ClaimNotHeldException` | completion by a worker that does not hold the run |
 
 401 stays the transport's `AuthenticationException`; any other failure status (a 503 from a proxy,

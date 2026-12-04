@@ -7,18 +7,26 @@ Every route requires an authenticated caller (401 otherwise) whom the host maps 
 | Route | Input | Success | Failure |
 |---|---|---|---|
 | `GET {base}?domain=&ownerType=&ownerIdentifier=&jobType=` | `domain` is required. Owner as a pair, both or neither | 200 `ScheduleInfo[]` | 400, 403 |
-| `POST {base}?ownerType=&ownerIdentifier=` | Body: `ScheduleDefinition`. Owner pair optional (on-behalf) | 201, body: the new identifier as a JSON string | 400, 403 |
+| `POST {base}?ownerType=&ownerIdentifier=` | Body: `ScheduleRegistration { definition, state? }`. Owner pair optional (on-behalf) | 201, body: the new identifier as a JSON string | 400, 403 |
 | `GET {base}/{identifier}` | | 200 `ScheduleInfo` | 400, 403, 404 |
 | `PUT {base}/{identifier}` | Body: `ScheduleDefinition` (the whole definition) | 200 | 400, 403, 404 |
-| `DELETE {base}/{identifier}` | | 200 | 400, 403, 404 |
-| `POST {base}/{identifier}/pause` | No body needed | 200 | 400, 403, 404 |
-| `POST {base}/{identifier}/resume` | No body needed | 200 | 400, 403, 404 |
-| `POST {base}/{identifier}/run` | No body needed | **202** (recorded, not yet run) | 400, 403, 404, **409** `RunNowRefusedResultInfo` |
+| `DELETE {base}/{identifier}` | | 200 (also when already deleted) | 400, 403, 404 |
+| `POST {base}/{identifier}/pause` | No body needed | 200 | 400, 403, 404, 409 deleted |
+| `POST {base}/{identifier}/resume?occurrences=` | No body needed. `occurrences`: for RUN_ALL after a long pause, how many missed occurrences to run | 200 | 400 (count missing or out of range), 403, 404, 409 deleted |
+| `POST {base}/{identifier}/disable?keep=` | No body needed. `keep=true` cancels only the future | 200 | 400, 403, 404, 409 deleted |
+| `POST {base}/{identifier}/enable` | No body needed | 200 | 400, 403, 404, 409 deleted |
+| `POST {base}/{identifier}/run` | No body needed | **202** (recorded, not yet run) | 400, 403, 404, **409** `RunNowRefusedResultInfo` or `ScheduleDeletedResultInfo` |
 | `GET {base}/{identifier}/runs?from=&to=` | `from`, `to`: optional UTC instants with a `Z` (`2026-11-15T03:00:00Z`), inclusive, on `Started` | 200 `ScheduleRun[]`, most recent first | 400, 403, 404 |
 
 ## Bodies
 
 JSON uses ASP.NET Core's web defaults: camelCase names, and case-insensitive on input. Constants such as `FIRE_ONCE` are plain strings. A `TimeSpan` is a string in `[d.]hh:mm:ss` form, and a `DateTime` is ISO 8601 in UTC. **Send timestamps in UTC with a `Z` suffix.** The scheduler treats any `DateTime` as UTC without converting it, so an unsuffixed value is taken as UTC, and a value with an offset is not reliably converted.
+
+A registration body, `ScheduleRegistration`: the `definition` below and an optional `state`:
+
+```json
+{ "definition": { … }, "state": { "enabled": true, "paused": false, "nextRun": "2026-12-07T06:00:00Z" } }
+```
 
 A `ScheduleDefinition`:
 
@@ -53,6 +61,6 @@ A 409 from `run` carries `RunNowRefusedResultInfo`:
 { "schedule": "s-1", "reason": "MANUAL_PENDING" }
 ```
 
-`reason` is `PAUSED` (the schedule is paused) or `MANUAL_PENDING` (an earlier manual run has not been claimed yet, or waits for a retry). `DISABLED` is reserved for when schedules can be disabled.
+`reason` is `DISABLED`, `PAUSED`, or `MANUAL_PENDING` (an earlier manual run has not been claimed yet, or waits for a retry). On a deleted schedule every action route (`run` included; `PUT` too) answers 409 with `ScheduleDeletedResultInfo`, `{ "schedule": "s-1", "reason": "DELETED" }`; the reason tells it from a refused run-now.
 
 403 and 404 have no body.

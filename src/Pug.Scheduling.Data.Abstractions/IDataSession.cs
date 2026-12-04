@@ -42,8 +42,9 @@ namespace Pug.Scheduling.Data.Abstractions
 		// from its first statement.
 		Task<ScheduleInfo?> GetScheduleAsync( string identifier, RowLock rowLock = RowLock.None );
 
-		// Lists schedules within a domain (ScheduleInfo.Occurrences null), optionally filtered by
-		// owner principal (type and identifier) and/or job type. Never crosses domains.
+		// Lists the schedules within a domain that are not deleted (ScheduleInfo.Occurrences null),
+		// optionally filtered by owner principal (type and identifier) and/or job type. Never crosses
+		// domains.
 		Task<IEnumerable<ScheduleInfo>> GetSchedulesAsync( string domain, Reference? owner = null, string? jobType = null );
 
 		// Replaces the schedule's definition columns and the row's lastUpdate stamp (reserved for
@@ -51,12 +52,21 @@ namespace Pug.Scheduling.Data.Abstractions
 		// (SetOccurrencesJobTypeAsync), for the occurrences the caller chooses.
 		Task UpdateDefinitionAsync( string schedule, ScheduleDefinition definition, ActionContext<Reference> lastUpdate );
 
-		Task SetPausedAsync( string schedule, bool paused );
+		// Sets the schedule's paused flag and the record of its last pause, as given.
+		Task SetPausedAsync( string schedule, bool paused, ActionContext<Reference>? lastPaused );
+
+		// Sets the schedule's enabled flag and the record of its last enable, as given.
+		Task SetEnabledAsync( string schedule, bool enabled, ActionContext<Reference>? lastEnabled );
+
+		// Marks the schedule deleted, recording who and when.
+		Task SetDeletedAsync( string schedule, ActionContext<Reference> deleted );
 
 		// Sets the schedule's summary of its last finished or skipped run (ScheduleState.LastRun).
 		Task SetLastRunAsync( string schedule, RunSummary lastRun );
 
-		// Deletes the schedule's run history, then its occurrences, then the schedule.
+		// Removes the schedule's run history, then its occurrences, then the schedule, for good. Not a
+		// management action (IScheduler.DeleteAsync marks the schedule deleted instead): kept for the
+		// retention issue #53's stage 3 brings, and for tests.
 		Task DeleteAsync( string schedule );
 
 		// == Occurrences ==
@@ -74,21 +84,26 @@ namespace Pug.Scheduling.Data.Abstractions
 		Task<IEnumerable<OccurrenceInfo>> GetOccurrencesAsync( IReadOnlyCollection<string> schedules,
 																IReadOnlyCollection<string> statuses );
 
+		// The schedule's occurrences scheduled after after, whatever their status (terminal ones
+		// included), in scheduled-time order. No lock, as for GetOccurrencesAsync.
+		Task<IEnumerable<OccurrenceInfo>> GetOccurrencesAfterAsync( string schedule, DateTime after );
+
 		// The latest scheduled time among the schedule's occurrences of one of triggers, whatever
 		// their status (concluded ones included), or null when it has none. No lock, as for
 		// GetOccurrencesAsync.
 		Task<DateTime?> GetLatestScheduledForAsync( string schedule, IReadOnlyCollection<string> triggers );
 
 		// The domain, other than excludedDomains, of the oldest work a claim by holder (of jobType,
-		// when not null) may find at now: an IN_PROGRESS occurrence that holder holds comes first;
-		// otherwise the oldest of an IN_PROGRESS occurrence whose lease lapsed (by its expiry) and a due
-		// PENDING occurrence (by its due time). Null when there is none. A plain read; issue #54
-		// replaces this choice with a rotation over the domains.
+		// when not null) may find at now: a running occurrence (OccurrenceStatuses.Running) that holder
+		// holds comes first; otherwise the oldest of a running occurrence whose lease lapsed (by its
+		// expiry) and a due PENDING occurrence (by its due time). Null when there is none. A plain
+		// read; issue #54 replaces this choice with a rotation over the domains.
 		//
 		// The claim's queries (this one and the two candidate reads below) are a coarse pre-filter
-		// mirroring ClaimRules.Decide in Pug.Scheduling, for index use only: an occurrence is
-		// considered only when its schedule is enabled and not paused, and a PENDING one only when
-		// no other occurrence of its schedule is IN_PROGRESS. They may return an occurrence that no
+		// mirroring ClaimRules.Decide in Pug.Scheduling, for index use only. They read the occurrence
+		// table alone: whether an occurrence may be claimed is its status, which every management
+		// action keeps in step with the schedule's flags. A PENDING occurrence is considered only when
+		// no other occurrence of its schedule is running. They may return an occurrence that no
 		// longer qualifies by the time it is locked; the caller decides on the locked rows.
 		//
 		// Their ordering is the claim's priority rule, which lives here rather than in C# because it
@@ -98,8 +113,9 @@ namespace Pug.Scheduling.Data.Abstractions
 		Task<string?> GetClaimDomainAsync( DateTime now, string holder, string? jobType,
 											IReadOnlyCollection<string> excludedDomains );
 
-		// One IN_PROGRESS occurrence of the domain (of jobType, when not null) that holder holds or
-		// whose lease lapsed at now, the held one first, then the oldest expiry; none of excluded.
+		// One running occurrence (IN_PROGRESS, PAUSING or CANCELLING) of the domain (of jobType, when
+		// not null) that holder holds or whose lease lapsed at now, the held one first, then the oldest
+		// expiry; none of excluded.
 		// Null when there is none - or when every such row is held by another unit, with
 		// RowLock.SkipLocked. rowLock holds the returned row's lock until the unit ends.
 		Task<OccurrenceInfo?> GetHeldClaimCandidateAsync( string domain, DateTime now, string holder, string? jobType,
@@ -119,6 +135,9 @@ namespace Pug.Scheduling.Data.Abstractions
 		Task SetLeaseExpiryAsync( string occurrence, DateTime expiry );
 
 		Task DeleteOccurrencesAsync( IReadOnlyCollection<string> identifiers );
+
+		// Sets the status of the given occurrences, and nothing else.
+		Task SetOccurrenceStatusAsync( IReadOnlyCollection<string> occurrences, string status );
 
 		// Sets the copy of the job type (OccurrenceInfo.JobType) on the given occurrences.
 		Task SetOccurrencesJobTypeAsync( IReadOnlyCollection<string> occurrences, string jobType );

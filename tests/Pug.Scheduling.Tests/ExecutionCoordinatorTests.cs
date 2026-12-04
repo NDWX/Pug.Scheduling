@@ -28,8 +28,9 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 	private static readonly string[] AllStatuses =
 	{
-		OccurrenceStatuses.Pending, OccurrenceStatuses.InProgress, OccurrenceStatuses.Completed,
-		OccurrenceStatuses.Failed, OccurrenceStatuses.Skipped
+		OccurrenceStatuses.Pending, OccurrenceStatuses.Paused, OccurrenceStatuses.InProgress, OccurrenceStatuses.Pausing,
+		OccurrenceStatuses.Cancelling, OccurrenceStatuses.Completed, OccurrenceStatuses.Failed, OccurrenceStatuses.Cancelled,
+		OccurrenceStatuses.Skipped
 	};
 
 	// The database is shared by every test of the class, and a worker re-takes its own claims, so
@@ -125,7 +126,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 				? null
 				: OccurrenceRules.New(
 						schedule.Identifier, schedule.Definition, FirstOccurrence( schedule.Identifier ), scheduledFor.Value,
-						RunTriggers.Schedule, Now );
+						RunTriggers.Schedule, OccurrenceStatuses.Pending, Now );
 
 		await _scheduleDatabase.ApplicationData.WriteAsync(
 				async ( session, context ) =>
@@ -1407,7 +1408,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 	}
 
 	[Fact]
-	public async Task AbandonAfterScheduleDeletionIsFalse()
+	public async Task AbandonAfterScheduleDeletionCancelsTheOccurrence()
 	{
 		string schedule = await InsertDueScheduleAsync();
 
@@ -1415,7 +1416,11 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 		await _scheduler.DeleteAsync( schedule );
 
-		Assert.False( await _coordinator.AbandonClaimAsync( job.Context.Run, Claimant, 1 ) );
+		// The run was still the worker's (CANCELLING): released, it is aborted and the occurrence
+		// cancelled, not due again.
+		Assert.True( await _coordinator.AbandonClaimAsync( job.Context.Run, Claimant, 1 ) );
+		Assert.Equal( OccurrenceStatuses.Cancelled, ( await GetOccurrenceAsync( job.Context.Occurrence ) ).Status );
+		Assert.Equal( RunResults.Aborted, ( await GetRunAsync( job.Context.Run ) ).Result );
 	}
 
 	// The released claim is no longer the worker's: a late completion of it is refused.
@@ -1776,8 +1781,12 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 	// == Delete ==
 
-	[Fact]
-	public async Task DeletedScheduleRenewFailsAndCompletionIsUnknownRun()
+	// A delete does not interrupt a run: its occurrence is CANCELLING, its renewals succeed, and its
+	// report is recorded (COMPLETED on success, CANCELLED otherwise); nothing follows it.
+	[Theory]
+	[InlineData( RunResults.Succeeded, OccurrenceStatuses.Completed )]
+	[InlineData( RunResults.Failed, OccurrenceStatuses.Cancelled )]
+	public async Task ADeletedSchedulesRunFinishes( string result, string status )
 	{
 		string schedule = await InsertDueScheduleAsync();
 
@@ -1785,9 +1794,417 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 		await _scheduler.DeleteAsync( schedule );
 
+		Assert.Equal( OccurrenceStatuses.Cancelling, ( await GetOccurrenceAsync( job.Context.Occurrence ) ).Status );
+		Assert.True( await _coordinator.RenewClaimAsync( job.Context.Run, Claimant, 1 ) );
+
+		await CompleteAsync( job, result: result );
+
+		Assert.Equal( status, ( await GetOccurrenceAsync( job.Context.Occurrence ) ).Status );
+		Assert.Empty( await GetLiveAsync( schedule ) );
+		Assert.Equal( result, ( await GetRunAsync( job.Context.Run ) ).Result );
+	}
+
+	// A deleted schedule stays readable but refuses every other action; a second delete changes
+	// nothing.
+	[Fact]
+	public async Task ADeletedScheduleRefusesEveryOtherAction()
+	{
+		string schedule = await InsertScheduleAsync( Now.AddMinutes( 30 ) );
+
+		await _scheduler.DeleteAsync( schedule );
+
+		ScheduleInfo deleted = await _scheduler.GetScheduleAsync( schedule );
+
+		Assert.Equal( Owner, deleted.State.Deleted?.Actor.Identifier );
+		Assert.Equal( Now, deleted.State.Deleted?.Timestamp );
+		Assert.Equal( OccurrenceStatuses.Cancelled, ( await GetOccurrenceAsync( FirstOccurrence( schedule ) ) ).Status );
+		Assert.DoesNotContain( await _scheduler.GetSchedulesAsync( _domain ), listed => listed.Identifier == schedule );
+
+		foreach( Func<Task> action in new Func<Task>[]
+				{
+					() => _scheduler.UpdateDefinitionAsync( schedule, NewDefinition( _jobType ) ),
+					() => _scheduler.PauseAsync( schedule ),
+					() => _scheduler.ResumeAsync( schedule ),
+					() => _scheduler.EnableAsync( schedule ),
+					() => _scheduler.DisableAsync( schedule ),
+					() => _scheduler.RunNowAsync( schedule )
+				} )
+			Assert.Equal( schedule, ( await Assert.ThrowsAsync<ScheduleDeletedException>( action ) ).Schedule );
+
+		_clock.Advance( TimeSpan.FromMinutes( 1 ) );
+
+		await _scheduler.DeleteAsync( schedule );
+
+		Assert.Equal( deleted.State.Deleted?.Timestamp, ( await _scheduler.GetScheduleAsync( schedule ) ).State.Deleted?.Timestamp );
+	}
+
+	// == Pause, resume, disable, enable ==
+
+	// A pause lets a run finish as PAUSING: its success concludes the occurrence, and the next one is
+	// created PAUSED.
+	[Fact]
+	public async Task APausedRunThatSucceedsCreatesAPausedNextOccurrence()
+	{
+		string schedule = await InsertDueScheduleAsync();
+
+		ClaimedJob job = await ClaimSingleAsync( schedule );
+
+		await _scheduler.PauseAsync( schedule );
+
+		Assert.Equal( OccurrenceStatuses.Pausing, ( await GetOccurrenceAsync( job.Context.Occurrence ) ).Status );
+		Assert.True( await _coordinator.RenewClaimAsync( job.Context.Run, Claimant, 1 ) );
+
+		await CompleteAsync( job );
+
+		Assert.Equal( OccurrenceStatuses.Completed, ( await GetOccurrenceAsync( job.Context.Occurrence ) ).Status );
+
+		OccurrenceInfo next = Assert.Single( await GetLiveAsync( schedule ) );
+
+		Assert.Equal( OccurrenceStatuses.Paused, next.Status );
+		Assert.Equal( job.Context.ScheduledFor.AddHours( 1 ), next.ScheduledFor );
+	}
+
+	// A PAUSING run that fails waits out the pause as PAUSED, due after its backoff, and is retried
+	// after resume.
+	[Fact]
+	public async Task APausedRunThatFailsIsRetriedAfterResume()
+	{
+		string schedule = await InsertDueScheduleAsync();
+
+		ClaimedJob job = await ClaimSingleAsync( schedule );
+
+		await _scheduler.PauseAsync( schedule );
+
+		await CompleteAsync( job, result: RunResults.Failed );
+
+		OccurrenceInfo paused = await GetOccurrenceAsync( job.Context.Occurrence );
+
+		Assert.Equal( OccurrenceStatuses.Paused, paused.Status );
+		Assert.Equal( Now.AddMinutes( 1 ), paused.DueAt );
+
+		_clock.Advance( TimeSpan.FromMinutes( 1 ) );
+
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ) );
+
+		await _scheduler.ResumeAsync( schedule );
+
+		ClaimedJob retry = await ClaimSingleAsync( schedule );
+
+		Assert.Equal( RunTriggers.Retry, retry.Context.Trigger );
+		Assert.Equal( 2, retry.Context.Attempt );
+	}
+
+	// Design section 6, rule 3: a PAUSING run whose lease lapsed is over; the claim that reaches it
+	// makes the occurrence PAUSED (its run ABORTED) rather than running it.
+	[Fact]
+	public async Task ALapsedPausingRunEndsPaused()
+	{
+		string schedule = await InsertDueScheduleAsync();
+
+		ClaimedJob job = await ClaimSingleAsync( schedule, worker: 1 );
+
+		await _scheduler.PauseAsync( schedule );
+
+		LapseClaims();
+
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 2, _jobType ) );
+
+		Assert.Equal( OccurrenceStatuses.Paused, ( await GetOccurrenceAsync( job.Context.Occurrence ) ).Status );
+		Assert.Equal( RunResults.Aborted, ( await GetRunAsync( job.Context.Run ) ).Result );
+		Assert.Equal( RunResults.Aborted, ( await GetScheduleAsync( schedule ) ).State.LastRun?.Result );
+	}
+
+	// The same for a CANCELLING run whose holder claims again after a restart: CANCELLED.
+	[Fact]
+	public async Task AnOwnCancellingRunEndsCancelled()
+	{
+		string schedule = await InsertDueScheduleAsync();
+
+		ClaimedJob job = await ClaimSingleAsync( schedule );
+
+		await _scheduler.DisableAsync( schedule );
+
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ) );
+
+		Assert.Equal( OccurrenceStatuses.Cancelled, ( await GetOccurrenceAsync( job.Context.Occurrence ) ).Status );
+		Assert.Equal( RunResults.Aborted, ( await GetRunAsync( job.Context.Run ) ).Result );
+	}
+
+	// FIRE_ONCE: resume inserts nothing; the late occurrence runs once as a misfire, and the schedule
+	// continues after now.
+	[Fact]
+	public async Task ResumeUnderFireOnceRunsTheLateOccurrenceOnce()
+	{
+		DateTime scheduledFor = Now.AddMinutes( 1 );
+		string schedule = await InsertScheduleAsync( scheduledFor );
+
+		await _scheduler.PauseAsync( schedule );
+
+		_clock.Advance( TimeSpan.FromHours( 3 ) );
+
+		await _scheduler.ResumeAsync( schedule );
+
+		Assert.Single( await GetLiveAsync( schedule ) );
+
+		ClaimedJob job = await ClaimSingleAsync( schedule );
+
+		Assert.Equal( RunTriggers.Misfire, job.Context.Trigger );
+		Assert.Equal( scheduledFor, job.Context.ScheduledFor );
+
+		await CompleteAsync( job );
+
+		Assert.Equal( scheduledFor.AddHours( 3 ), Assert.Single( await GetLiveAsync( schedule ) ).ScheduledFor );
+	}
+
+	// SKIP: the late occurrence is skipped at its claim, and the schedule continues after now.
+	[Fact]
+	public async Task ResumeUnderSkipSkipsTheLateOccurrence()
+	{
+		DateTime scheduledFor = Now.AddMinutes( 1 );
+		string schedule = await InsertScheduleAsync( scheduledFor, MisfireHandlings.Skip );
+
+		await _scheduler.PauseAsync( schedule );
+
+		_clock.Advance( TimeSpan.FromHours( 3 ) );
+
+		await _scheduler.ResumeAsync( schedule );
+
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ) );
+		Assert.Equal( OccurrenceStatuses.Skipped, ( await GetOccurrenceAsync( FirstOccurrence( schedule ) ) ).Status );
+		Assert.Equal( scheduledFor.AddHours( 3 ), Assert.Single( await GetLiveAsync( schedule ) ).ScheduledFor );
+	}
+
+	// RUN_ALL: resume inserts the occurrences missed during the pause, after the latest existing one up
+	// to now, and each runs.
+	[Fact]
+	public async Task ResumeUnderRunAllRunsEveryMissedOccurrence()
+	{
+		DateTime scheduledFor = Now.AddMinutes( 1 );
+		string schedule = await InsertScheduleAsync( scheduledFor, MisfireHandlings.RunAll );
+
+		await _scheduler.PauseAsync( schedule );
+
+		_clock.Advance( TimeSpan.FromHours( 3 ) );
+
+		await _scheduler.ResumeAsync( schedule );
+
+		OccurrenceInfo[] live = await GetLiveAsync( schedule );
+
+		Assert.Equal(
+				new[] { scheduledFor, scheduledFor.AddHours( 1 ), scheduledFor.AddHours( 2 ) },
+				live.Select( occurrence => occurrence.ScheduledFor ) );
+		Assert.All( live.Skip( 1 ), occurrence => Assert.Equal( RunTriggers.Misfire, occurrence.Trigger ) );
+
+		for( int run = 0; run < 3; run++ )
+		{
+			ClaimedJob job = await ClaimSingleAsync( schedule );
+
+			Assert.Equal( scheduledFor.AddHours( run ), job.Context.ScheduledFor );
+
+			await CompleteAsync( job );
+		}
+
+		// The last conclusion continued after the latest occurrence, into the future.
+		Assert.Equal( scheduledFor.AddHours( 3 ), Assert.Single( await GetLiveAsync( schedule ) ).ScheduledFor );
+	}
+
+	// Past the long-pause threshold a RUN_ALL resume needs a count: refused without one; with one,
+	// only that many of the most recent missed occurrences run, and the head never claimed is skipped.
+	[Fact]
+	public async Task ResumeUnderRunAllAfterALongPauseNeedsACount()
+	{
+		string schedule = await InsertScheduleAsync( Now.AddMinutes( 1 ), MisfireHandlings.RunAll );
+
+		await _scheduler.PauseAsync( schedule );
+
+		_clock.Advance( TimeSpan.FromDays( 8 ) );
+
+		Assert.Equal(
+				"occurrences",
+				( await Assert.ThrowsAsync<ArgumentException>( () => _scheduler.ResumeAsync( schedule ) ) ).ParamName );
+		Assert.True( ( await GetScheduleAsync( schedule ) ).State.Paused );
+
+		await _scheduler.ResumeAsync( schedule, 2 );
+
+		Assert.Equal( OccurrenceStatuses.Skipped, ( await GetOccurrenceAsync( FirstOccurrence( schedule ) ) ).Status );
+		Assert.Equal( 2, ( await GetLiveAsync( schedule ) ).Length );
+
+		// The skipped head is recorded as the claim records a misfire skip: a SKIPPED run, attempt 0,
+		// and the schedule's last run.
+		ScheduleRun skipped = Assert.Single( await GetRunsAsync( schedule ) );
+
+		Assert.Equal( FirstOccurrence( schedule ), skipped.Occurrence );
+		Assert.Equal( RunResults.Skipped, skipped.Result );
+		Assert.Equal( 0, skipped.Attempt );
+		Assert.Equal( RunResults.Skipped, ( await GetScheduleAsync( schedule ) ).State.LastRun?.Result );
+	}
+
+	// Disable cancels pending work by default; nothing is claimed.
+	[Fact]
+	public async Task DisableCancelsPendingWork()
+	{
+		string schedule = await InsertDueScheduleAsync();
+
+		await _scheduler.DisableAsync( schedule );
+
+		Assert.False( ( await GetScheduleAsync( schedule ) ).State.Enabled );
+		Assert.Equal( OccurrenceStatuses.Cancelled, ( await GetOccurrenceAsync( FirstOccurrence( schedule ) ) ).Status );
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ) );
+	}
+
+	// With keep, work already due stays and is claimed while the schedule is disabled; its conclusion
+	// creates nothing.
+	[Fact]
+	public async Task DisableWithKeepLeavesDueWorkToRun()
+	{
+		string schedule = await InsertDueScheduleAsync();
+
+		await _scheduler.DisableAsync( schedule, keep: true );
+
+		ClaimedJob job = await ClaimSingleAsync( schedule );
+
+		await CompleteAsync( job );
+
+		Assert.Empty( await GetLiveAsync( schedule ) );
+	}
+
+	// Enable creates the next occurrence after now on the recurrence's grid: the disabled period is
+	// skipped.
+	[Fact]
+	public async Task EnableSkipsTheDisabledPeriod()
+	{
+		DateTime scheduledFor = Now.AddSeconds( -1 );
+		string schedule = await InsertScheduleAsync( scheduledFor );
+
+		await _scheduler.DisableAsync( schedule );
+
+		_clock.Advance( TimeSpan.FromHours( 3 ) );
+
+		await _scheduler.EnableAsync( schedule );
+
+		ScheduleInfo enabled = await GetScheduleAsync( schedule );
+
+		Assert.True( enabled.State.Enabled );
+		Assert.Equal( Now, enabled.State.LastEnabled?.Timestamp );
+		Assert.Equal( scheduledFor.AddHours( 4 ), Assert.Single( await GetLiveAsync( schedule ) ).ScheduledFor );
+	}
+
+	// A run cancelled by a disable, enabled while paused, runs on as PAUSING: its success concludes it
+	// and the next occurrence is PAUSED.
+	[Fact]
+	public async Task EnableWhilePausedRevivesACancelledRunAsPausing()
+	{
+		string schedule = await InsertDueScheduleAsync();
+
+		ClaimedJob job = await ClaimSingleAsync( schedule );
+
+		await _scheduler.DisableAsync( schedule );
+		await _scheduler.PauseAsync( schedule );
+
+		Assert.Equal( OccurrenceStatuses.Cancelling, ( await GetOccurrenceAsync( job.Context.Occurrence ) ).Status );
+
+		await _scheduler.EnableAsync( schedule );
+
+		Assert.Equal( OccurrenceStatuses.Pausing, ( await GetOccurrenceAsync( job.Context.Occurrence ) ).Status );
+
+		await CompleteAsync( job );
+
+		Assert.Equal( OccurrenceStatuses.Paused, Assert.Single( await GetLiveAsync( schedule ) ).Status );
+	}
+
+	// Enable revives the future occurrence the disable cancelled: an hourly schedule disabled at 10:30
+	// and enabled at 10:40 still runs 11:00, and nothing else is created.
+	[Fact]
+	public async Task EnableRevivesTheFutureOccurrenceTheDisableCancelled()
+	{
+		DateTime scheduledFor = Now.AddMinutes( 30 );
+		string schedule = await InsertScheduleAsync( scheduledFor );
+
+		await _scheduler.DisableAsync( schedule );
+
+		Assert.Equal( OccurrenceStatuses.Cancelled, ( await GetOccurrenceAsync( FirstOccurrence( schedule ) ) ).Status );
+
+		_clock.Advance( TimeSpan.FromMinutes( 10 ) );
+
+		await _scheduler.EnableAsync( schedule );
+
+		Assert.Equal( FirstOccurrence( schedule ), Assert.Single( await GetLiveAsync( schedule ) ).Identifier );
+
+		_clock.Advance( TimeSpan.FromMinutes( 20 ) );
+
+		ClaimedJob job = await ClaimSingleAsync( schedule );
+
+		Assert.Equal( scheduledFor, job.Context.ScheduledFor );
+		Assert.Equal( RunTriggers.Schedule, job.Context.Trigger );
+	}
+
+	// Enabled once the cancelled occurrence's time has passed (at 11:30), the schedule leaves it
+	// CANCELLED and continues on the grid after it (12:00).
+	[Fact]
+	public async Task EnableAfterTheCancelledTimePassedContinuesAfterIt()
+	{
+		DateTime scheduledFor = Now.AddMinutes( 30 );
+		string schedule = await InsertScheduleAsync( scheduledFor );
+
+		await _scheduler.DisableAsync( schedule );
+
+		_clock.Advance( TimeSpan.FromHours( 1 ) );
+
+		await _scheduler.EnableAsync( schedule );
+
+		Assert.Equal( OccurrenceStatuses.Cancelled, ( await GetOccurrenceAsync( FirstOccurrence( schedule ) ) ).Status );
+		Assert.Equal( scheduledFor.AddHours( 1 ), Assert.Single( await GetLiveAsync( schedule ) ).ScheduledFor );
+	}
+
+	// A recurrence change while disabled deletes the cancelled future occurrence: the enable then
+	// creates the new recurrence's occurrence at the same time without breaking the unique (schedule,
+	// scheduledFor) key, and revives nothing of the old recurrence.
+	[Fact]
+	public async Task DisableThenARecurrenceChangeKeepingTheTimeThenEnable()
+	{
+		DateTime scheduledFor = Now.AddMinutes( 30 );
+		string schedule = await InsertScheduleAsync( scheduledFor );
+
+		await _scheduler.DisableAsync( schedule );
+
+		// The new grid, anchored at the old occurrence's time, has that time on it.
+		ScheduleDefinition definition = ( await GetScheduleAsync( schedule ) ).Definition;
+
+		await _scheduler.UpdateDefinitionAsync(
+				schedule, definition with { Recurrence = definition.Recurrence with { NotBefore = scheduledFor } } );
+
 		Assert.Empty( await GetOccurrencesAsync( schedule ) );
-		Assert.False( await _coordinator.RenewClaimAsync( job.Context.Run, Claimant, 1 ) );
-		await Assert.ThrowsAsync<UnknownRunException>( () => CompleteAsync( job ) );
+
+		await _scheduler.EnableAsync( schedule );
+
+		OccurrenceInfo created = Assert.Single( await GetOccurrencesAsync( schedule ) );
+
+		Assert.Equal( scheduledFor, created.ScheduledFor );
+		Assert.Equal( OccurrenceStatuses.Pending, created.Status );
+		Assert.NotEqual( FirstOccurrence( schedule ), created.Identifier );
+	}
+
+	// RUN_ALL: an occurrence a disable kept that concludes after the enable continues after the
+	// enable's time, instead of backfilling the disabled period one occurrence at a time.
+	[Fact]
+	public async Task AKeptRunAllHeadConcludingAfterAnEnableDoesNotBackfill()
+	{
+		DateTime scheduledFor = Now.AddSeconds( -1 );
+		string schedule = await InsertScheduleAsync( scheduledFor, MisfireHandlings.RunAll );
+
+		await _scheduler.DisableAsync( schedule, keep: true );
+
+		// Nothing claimed it while disabled.
+		_clock.Advance( TimeSpan.FromDays( 30 ) );
+
+		await _scheduler.EnableAsync( schedule );
+
+		Assert.Equal( FirstOccurrence( schedule ), Assert.Single( await GetLiveAsync( schedule ) ).Identifier );
+
+		await CompleteAsync( await ClaimSingleAsync( schedule ) );
+
+		// The first grid time after the enable (30 days, so 720 hours, after the kept one plus 1 s).
+		Assert.Equal( scheduledFor.AddHours( 721 ), Assert.Single( await GetLiveAsync( schedule ) ).ScheduledFor );
 	}
 
 	// == Authorization ==
@@ -1852,13 +2269,20 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 	// nothing due), or the put-back (the late completion is then refused, and the peer claims the
 	// occurrence as a new run). The loser must never see a raw store failure instead — on Postgres,
 	// a serialization failure (40001) — and a reported run must never be put back.
+	//
+	// The put-back has one more legitimate shape on Postgres: the refused completion, which waited for
+	// the schedule's row, still holds the occurrence's row while the claim's next attempt reads it, so
+	// that read skips it ('skip locked') and the claim returns nothing. The occurrence is then PENDING,
+	// unheld, with its run aborted, and the next claim takes it.
+	//
+	// This free race checks only that every outcome is one of these. Which ordering occurs is up to
+	// the scheduler and the load, so requiring both made the test flaky; each ordering has a
+	// deterministic test of its own (LapsedClaimNotReachedStillBelongsToItsHolder,
+	// CompletionFromAWorkerThatLostTheClaimIsRefused and ALateCompletionInFlightKeepsTheClaimFromWaiting).
 	[Fact]
 	public async Task LateCompletionRacingPutBackHasExactlyOneWinner()
 	{
-		// Run at least this many iterations, then until both orderings have occurred, up to a cap:
-		// how the two land is up to the scheduler, so a fixed count could end without one of them.
-		const int minimumIterations = 60;
-		const int maximumIterations = 1000;
+		const int iterations = 60;
 		const string completer = "late-completer";
 		const string claimer = "claimer";
 
@@ -1871,13 +2295,9 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		ExecutionCoordinator claiming =
 			CreateCoordinator( "run-claimer", SecurityManagerFactory.CreateAlwaysAuthorized( claimer ) );
 
-		int completed = 0;
-		int putBack = 0;
 		List<string> failures = new();
 
-		for( int iteration = 0;
-			iteration < maximumIterations && ( iteration < minimumIterations || completed == 0 || putBack == 0 );
-			iteration++ )
+		for( int iteration = 0; iteration < iterations; iteration++ )
 		{
 			string schedule = await InsertDueScheduleAsync();
 
@@ -1910,11 +2330,13 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 				runs.Length == 2 && first?.Result == RunResults.Aborted &&
 				occurrence.Status == OccurrenceStatuses.InProgress && occurrence.Lease?.ClaimedBy == claimerHolder;
 
-			if( completionWon )
-				completed++;
-			else if( putBackWon )
-				putBack++;
-			else
+			bool putBackWonClaimSkipped =
+				completionError is ClaimNotHeldException && claimError is null && claimed is null &&
+				runs.Length == 1 && first?.Result == RunResults.Aborted &&
+				occurrence.Status == OccurrenceStatuses.Pending && occurrence.Lease is null &&
+				( await claiming.ClaimDueJobAsync( claimer, 1, _jobType ) )?.Context.Occurrence == occurrence.Identifier;
+
+			if( !( completionWon || putBackWon || putBackWonClaimSkipped ) )
 				failures.Add(
 						$"iteration {iteration} (stagger {stagger.TotalMilliseconds} ms): " +
 						$"completion {Describe( completionError )}; " +
@@ -1928,10 +2350,66 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		}
 
 		Assert.True( failures.Count == 0, string.Join( Environment.NewLine, failures ) );
+	}
 
-		// Both orderings must actually have been exercised, or the test proves nothing.
-		Assert.True( completed > 0, $"The completion never won ({putBack} put-backs)." );
-		Assert.True( putBack > 0, $"The put-back never won ({completed} completions)." );
+	// Waits until a unit other than the caller's holds the schedule's row: a read that skips locked
+	// rows then finds no schedule. Postgres only (SQLite skips nothing). The loop is bounded by
+	// NoWaitBound: a unit that never takes the lock fails the test instead of hanging it.
+	private async Task WaitUntilScheduleRowIsHeldAsync( string schedule )
+	{
+		using CancellationTokenSource bound = new( NoWaitBound );
+
+		while( await _scheduleDatabase.ApplicationData.WriteAsync(
+						( session, context ) => session.GetScheduleAsync( context, RowLock.SkipLocked ), schedule ) is not null )
+			await Task.Delay( TimeSpan.FromMilliseconds( 10 ), bound.Token );
+	}
+
+	// A late completion caught in flight (it holds the schedule's row and waits for the occurrence's,
+	// which a third unit holds) keeps a peer's claim from reaching the lapsed occurrence, and the claim
+	// does not wait for it: it returns nothing at once. Released, the completion is recorded, the claim
+	// being still the reporter's own. On SQLite every write unit holds the database's write lock, so
+	// there is nothing to catch in flight: the completion and then the claim run in turn.
+	[Fact]
+	public async Task ALateCompletionInFlightKeepsTheClaimFromWaiting()
+	{
+		string schedule = await InsertDueScheduleAsync();
+
+		ClaimedJob job = await ClaimSingleAsync( schedule );
+
+		LapseClaims();
+
+		if( !LocksRows )
+		{
+			await CompleteAsync( job );
+
+			Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 2, _jobType ) );
+			Assert.Equal( OccurrenceStatuses.Completed, ( await GetOccurrenceAsync( job.Context.Occurrence ) ).Status );
+
+			return;
+		}
+
+		(Task unit, TaskCompletionSource release) = await HoldOccurrenceRowAsync( job.Context.Occurrence );
+		Task completion;
+
+		try
+		{
+			completion = Task.Run( () => CompleteAsync( job ) );
+
+			await WaitUntilScheduleRowIsHeldAsync( schedule );
+
+			Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 2, _jobType ).WaitAsync( NoWaitBound ) );
+			Assert.False( completion.IsCompleted, "The completion should wait for the occurrence's row." );
+		}
+		finally
+		{
+			release.TrySetResult();
+		}
+
+		await unit;
+		await completion.WaitAsync( NoWaitBound );
+
+		Assert.Equal( RunResults.Succeeded, Assert.Single( await GetRunsAsync( schedule ) ).Result );
+		Assert.Equal( OccurrenceStatuses.Completed, ( await GetOccurrenceAsync( job.Context.Occurrence ) ).Status );
 	}
 
 	// The worker's renewal races its own completion of the run, which clears the occurrence's lease.
@@ -2104,6 +2582,111 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 						$"completion {Describe( completionError )}; update {Describe( updateError )}; " +
 						$"live {string.Join( ", ", live.Select( occurrence => $"{occurrence.Status} at {occurrence.ScheduledFor:O}" ) )} " +
 						$"(expected one at {expected:O}); name {after.Definition.Name}" );
+
+			await DeleteScheduleAsync( schedule );
+		}
+
+		Assert.True( failures.Count == 0, string.Join( Environment.NewLine, failures ) );
+	}
+
+	// A claim and then a pause of the same schedule: the claimed run finishes as PAUSING.
+	[Fact]
+	public async Task AClaimBeforeAPauseEndsPausing()
+	{
+		string schedule = await InsertDueScheduleAsync();
+
+		ClaimedJob job = await ClaimSingleAsync( schedule );
+
+		await _scheduler.PauseAsync( schedule );
+
+		Assert.Equal( FirstOccurrence( schedule ), job.Context.Occurrence );
+		Assert.Equal( OccurrenceStatuses.Pausing, ( await GetOccurrenceAsync( FirstOccurrence( schedule ) ) ).Status );
+	}
+
+	// A pause caught in flight holds the schedule's row: it locked the row and waits to write an
+	// occurrence of the schedule (a future one, whose row a third unit holds). A claim meanwhile does
+	// not wait for it and claims nothing of the schedule; released, the pause makes the due occurrence
+	// PAUSED. On SQLite every write unit holds the database's write lock, so there is nothing to catch
+	// in flight: the pause and then the claim run in turn.
+	[Fact]
+	public async Task AClaimDuringAPauseInFlightDoesNotWaitAndClaimsNothing()
+	{
+		string schedule = await InsertDueScheduleAsync();
+
+		if( !LocksRows )
+		{
+			await _scheduler.PauseAsync( schedule );
+
+			Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ) );
+			Assert.Equal( OccurrenceStatuses.Paused, ( await GetOccurrenceAsync( FirstOccurrence( schedule ) ) ).Status );
+
+			return;
+		}
+
+		// A future occurrence of the same schedule: the pause must write it too, and it is no claim
+		// candidate (not due), so holding its row stalls the pause without touching the claim's reads.
+		ScheduleInfo locked = await GetScheduleAsync( schedule );
+		OccurrenceInfo future = OccurrenceRules.New(
+				schedule, locked.Definition, $"{schedule}-future", Now.AddMinutes( 30 ), RunTriggers.Schedule,
+				OccurrenceStatuses.Pending, Now );
+
+		await _scheduleDatabase.ApplicationData.WriteAsync(
+				( session, context ) => session.InsertOccurrenceAsync( context ), future );
+
+		(Task unit, TaskCompletionSource release) = await HoldOccurrenceRowAsync( future.Identifier );
+		Task pause;
+
+		try
+		{
+			pause = Task.Run( () => _scheduler.PauseAsync( schedule ) );
+
+			await WaitUntilScheduleRowIsHeldAsync( schedule );
+
+			Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ).WaitAsync( NoWaitBound ) );
+			Assert.False( pause.IsCompleted, "The pause should wait for the future occurrence's row." );
+		}
+		finally
+		{
+			release.TrySetResult();
+		}
+
+		await unit;
+		await pause.WaitAsync( NoWaitBound );
+
+		Assert.Equal( OccurrenceStatuses.Paused, ( await GetOccurrenceAsync( FirstOccurrence( schedule ) ) ).Status );
+		Assert.Equal( OccurrenceStatuses.Paused, ( await GetOccurrenceAsync( future.Identifier ) ).Status );
+		Assert.Empty( await GetRunsAsync( schedule ) );
+	}
+
+	// A claim racing a pause of the same schedule, run freely: both lock the schedule's row, so either
+	// the claim wins (the pause then makes its run PAUSING) or the pause does (the occurrence is PAUSED
+	// and the claim finds nothing). Neither fails. Only the outcome of each iteration is checked: which
+	// ordering occurs is up to the scheduler and the load, and each has a deterministic test above.
+	[Fact]
+	public async Task AClaimRacingAPauseHasOneOfTwoOutcomes()
+	{
+		const int iterations = 60;
+
+		List<string> failures = new();
+
+		for( int iteration = 0; iteration < iterations; iteration++ )
+		{
+			string schedule = await InsertDueScheduleAsync();
+			TimeSpan stagger = Stagger( iteration );
+
+			(Exception? pauseError, Exception? claimError, ClaimedJob? claimed) = await RaceAsync(
+					stagger, () => _scheduler.PauseAsync( schedule ),
+					() => _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ) );
+
+			OccurrenceInfo occurrence = await GetOccurrenceAsync( FirstOccurrence( schedule ) );
+
+			bool claimWon = claimed?.Context.Schedule == schedule && occurrence.Status == OccurrenceStatuses.Pausing;
+			bool pauseWon = claimed is null && occurrence.Status == OccurrenceStatuses.Paused;
+
+			if( pauseError is not null || claimError is not null || !( claimWon || pauseWon ) )
+				failures.Add(
+						$"iteration {iteration} (stagger {stagger.TotalMilliseconds} ms): pause {Describe( pauseError )}; " +
+						$"claim {Describe( claimError )} ({claimed?.Context.Schedule ?? "nothing"}); occurrence {occurrence.Status}" );
 
 			await DeleteScheduleAsync( schedule );
 		}

@@ -81,18 +81,73 @@ public class ClaimRulesTests
 		Assert.Equal( new ClaimDecision( ClaimAction.PassOver ), Decide( manual, live: new[] { manual, running } ) );
 	}
 
-	[Theory]
-	[InlineData( false, true, null )] // disabled
-	[InlineData( true, false, null )] // paused (the holder's own claim included, below)
-	[InlineData( true, true, "other" )] // the schedule's job type changed since the candidate read
-	public void NothingOfAnUnclaimableScheduleIsClaimed( bool enabled, bool unpaused, string? jobType )
+	// The schedule's job type changed since the candidate read selected by the occurrence's copy.
+	[Fact]
+	public void NothingOfAnotherJobTypeIsClaimed()
 	{
-		ScheduleInfo schedule = Schedule( enabled: enabled, paused: !unpaused );
+		Assert.Equal( ClaimAction.PassOver, Decide( Pending( Now ), jobType: "other" ).Action );
+		Assert.Equal( ClaimAction.PassOver, Decide( Running( Now, Holder, Now.AddMinutes( 1 ) ), jobType: "other" ).Action );
+	}
 
-		Assert.Equal( ClaimAction.PassOver, Decide( Pending( Now ), schedule, jobType: jobType ).Action );
+	// Whether an occurrence is claimable is its status: work a disable kept is PENDING, and runs while
+	// the schedule is disabled.
+	[Fact]
+	public void KeptWorkOfADisabledScheduleIsClaimed()
+	{
+		Assert.Equal( ClaimAction.Start, Decide( Pending( Now ), Schedule( enabled: false ) ).Action );
+	}
+
+	// A PENDING occurrence of a paused or deleted schedule breaks the management actions' invariants:
+	// passed over (and logged), never claimed.
+	[Fact]
+	public void PendingOccurrenceOfAPausedOrDeletedScheduleIsInconsistent()
+	{
+		ScheduleInfo deleted = Schedule() with
+		{
+			State = Schedule().State with
+			{
+				Deleted = new Pug.Effable.ActionContext<Pug.Effable.Reference>
+				{
+					Actor = new Pug.Effable.Reference { Type = "USER", Identifier = "owner-1" }, Timestamp = Now
+				}
+			}
+		};
+
+		Assert.Equal( ClaimAction.Inconsistent, Decide( Pending( Now ), Schedule( paused: true ) ).Action );
+		Assert.Equal( ClaimAction.Inconsistent, Decide( Pending( Now ), deleted ).Action );
+	}
+
+	// Design section 6, rule 3: a PAUSING or CANCELLING run that lapsed, or whose holder claims again
+	// after a restart, is over; another worker's live one is left alone.
+	[Theory]
+	[InlineData( OccurrenceStatuses.Pausing )]
+	[InlineData( OccurrenceStatuses.Cancelling )]
+	public void AnEndedPausingOrCancellingRunIsFinished( string status )
+	{
 		Assert.Equal(
-				ClaimAction.PassOver,
-				Decide( Running( Now, Holder, Now.AddMinutes( 1 ) ), schedule, jobType: jobType ).Action );
+				new ClaimDecision( ClaimAction.Finish ),
+				Decide( Running( Now, "elsewhere/1", Now ) with { Status = status } ) );
+		Assert.Equal(
+				new ClaimDecision( ClaimAction.Finish ),
+				Decide( Running( Now, Holder, Now.AddMinutes( 1 ) ) with { Status = status } ) );
+		Assert.Equal(
+				new ClaimDecision( ClaimAction.PassOver ),
+				Decide( Running( Now, "elsewhere/1", Now.AddMinutes( 1 ) ) with { Status = status } ) );
+	}
+
+	// One run of a schedule at a time: PAUSING and CANCELLING runs are still under way.
+	[Theory]
+	[InlineData( OccurrenceStatuses.Pausing )]
+	[InlineData( OccurrenceStatuses.Cancelling )]
+	public void APausingOrCancellingSiblingHoldsThePendingOccurrence( string status )
+	{
+		OccurrenceInfo manual = Pending( Now, trigger: RunTriggers.Manual, identifier: "manual" );
+		OccurrenceInfo running = Running( Now.AddHours( -1 ), "elsewhere/1", Now.AddMinutes( 1 ), identifier: "running" ) with
+		{
+			Status = status
+		};
+
+		Assert.Equal( new ClaimDecision( ClaimAction.PassOver ), Decide( manual, live: new[] { manual, running } ) );
 	}
 
 	[Fact]

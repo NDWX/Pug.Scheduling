@@ -166,14 +166,14 @@ namespace Pug.Scheduling
 				ClaimedBy = caller.Holder
 			};
 
-		// Finishes the IN_PROGRESS occurrence's current run as ABORTED: the run was interrupted and
-		// will not be reported, because the occurrence is re-taken, put back after a lapse, released,
-		// or failed for want of an attempt. A null Finished keeps meaning "still running". The
+		// Finishes the running occurrence's current run as ABORTED: the run was interrupted and will
+		// not be reported, because the occurrence is re-taken, put back after a lapse, released,
+		// finished (a PAUSING or CANCELLING one), or failed for want of an attempt. A null Finished keeps meaning "still running". The
 		// schedule's last-run summary records it, as the latest run to finish; the run started when the
 		// occurrence was claimed. The caller holds the schedule's row lock.
 		private static async Task AbortRunAsync( IDataSession session, OccurrenceInfo occurrence, DateTime now )
 		{
-			if( occurrence.Status != OccurrenceStatuses.InProgress || occurrence.Run is null )
+			if( !OccurrenceStatuses.Running.Contains( occurrence.Status ) || occurrence.Run is null )
 				return;
 
 			await session.FinishRunAsync( occurrence.Run, now, RunResults.Aborted, null ).ConfigureAwait( false );
@@ -194,13 +194,13 @@ namespace Pug.Scheduling
 			DateTime? latest = await session.GetLatestScheduledForAsync( schedule.Identifier, OccurrenceRules.ChainTriggers )
 											.ConfigureAwait( false );
 
-			DateTime? next = OccurrenceRules.NextAfter( schedule.Definition, ended, live, latest, now );
+			DateTime? next = OccurrenceRules.NextAfter( schedule, ended, live, latest, now );
 
 			if( next is not null )
 				await session.InsertOccurrenceAsync(
 								OccurrenceRules.New(
 										schedule.Identifier, schedule.Definition, _identifierGenerator.GetNext(), next.Value,
-										RunTriggers.Schedule, now ) )
+										RunTriggers.Schedule, OccurrenceRules.StatusFor( schedule.State ), now ) )
 							.ConfigureAwait( false );
 
 			return next;
@@ -316,7 +316,7 @@ namespace Pug.Scheduling
 				_logger.LogDebug(
 						"Occurrence {Occurrence} of schedule {Schedule} passed over by claimant {Claimant} worker {Worker}: " +
 						"another unit holds the schedule's row (a peer claiming or reporting, or a management write), " +
-						"or the schedule was deleted.",
+						"or the schedule was removed for good.",
 						candidate.Identifier, candidate.Schedule, caller.Claimant, caller.Worker );
 
 				return new CandidateOutcome( candidate.Identifier, null, true, null );
@@ -412,10 +412,40 @@ namespace Pug.Scheduling
 					return new CandidateOutcome( candidate.Identifier, null, true, null );
 				}
 
+				case ClaimAction.Finish:
+				{
+					// The run of a PAUSING or CANCELLING occurrence is over (its worker crashed or
+					// restarted) and no report will come: the occurrence settles where the pause or the
+					// cancellation wanted it. The attempt stays used.
+					string status = candidate.Status == OccurrenceStatuses.Pausing
+										? OccurrenceStatuses.Paused
+										: OccurrenceStatuses.Cancelled;
+
+					await AbortRunAsync( session, candidate, now ).ConfigureAwait( false );
+					await session.UpdateOccurrenceAsync( candidate with { Status = status, Lease = null } ).ConfigureAwait( false );
+
+					_logger.LogInformation(
+							"Occurrence {Occurrence} of schedule {Schedule} is {Status}: its run {Run}, held by " +
+							"{PreviousHolder}, ended without a report while the occurrence was {PreviousStatus} (run aborted).",
+							candidate.Identifier, schedule.Identifier, status, candidate.Run, candidate.Lease?.ClaimedBy,
+							candidate.Status );
+
+					return new CandidateOutcome( candidate.Identifier, null, true, null );
+				}
+
+				case ClaimAction.Inconsistent:
+					_logger.LogError(
+							"Occurrence {Occurrence} of schedule {Schedule} is PENDING although the schedule is {State}; " +
+							"passed over. The management actions should have paused or cancelled it.",
+							candidate.Identifier, schedule.Identifier,
+							schedule.State.Deleted is not null ? "deleted" : "paused" );
+
+					return new CandidateOutcome( candidate.Identifier, null, true, null );
+
 				default:
 					_logger.LogDebug(
 							"Occurrence {Occurrence} of schedule {Schedule} no longer qualifies for claimant {Claimant} " +
-							"worker {Worker}: claimed by a peer, not due, its schedule paused or changed, or another " +
+							"worker {Worker}: claimed by a peer, not due, its schedule's job type changed, or another " +
 							"occurrence of the schedule running.",
 							candidate.Identifier, schedule.Identifier, caller.Claimant, caller.Worker );
 
@@ -578,10 +608,11 @@ namespace Pug.Scheduling
 
 		// == Abandon ==
 
-		// Releases the claim (D27): the run is finished as ABORTED, and the occurrence returns to
-		// PENDING, due now, with the attempt given back, since the worker stopped the handler and the
-		// run did not count. Locks the schedule, then the occurrence, as a status change must. False
-		// when the caller does not hold the run.
+		// Releases the claim (D27): the run is finished as ABORTED, and the attempt is given back, since
+		// the worker stopped the handler and the run did not count. The occurrence goes where its status
+		// says the schedule wants it: IN_PROGRESS returns to PENDING, due now; PAUSING to PAUSED;
+		// CANCELLING to CANCELLED. Locks the schedule, then the occurrence, as a status change must.
+		// False when the caller does not hold the run.
 		private async Task<bool> AbandonAsync( IDataSession session, string run, Caller caller )
 		{
 			ScheduleRun record = await session.GetRunAsync( run ).ConfigureAwait( false );
@@ -608,10 +639,14 @@ namespace Pug.Scheduling
 
 			await AbortRunAsync( session, occurrence, now ).ConfigureAwait( false );
 
+			string status = occurrence.Status == OccurrenceStatuses.Pausing ? OccurrenceStatuses.Paused
+							: occurrence.Status == OccurrenceStatuses.Cancelling ? OccurrenceStatuses.Cancelled
+							: OccurrenceStatuses.Pending;
+
 			await session.UpdateOccurrenceAsync(
 							occurrence with
 							{
-								Status = OccurrenceStatuses.Pending,
+								Status = status,
 								DueAt = now,
 								Attempt = Math.Max( occurrence.Attempt - 1, 0 ),
 								Lease = null
@@ -646,7 +681,7 @@ namespace Pug.Scheduling
 
 		// Records the report of a run the caller holds: finishes the run, applies ReportRules.Next to its
 		// occurrence, and on a conclusion creates the schedule's next occurrence. The run must exist
-		// (UnknownRunException otherwise, as for a schedule deleted mid-run) and its occurrence must be
+		// (UnknownRunException otherwise) and its occurrence must be
 		// held by the reporter with this run current (ClaimNotHeldException otherwise: already reported,
 		// put back after a lapse, re-taken, or never the reporter's). A lapsed claim that no claim has
 		// reached since is still the reporter's own and is accepted.
@@ -701,7 +736,10 @@ namespace Pug.Scheduling
 							schedule.Identifier, new RunSummary { Started = record.Started, Finished = now, Result = result } )
 						.ConfigureAwait( false );
 
-			if( status == OccurrenceStatuses.Pending )
+			// Only a conclusion (COMPLETED or FAILED) may create the next occurrence. A retry (PENDING or
+			// PAUSED) waits, and a cancelled occurrence belongs to a disabled or deleted schedule, which
+			// gets none.
+			if( status != OccurrenceStatuses.Completed && status != OccurrenceStatuses.Failed )
 			{
 				await session.UpdateOccurrenceAsync( reported ).ConfigureAwait( false );
 

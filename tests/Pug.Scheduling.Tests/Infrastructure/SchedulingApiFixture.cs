@@ -1,6 +1,8 @@
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using Pug.Scheduling.Models;
+using Pug.Scheduling.WebApi.Models;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Authentication;
@@ -193,6 +195,10 @@ public sealed class SchedulingApiFixture : IAsyncLifetime
 	/// </summary>
 	internal IHttpApiClient CreateApiClient( string? user, string? scope = null ) =>
 		new HttpApiClient.HttpApiClient( new Uri( "http://localhost/" ), new TestHttpClientFactory( this, user, scope ) );
+
+	// The body of a registration (POST schedules): the definition and, optionally, the state.
+	internal static HttpContent RegistrationContent( ScheduleDefinition definition, ScheduleStateRequirement? state = null ) =>
+		JsonContent( new ScheduleRegistration { Definition = definition, State = state! } );
 
 	internal static HttpContent JsonContent<T>( T value )
 	{

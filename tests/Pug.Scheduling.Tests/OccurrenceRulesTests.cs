@@ -11,7 +11,7 @@ public class OccurrenceRulesTests
 	private static DateTime? NextAfter( OccurrenceInfo ended, ScheduleInfo? schedule = null, DateTime? latest = null,
 										params OccurrenceInfo[] others ) =>
 		OccurrenceRules.NextAfter(
-				( schedule ?? Schedule() ).Definition, ended, others.Append( ended ).ToList(), latest ?? ended.ScheduledFor, Now );
+				schedule ?? Schedule(), ended, others.Append( ended ).ToList(), latest ?? ended.ScheduledFor, Now );
 
 	[Fact]
 	public void NewOccurrenceIsPendingDueAtItsScheduledTimeWithTheDefinitionsCopies()
@@ -19,7 +19,7 @@ public class OccurrenceRulesTests
 		ScheduleDefinition definition = Schedule().Definition;
 
 		OccurrenceInfo occurrence =
-			OccurrenceRules.New( "schedule-1", definition, "occurrence-9", Now.AddHours( 1 ), RunTriggers.Manual, Now );
+			OccurrenceRules.New( "schedule-1", definition, "occurrence-9", Now.AddHours( 1 ), RunTriggers.Manual, OccurrenceStatuses.Pending, Now );
 
 		Assert.Equal(
 				Pending( Now.AddHours( 1 ), trigger: RunTriggers.Manual, identifier: "occurrence-9" ) with { Created = Now },
@@ -57,6 +57,29 @@ public class OccurrenceRulesTests
 		Assert.Equal(
 				Now.AddHours( -2 ),
 				NextAfter( Pending( Now.AddHours( -3 ) ), Schedule( MisfireHandlings.RunAll ) ) );
+	}
+
+	// ... but never into a disabled period: an occurrence a disable kept that concludes after the
+	// enable continues after the enable's time, not one occurrence at a time through the disabled
+	// period.
+	[Fact]
+	public void RunAllConclusionNeverStepsAtOrBeforeTheLastEnable()
+	{
+		ScheduleInfo schedule = Schedule( MisfireHandlings.RunAll );
+
+		ScheduleInfo enabledLater = schedule with
+		{
+			State = schedule.State with
+			{
+				LastEnabled = new Pug.Effable.ActionContext<Pug.Effable.Reference>
+				{
+					Actor = new Pug.Effable.Reference { Type = "USER", Identifier = "owner-1" },
+					Timestamp = Now.AddMinutes( -30 )
+				}
+			}
+		};
+
+		Assert.Equal( Now, NextAfter( Pending( Now.AddDays( -30 ) ), enabledLater ) );
 	}
 
 	[Fact]
@@ -101,6 +124,32 @@ public class OccurrenceRulesTests
 				Now.AddHours( 1 ),
 				NextAfter( Pending( Now.AddHours( -1 ) ), null, null,
 							Pending( Now.AddMinutes( -1 ), trigger: RunTriggers.Manual, identifier: "manual" ) ) );
+	}
+
+	// Design section 5, rule 2: a disabled or deleted schedule gets no next occurrence.
+	[Fact]
+	public void NothingIsCreatedForADisabledOrDeletedSchedule()
+	{
+		ScheduleInfo deleted = Schedule() with
+		{
+			State = Schedule().State with
+			{
+				Deleted = new Pug.Effable.ActionContext<Pug.Effable.Reference>
+				{
+					Actor = new Pug.Effable.Reference { Type = "USER", Identifier = "owner-1" }, Timestamp = Now
+				}
+			}
+		};
+
+		Assert.Null( NextAfter( Pending( Now.AddHours( -1 ) ), Schedule( enabled: false ) ) );
+		Assert.Null( NextAfter( Pending( Now.AddHours( -1 ) ), deleted ) );
+	}
+
+	[Fact]
+	public void CreatedOccurrencesArePausedWhileTheScheduleIsPaused()
+	{
+		Assert.Equal( OccurrenceStatuses.Paused, OccurrenceRules.StatusFor( Schedule( paused: true ).State ) );
+		Assert.Equal( OccurrenceStatuses.Pending, OccurrenceRules.StatusFor( Schedule().State ) );
 	}
 
 	[Fact]

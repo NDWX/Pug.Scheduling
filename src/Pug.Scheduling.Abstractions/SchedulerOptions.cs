@@ -27,5 +27,15 @@ namespace Pug.Scheduling.Abstractions
 		// The execution timeout given to a schedule that omits one. Whole seconds, at least 5
 		// seconds: the same floor as a timeout a schedule specifies.
 		public TimeSpan DefaultTimeout { get; init; } = TimeSpan.FromMinutes( 10 );
+
+		// A RUN_ALL schedule resumed after a pause longer than this (the resume's time less the time
+		// it was paused, ScheduleState.LastPaused) runs the occurrences it missed only as many as the
+		// caller says (IScheduler.ResumeAsync's occurrences). Positive.
+		public TimeSpan LongPauseThreshold { get; init; } = TimeSpan.FromDays( 7 );
+
+		// The most occurrences a RUN_ALL resume inserts for the ones it missed. A resume that missed
+		// more needs the caller's count, which may not exceed this. At least 1. Issue #53's stage 3
+		// replaces it with a per-domain setting.
+		public int MaximumResumeOccurrences { get; init; } = 1000;
 	}
 }

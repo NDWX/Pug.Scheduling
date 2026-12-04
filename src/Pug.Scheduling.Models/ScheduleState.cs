@@ -1,6 +1,7 @@
 using System;
 using System.ComponentModel.DataAnnotations;
 using System.Runtime.Serialization;
+using Pug.Effable;
 
 namespace Pug.Scheduling.Models
 {
@@ -24,6 +25,46 @@ namespace Pug.Scheduling.Models
 
 		[Required, DataMember( IsRequired = true )]
 		public bool Paused
+		{
+			get;
+#if NET5_0_OR_GREATER
+			init;
+#else
+			set;
+#endif
+		}
+
+		// When the schedule was last paused, and by whom; null when it never was. Pausing an already
+		// paused schedule changes nothing, so this is when the current pause began while Paused.
+		[DataMember]
+		public ActionContext<Reference> LastPaused
+		{
+			get;
+#if NET5_0_OR_GREATER
+			init;
+#else
+			set;
+#endif
+		}
+
+		// When the schedule was last enabled (registered enabled included), and by whom; null when it
+		// never was.
+		[DataMember]
+		public ActionContext<Reference> LastEnabled
+		{
+			get;
+#if NET5_0_OR_GREATER
+			init;
+#else
+			set;
+#endif
+		}
+
+		// When the schedule was deleted, and by whom; null while it is not. A deleted schedule stays
+		// readable by its identifier, with its runs, but appears in no list and refuses every other
+		// action (ScheduleDeletedException).
+		[DataMember]
+		public ActionContext<Reference> Deleted
 		{
 			get;
 #if NET5_0_OR_GREATER

@@ -1,6 +1,6 @@
 ---
 name: scheduling-api
-description: Use when an application creates or manages Pug.Scheduling schedules, i.e. calling IScheduler in-process or over HTTP with SchedulerClient (and its basePath) to register a schedule (ScheduleDefinition, cron with an IANA time zone or an interval, NotBefore/NotAfter, misfire and retry policies, timeout and their defaults), register on behalf of another owner (CREATE_ON_BEHALF), list, read, update a definition (and what happens to the schedule's occurrences), delete, pause, resume, run now (409 RunNowRefusedException / RunNowRefusedResultInfo while paused or while a manual run is pending) or read run history, or when handling its exceptions, HTTP status codes, SecurityOperations and the owner rule.
+description: Use when an application creates or manages Pug.Scheduling schedules, i.e. calling IScheduler in-process or over HTTP with SchedulerClient (and its basePath) to register a schedule (ScheduleDefinition, cron with an IANA time zone or an interval, NotBefore/NotAfter, misfire and retry policies, timeout and their defaults), register on behalf of another owner (CREATE_ON_BEHALF), list, read, choose the initial state (ScheduleStateRequirement: enabled, paused, first run time), update a definition (and what happens to the schedule's occurrences), delete (soft: 409 ScheduleDeletedException afterwards), pause, resume (RUN_ALL's count of missed occurrences), enable, disable (cancel or keep), run now (409 RunNowRefusedException / RunNowRefusedResultInfo while disabled, paused or while a manual run is pending) or read run history, or when handling its exceptions, HTTP status codes, SecurityOperations and the owner rule.
 ---
 
 # Managing schedules with `IScheduler`
@@ -16,10 +16,10 @@ Code against the interface and choose the implementation in DI. For what the sta
 
 | Package | For |
 |---|---|
-| `Pug.Scheduling.Abstractions` | `IScheduler`, `UnknownScheduleException`, `RunNowRefusedException` (with `RunNowRefusals`), `SecurityOperations`, `SchedulerOptions`, `TimerBounds` |
-| `Pug.Scheduling.Models` | `ScheduleDefinition`, `Recurrence`, `MisfirePolicy`, `RetryPolicy`, `ScheduleInfo`, `OccurrenceInfo`, `ScheduleRun`, and the string constants `MisfireHandlings`, `OccurrenceStatuses`, `RunTriggers`, `RunResults`. Brings in `Pug.Effable`, whose `Reference` is the owner type (`using Pug.Effable;`) |
+| `Pug.Scheduling.Abstractions` | `IScheduler`, `UnknownScheduleException`, `RunNowRefusedException` (with `RunNowRefusals`), `ScheduleDeletedException`, `SecurityOperations`, `SchedulerOptions`, `TimerBounds` |
+| `Pug.Scheduling.Models` | `ScheduleDefinition`, `Recurrence`, `MisfirePolicy`, `RetryPolicy`, `ScheduleInfo`, `OccurrenceInfo`, `ScheduleRun`, `ScheduleStateRequirement`, and the string constants `MisfireHandlings`, `OccurrenceStatuses`, `RunTriggers`, `RunResults`. Brings in `Pug.Effable`, whose `Reference` is the owner type (`using Pug.Effable;`) |
 | `Pug.Scheduling.Client` | `SchedulerClient`, on `Pug.HttpApiClient`. Targets `net6.0`, `net8.0` and `net10.0` |
-| `Pug.Scheduling.WebApi.Models` | `RunNowRefusedResultInfo` and `BadRequestResultInfo`, for callers reading raw HTTP responses |
+| `Pug.Scheduling.WebApi.Models` | `ScheduleRegistration` (the registration body), `RunNowRefusedResultInfo`, `ScheduleDeletedResultInfo` and `BadRequestResultInfo`, for callers reading raw HTTP responses |
 
 `NotAuthorized` comes from `Pug.Application.Security.Abstractions` (`using Pug.Application.Security;`). Keep every `Pug.Scheduling.*` package at one version.
 
@@ -81,7 +81,19 @@ string id = await scheduler.RegisterAsync( new ScheduleDefinition
 | `DefaultTimeout` | 10 min |
 | `MinimumMisfireThreshold` | 15 s (floor for `Threshold`) |
 
-Durations (`Interval`, `Threshold`, `Backoff`, `Timeout`) must be **whole seconds** (see Pitfalls). The schedule starts enabled, unpaused, with its first occurrence computed at the scheduler's clock.
+Durations (`Interval`, `Threshold`, `Backoff`, `Timeout`) must be **whole seconds** (see Pitfalls). The schedule starts enabled, unpaused, with its first occurrence computed at the scheduler's clock, unless a `ScheduleStateRequirement` says otherwise:
+
+```csharp
+string id = await scheduler.RegisterAsync( definition, state: new ScheduleStateRequirement
+{
+	Paused = true,                                   // its first occurrence waits, PAUSED, for resume
+	NextRun = new DateTime( 2026, 12, 7, 6, 0, 0, DateTimeKind.Utc )   // instead of the recurrence's first time
+} );
+```
+
+- `NextRun` may be any time (an interval schedule then continues on the grid it starts), but must be UTC, a whole second, within `NotBefore`/`NotAfter`, and not earlier than now less 2 s on the scheduler's clock: otherwise `ArgumentException` (400).
+- `Enabled = false`: no occurrence until `EnableAsync`; a `NextRun` with it is refused (400).
+- Choosing the state needs no grant beyond registering. Over HTTP the body is `{ "definition": …, "state": … }`.
 
 ### Recurrence
 
@@ -115,12 +127,13 @@ An exhausted schedule is kept, with its history. It runs again only through run-
 
 | Call | Returns | Notes |
 |---|---|---|
-| `RegisterAsync( definition, owner = null )` | The new identifier | See above |
-| `GetSchedulesAsync( domain, owner = null, jobType = null )` | `Task<IEnumerable<ScheduleInfo>>`, ordered by name | Always one domain. The owner filter matches both the owner's `Type` and `Identifier`, and both must be non-blank (`ArgumentException` otherwise) |
+| `RegisterAsync( definition, owner = null, state = null )` | The new identifier | See above |
+| `GetSchedulesAsync( domain, owner = null, jobType = null )` | `Task<IEnumerable<ScheduleInfo>>`, ordered by name | Always one domain; deleted schedules are not listed. The owner filter matches both the owner's `Type` and `Identifier`, and both must be non-blank (`ArgumentException` otherwise) |
 | `GetScheduleAsync( identifier )` | `ScheduleInfo` | Includes `State` and the live `Occurrences` (what it owes: the next one, a retry waiting, a manual one, one in progress with its `Lease`). `GetSchedulesAsync` includes them too |
 | `UpdateDefinitionAsync( identifier, definition )` | | Replaces the whole definition; see below |
-| `DeleteAsync( identifier )` | | Removes the schedule, its occurrences and its run history |
-| `PauseAsync( identifier )` / `ResumeAsync( identifier )` | | Stops or restarts claiming. A run already claimed continues |
+| `DeleteAsync( identifier )` | | Marks it deleted (soft); see below |
+| `PauseAsync( identifier )` / `ResumeAsync( identifier, occurrences = null )` | | Holds and releases its occurrences; see below |
+| `DisableAsync( identifier, keep = false )` / `EnableAsync( identifier )` | | Cancels its work (or only the future, with `keep`) and creates none; enable starts it again after now |
 | `RunNowAsync( identifier )` | | Adds a `MANUAL` occurrence; see below |
 | `GetRunsAsync( identifier, from = null, to = null )` | `Task<IEnumerable<ScheduleRun>>`, most recent first | Bounded inclusively by `Started`. Includes in-progress runs (`Finished` null), `SKIPPED` runs and `ABORTED` ones (interrupted: their occurrence was claimed again or released; `Outcome` null). No paging |
 
@@ -141,12 +154,21 @@ An exhausted schedule is kept, with its history. It runs again only through run-
 
 - **A different `Domain` is refused** (`ArgumentException`). `JobType`, `Payload` and everything else may change.
 - **What happens to the occurrences:** when the `Recurrence` changed (any of its fields, the window included), the future occurrence is deleted and the new recurrence's first is created from now, as at registration. An unchanged recurrence keeps the occurrences. Occurrences already due, running or waiting for a retry are kept either way, and run with the new definition (job type, payload and timeout are read at each claim).
-- Pause state is left as it is.
+- Pause and enabled state are left as they are; a created occurrence is PAUSED while paused, and none is created while disabled.
 
-### Pause, resume and delete
+### Pause, resume, disable, enable and delete
 
-- **Pause** stops new claims of the schedule: occurrences, retries, manual runs and the recovery of a crashed run all wait. **Resume** only lifts the pause. The next claim applies the misfire policy to whatever elapsed meanwhile, so a long pause under `FIRE_ONCE` produces one `MISFIRE` run.
-- **Delete** removes the schedule, its occurrences and all its runs at once. A run in progress is not stopped by the call, but its worker's next heartbeat answers that the claim is no longer held, so the handler is cancelled as a lost claim, and its completion is recorded nowhere.
+Every action is a no-op when already in effect (pausing a paused schedule changes nothing, `LastPaused` included).
+
+- **Pause** turns `PENDING` occurrences into `PAUSED` (work a disable kept included), so nothing is claimed. A run in progress finishes as `PAUSING`: `COMPLETED` on success (the next occurrence is created `PAUSED`), `PAUSED` otherwise. Records `State.LastPaused`.
+- **Resume** turns them back, even while disabled. Under `FIRE_ONCE` the late occurrence runs once as `MISFIRE` and the schedule continues after now; under `SKIP` it is skipped and the schedule continues after now. Under `RUN_ALL` the occurrences missed during the pause run: the paused occurrence that came due, then the recurrence's times after it up to now, inserted (trigger `MISFIRE`). After a pause longer than `SchedulerOptions.LongPauseThreshold` (7 days) that missed anything, or when more were missed than `MaximumResumeOccurrences` (1,000), pass `occurrences`: how many of the missed ones to run, most recent first, at most the cap (`0` runs none and continues after now). A paused occurrence the count does not reach is `SKIPPED` (with a `SKIPPED` run); one claimed before always runs and does not use up the count. A count given when nothing was missed is ignored. Example: weekly at 09:00, paused on 6 December; resumed on 15 December, `occurrences: 1` runs 14 December only, `occurrences: 2` runs 7 and 14 December. Without it, or out of range, the resume is refused with `ArgumentException` (400, parameter `occurrences`) stating the pause's length, the threshold and the cap; the schedule stays paused.
+
+  ```csharp
+  await scheduler.ResumeAsync( id, occurrences: 24 );   // POST {base}/{id}/resume?occurrences=24
+  ```
+
+- **Disable** cancels the pending and paused work (`CANCELLED`) and lets a run in progress finish as `CANCELLING` (`COMPLETED` on success, `CANCELLED` otherwise); no occurrence is created while disabled. With `keep: true` only the occurrences scheduled after now are cancelled; earlier work still runs. A second disable changes nothing, whatever its `keep`. **Enable** brings back the occurrences the disable cancelled that are still in the future (`PENDING`, or `PAUSED` while paused): disabled at 10:30 and enabled at 10:40, an hourly schedule runs 11:00; enabled at 11:30, it skips 11:00 and runs 12:00. With nothing to bring back and no kept work still live, it creates the next occurrence after now. A cancelled run in progress runs on. Records `State.LastEnabled`.
+- **Delete** marks the schedule deleted (`State.Deleted`: who and when). It stays readable by identifier, with its runs, but appears in no list, and every other action is refused with `ScheduleDeletedException` (409). Its pending work is cancelled; a run in progress is not interrupted: its renewals still succeed and its report is recorded. A second delete changes nothing.
 
 ### Run now
 
@@ -157,14 +179,14 @@ try
 }
 catch( RunNowRefusedException e )
 {
-	// 409: e.Reason is RunNowRefusals.Paused (the schedule is paused) or RunNowRefusals.ManualPending
+	// 409: e.Reason is RunNowRefusals.Disabled, RunNowRefusals.Paused, or RunNowRefusals.ManualPending
 	// (an earlier manual run has not been claimed yet, or waits for a retry). Nothing was recorded.
 }
 ```
 
 - It creates a `MANUAL` occurrence, scheduled for and due at now. A worker that claims this job type runs it as `MANUAL`. It never moves the schedule's other occurrences, and its conclusion creates no next one.
 - **Accepted while a run is in progress:** the manual occurrence waits for that run to end (one run of a schedule at a time).
-- **Refused while paused, or while an earlier manual occurrence is still pending**, so requesting twice before a worker claims gives one run.
+- **Refused while disabled or paused, or while an earlier manual occurrence is still pending**, so requesting twice before a worker claims gives one run.
 - **A manual run is retried** on failure like any occurrence (`RetryPolicy`).
 - It has no priority: claims take due work oldest first, so it may wait behind older due occurrences of the schedule's domain.
 - It works on an exhausted schedule.
@@ -184,6 +206,7 @@ catch( RunNowRefusedException e )
 | `SET_DEFINITION` | `UpdateDefinitionAsync` | the same |
 | `DELETE` | `DeleteAsync` | the same |
 | `PAUSE`, `RESUME` | `PauseAsync`, `ResumeAsync` | the same |
+| `ENABLE`, `DISABLE` | `EnableAsync`, `DisableAsync` | the same |
 | `RUN_NOW` | `RunNowAsync` | the same |
 | `GET_RUN_HISTORY` | `GetRunsAsync` | the same |
 
@@ -198,7 +221,8 @@ The same exceptions surface in-process and through `SchedulerClient`:
 | `ArgumentException` (and `ArgumentNullException`) | An invalid definition, an unregistered job type, payload validator errors, a changed `Domain`, a blank domain, a half-given owner, or a timeout over `TimerBounds.Maximum`. In-process, also a blank identifier (over HTTP, see Pitfalls) | 400 `BadRequestResultInfo { Type, RequestArgument, Message }` with `Type` `MISSING_ARGUMENT` or `INVALID_ARGUMENT`. The client rebuilds the `ArgumentException` |
 | `NotAuthorized` | No grant, and not the owner | 403 |
 | `UnknownScheduleException` | The schedule does not exist | 404 |
-| `RunNowRefusedException` | Run-now while paused, or while a manual run is pending | 409 `RunNowRefusedResultInfo { Schedule, Reason }` |
+| `RunNowRefusedException` | Run-now while disabled or paused, or while a manual run is pending | 409 `RunNowRefusedResultInfo { Schedule, Reason }` |
+| `ScheduleDeletedException` | Any action but reading or deleting, on a deleted schedule | 409 `ScheduleDeletedResultInfo { Schedule, Reason = "DELETED" }` |
 | `System.Security.Authentication.AuthenticationException` | HTTP only: no or invalid credentials | 401 |
 
 ## Pitfalls
@@ -210,7 +234,7 @@ The same exceptions surface in-process and through `SchedulerClient`:
 - **The payload is not secret.** Anyone with `LIST` or `GET_INFO` on the schedule reads it. Store references to secrets, never the secrets.
 - **A blank or whitespace identifier is not reliably a 400 over HTTP.** Several schedule routes answer 500 today (a defect). Validate identifiers before calling.
 - **Time zones are resolved on the scheduler host.** An identifier that works on your machine fails with 400 if the host's time-zone data lacks it (for example, a container image without tzdata).
-- **Run-now on a paused schedule, or twice before a worker claims, gets 409.** It is a normal outcome. Surface it ("paused" or "already requested") rather than retrying in a loop.
+- **Run-now on a disabled or paused schedule, or twice before a worker claims, gets 409.** It is a normal outcome. Surface it ("paused" or "already requested") rather than retrying in a loop.
 - **Changing an interval schedule's recurrence (its window included) resets its phase**, because a recurrence change recomputes the next occurrence from now (or from `NotBefore`). Other edits keep it.
 - **A `SKIP` schedule with a tight `Threshold` skips occurrences** whenever workers are busy or slow to poll. Keep the threshold well above the workers' poll interval.
 - **The client's `basePath` must match the host's.** On a mismatch, calls that name a schedule report `UnknownScheduleException`, as if the schedule did not exist. `GetSchedulesAsync` and `RegisterAsync` surface the transport's `UnknownResourceException`.

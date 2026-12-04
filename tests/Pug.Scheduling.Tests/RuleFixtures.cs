@@ -54,6 +54,25 @@ internal static class RuleFixtures
 			Created = scheduledFor
 		};
 
+	// A PAUSED occurrence of schedule-1, never claimed unless run is given.
+	public static OccurrenceInfo PausedOccurrence( DateTime scheduledFor, string identifier = "occurrence-1",
+												string? run = null, string trigger = RunTriggers.Schedule ) =>
+		Pending( scheduledFor, trigger: trigger, identifier: identifier ) with { Status = OccurrenceStatuses.Paused, Run = run };
+
+	// The schedule paused at pausedAt (its LastPaused), still enabled unless said otherwise.
+	public static ScheduleInfo PausedSince( ScheduleInfo schedule, DateTime pausedAt ) =>
+		schedule with
+		{
+			State = schedule.State with
+			{
+				Paused = true,
+				LastPaused = new ActionContext<Reference>
+				{
+					Actor = new Reference { Type = "USER", Identifier = "owner-1" }, Timestamp = pausedAt
+				}
+			}
+		};
+
 	// An IN_PROGRESS occurrence of schedule-1 held by holder on run-1 until expiry.
 	public static OccurrenceInfo Running( DateTime scheduledFor, string holder, DateTime expiry, int attempt = 1,
 										string identifier = "occurrence-1" ) =>

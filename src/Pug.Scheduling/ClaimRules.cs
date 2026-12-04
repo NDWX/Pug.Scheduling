@@ -5,9 +5,9 @@ namespace Pug.Scheduling
 	// What a claim does with a candidate occurrence, as decided by ClaimRules.Decide.
 	internal enum ClaimAction
 	{
-		// Nothing: the occurrence no longer qualifies (not due, its schedule paused, disabled or of
-		// another job type, another occurrence of the schedule running, or a live claim held by
-		// another worker).
+		// Nothing: the occurrence no longer qualifies (not due, not claimable in its status, its
+		// schedule of another job type, another occurrence of the schedule running, or a live claim
+		// held by another worker).
 		PassOver,
 
 		// Claim again an IN_PROGRESS occurrence the claiming worker holds: the same claimant and
@@ -26,6 +26,16 @@ namespace Pug.Scheduling
 
 		// Claim the PENDING occurrence: a new run starts.
 		Start,
+
+		// End the run of a PAUSING or CANCELLING occurrence whose lease lapsed or that the claiming
+		// worker holds (design section 6, rule 3): its run is over and no report will come, so the
+		// occurrence becomes PAUSED or CANCELLED, its run finished as ABORTED. Not re-taken: the
+		// schedule no longer wants it run.
+		Finish,
+
+		// The candidate breaks an invariant of the management actions: a PENDING occurrence of a
+		// paused or deleted schedule. Passed over and logged at Error, never repaired here.
+		Inconsistent,
 
 		// Pass over the late occurrence without running it, as its misfire policy says (SKIPPED).
 		Skip
@@ -50,11 +60,12 @@ namespace Pug.Scheduling
 		{
 			ScheduleDefinition definition = schedule.Definition;
 
-			// Stage 1 of issue #53 keeps today's pause: nothing of a paused schedule is claimed, not
-			// even a run its worker holds. The job type is the schedule's: the copy the candidate read
-			// selected by may predate a definition update.
-			if( !schedule.State.Enabled || schedule.State.Paused ||
-				( jobType is not null && definition.JobType != jobType ) )
+			// Whether an occurrence may be claimed is its status, which every management action keeps in
+			// step with the schedule's flags: a pause turns PENDING into PAUSED, a disable or a delete
+			// cancels, and work kept by a disable stays PENDING and is claimed while the schedule is
+			// disabled. The job type is the schedule's: the copy the candidate read selected by may
+			// predate a definition update.
+			if( jobType is not null && definition.JobType != jobType )
 				return PassOver;
 
 			RetryPolicy retry = definition.RetryPolicy;
@@ -80,11 +91,29 @@ namespace Pug.Scheduling
 							: new ClaimDecision( ClaimAction.Exhaust );
 			}
 
-			if( candidate.Status != OccurrenceStatuses.Pending || candidate.DueAt > now )
+			if( candidate.Status == OccurrenceStatuses.Pausing || candidate.Status == OccurrenceStatuses.Cancelling )
+			{
+				ExecutionLease lease = candidate.Lease;
+
+				// The holder restarted, or its claim lapsed: the run is over either way.
+				return lease is null || lease.ClaimedBy == holder || lease.Expiry <= now
+							? new ClaimDecision( ClaimAction.Finish )
+							: PassOver;
+			}
+
+			if( candidate.Status != OccurrenceStatuses.Pending )
 				return PassOver;
 
-			// One run of a schedule at a time.
-			if( live.Any( other => other.Identifier != candidate.Identifier && other.Status == OccurrenceStatuses.InProgress ) )
+			// Paused ⇒ no PENDING occurrence, deleted ⇒ none (the management actions' invariants).
+			if( schedule.State.Paused || schedule.State.Deleted is not null )
+				return new ClaimDecision( ClaimAction.Inconsistent );
+
+			if( candidate.DueAt > now )
+				return PassOver;
+
+			// One run of a schedule at a time: PAUSING and CANCELLING runs count, being still under way.
+			if( live.Any( other => other.Identifier != candidate.Identifier &&
+									OccurrenceStatuses.Running.Contains( other.Status ) ) )
 				return PassOver;
 
 			if( !OccurrenceRules.HasAttemptLeft( candidate, retry ) )

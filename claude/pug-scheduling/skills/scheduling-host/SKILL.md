@@ -110,6 +110,8 @@ It needs `IApplicationData<IDataSession>`, `ISecurityManager` and logging alread
 | `DefaultRetryPolicy` | `MaximumAttempts = 3`, `Backoff = 1 min` | Used when `Definition.RetryPolicy` is null |
 | `MinimumMisfireThreshold` | 15 s | The floor for every `MisfirePolicy.Threshold`, including the default's. Whole seconds, not negative. Stops a too-small threshold from turning every claim into a misfire (under `SKIP`, skipping nearly every occurrence) |
 | `MinimumMisfireThreshold` | 15 s | The floor for every `MisfirePolicy.Threshold`, the default's included. Whole seconds, not negative. Stops a too-small threshold from turning every claim into a misfire (under `SKIP`, skipping nearly every occurrence) |
+| `LongPauseThreshold` | 7 days | A `RUN_ALL` schedule resumed after a longer pause runs only as many missed occurrences as the caller says (`ResumeAsync`'s `occurrences`). Positive |
+| `MaximumResumeOccurrences` | 1,000 | The most missed occurrences a `RUN_ALL` resume inserts, and the largest count it accepts; more missed needs a count. At least 1 |
 | `DefaultTimeout` | 10 min | Used when `Definition.Timeout` is zero (a negative timeout is refused). At least 5 s; above `TimerBounds.Maximum` (2^32−2 ms, about 49.7 days) the `Scheduler` constructor throws `ArgumentException` |
 
 These defaults are copied into each definition and stored with it. Every schedule duration must be **whole seconds**; the `Scheduler` constructor throws `ArgumentException` for a default that is not, for a `DefaultMisfirePolicy` threshold below `MinimumMisfireThreshold`, or for a `DefaultTimeout` under 5 s. Definitions need an interval of at least 1 s and, when specified, a timeout of at least 5 s.
@@ -176,7 +178,7 @@ What is checked (constants in `Pug.Scheduling.Abstractions`: `SecurityOperations
 | Call | Operation(s) | Resource (`NounQualifier`) | Not checked when |
 |---|---|---|---|
 | List a domain's schedules | `LIST` | `{ Domain, Type = "SCHEDULE" }` | the `owner` filter is the caller as `USER` (`{ Type = "USER", Identifier = caller }`) |
-| Read, update, delete, pause, resume, run-now, read runs | `GET_INFO`, `SET_DEFINITION`, `DELETE`, `PAUSE`, `RESUME`, `RUN_NOW`, `GET_RUN_HISTORY` | `{ Domain, Type = "SCHEDULE", Identifier = schedule }` | the caller owns it (**owner rule**: `Owner.Type == "USER"` and `Owner.Identifier` is the caller's) |
+| Read, update, delete, pause, resume, enable, disable, run-now, read runs | `GET_INFO`, `SET_DEFINITION`, `DELETE`, `PAUSE`, `RESUME`, `ENABLE`, `DISABLE`, `RUN_NOW`, `GET_RUN_HISTORY` | `{ Domain, Type = "SCHEDULE", Identifier = schedule }` | the caller owns it (**owner rule**: `Owner.Type == "USER"` and `Owner.Identifier` is the caller's) |
 | Register for another owner | `CREATE_ON_BEHALF` | `{ Domain = definition's, Type = owner.Type, Identifier = owner.Identifier }` | the owner is omitted or is the caller. There is no `CREATE` operation: registering for oneself needs no grant |
 | Claim, renew, abandon, complete | `CLAIM_JOBS`, `RENEW_CLAIM`, `ABANDON_CLAIM`, `REPORT_COMPLETION` | `{ Type = "EXECUTION_COORDINATOR", Identifier = claimant }`, no domain | `CurrentPrincipal` is null |
 | Worker management | `GET_INFO`, `PAUSE`, `RESUME` | `{ Type = "SCHEDULER_WORKER", Identifier = claimant }`, no domain | never; no owner rule |
@@ -214,16 +216,16 @@ Routes, relative to each base path. An unauthenticated caller gets **401**; an a
 | `POST schedules?ownerType=&ownerIdentifier=` (body `ScheduleDefinition`) | 201, body the new identifier | 400 `BadRequestResultInfo` |
 | `GET schedules/{identifier}` | 200 `ScheduleInfo` | 404 |
 | `PUT schedules/{identifier}` (body `ScheduleDefinition`) | 200 | 400, 404 |
-| `DELETE schedules/{identifier}` | 200 | 404 |
-| `POST schedules/{identifier}/pause` · `/resume` | 200 | 404 |
-| `POST schedules/{identifier}/run` | 202 (manual occurrence recorded) | 404; 409 `RunNowRefusedResultInfo` while paused or while a manual run is pending |
+| `DELETE schedules/{identifier}` | 200 (soft delete; again: no-op) | 404 |
+| `POST schedules/{identifier}/pause` · `/resume?occurrences=` · `/disable?keep=` · `/enable` | 200 | 400 (resume's count); 404; 409 `ScheduleDeletedResultInfo` when deleted |
+| `POST schedules/{identifier}/run` | 202 (manual occurrence recorded) | 404; 409 `RunNowRefusedResultInfo` while disabled, paused or while a manual run is pending, `ScheduleDeletedResultInfo` when deleted |
 | `GET schedules/{identifier}/runs?from=&to=` | 200 `ScheduleRun[]` | 404 |
 | `POST executionCoordinator/JobRunClaims` (body `JobRunClaimRequest { Claimant, Worker, JobType }`) | 200 `ClaimedJob`; 204 nothing due | 400 |
 | `POST executionCoordinator/JobRuns/{run}/leaseRenewal?claimant=&worker=` | 200 `bool` (false: claim lost) | 400 |
 | `POST executionCoordinator/JobRuns/{run}/abandonment?claimant=&worker=` | 200 `bool` (false: not held) | 400 |
 | `POST executionCoordinator/JobRuns/{run}/completion?claimant=&worker=` (body `JobRunCompletion { Result, Outcome }`) | 200 | 400; 404 unknown run; 409 claim not held |
 
-The exception mapping is fixed: `ArgumentException` 400 (`BadRequestResultInfo`), `NotAuthorized` 403, `UnknownScheduleException` / `UnknownRunException` 404, `RunNowRefusedException` / `ClaimNotHeldException` 409. `Pug.Scheduling.Client` maps them back, so remote callers see the same exceptions (401 stays the transport's `AuthenticationException`). The worker management routes are in `scheduling-workers`.
+The exception mapping is fixed: `ArgumentException` 400 (`BadRequestResultInfo`), `NotAuthorized` 403, `UnknownScheduleException` / `UnknownRunException` 404, `RunNowRefusedException` / `ScheduleDeletedException` / `ClaimNotHeldException` 409. `Pug.Scheduling.Client` maps them back, so remote callers see the same exceptions (401 stays the transport's `AuthenticationException`). The worker management routes are in `scheduling-workers`.
 
 ## The clock
 

@@ -63,10 +63,12 @@ namespace Pug.Scheduling.Abstractions
 
 		// Releases a claim the worker is giving up on a graceful shutdown, so a peer can claim the
 		// occurrence at once without waiting for the lease to lapse: the run is finished as ABORTED,
-		// and the occurrence returns to PENDING, due now, with its attempt given back (the run did not
-		// count). Returns true when the caller held the claim and it was released; false when it is
-		// not held (put back or claimed again after a lapse, the run finished, the run is unknown, or
-		// the schedule was deleted). Never throws ClaimNotHeldException: abandoning is best effort.
+		// and its attempt given back (the run did not count). The occurrence returns to PENDING, due
+		// now; to PAUSED when the schedule was paused meanwhile (PAUSING); to CANCELLED when it was
+		// disabled or deleted (CANCELLING). Returns true when the caller held the claim and it was
+		// released; false when it is not held (put back or claimed again after a lapse, the run
+		// finished, or the run is unknown). Never throws ClaimNotHeldException: abandoning is best
+		// effort.
 		Task<bool> AbandonClaimAsync( string run, string claimant, int worker );
 
 		// Reports the terminal state of a claimed run: records run history, releases the claim, and

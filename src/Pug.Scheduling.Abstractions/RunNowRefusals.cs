@@ -6,8 +6,7 @@ namespace Pug.Scheduling.Abstractions
 		// The schedule is paused: a manual run would run work the pause is holding back.
 		public const string Paused = "PAUSED";
 
-		// The schedule is disabled. Schedules cannot be disabled yet (issue #53, stage 2); the value is
-		// reserved for that.
+		// The schedule is disabled (IScheduler.DisableAsync): it runs nothing new until it is enabled.
 		public const string Disabled = "DISABLED";
 
 		// An earlier manual run of the schedule has not been claimed yet, or is waiting to be

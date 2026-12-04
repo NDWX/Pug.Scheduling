@@ -112,6 +112,72 @@ namespace Pug.Scheduling
 					recurrence, previousOccurrence, afterUtc > previousOccurrence ? afterUtc : previousOccurrence );
 		}
 
+		// The most recent occurrences, at most count of them, strictly after after and at or before
+		// atOrBefore, within NotBefore and NotAfter, in time order: the occurrences a RUN_ALL resume
+		// missed. An interval recurrence uses the grid after is on (after + k*Interval, k >= 1), as
+		// GetNextOccurrence does. Empty when count is not positive.
+		//
+		// Cronos only enumerates forward, so for cron the search looks back from atOrBefore through a
+		// window that doubles (from one hour) until it holds count occurrences or reaches after. The
+		// cost is about the occurrences in the last window, which for a regular cron is under twice
+		// count, however long the range: a frequent cron needs a short window, a sparse one has few
+		// occurrences to enumerate.
+		public static IReadOnlyList<DateTime> GetLatestOccurrences( Recurrence recurrence, DateTime after, DateTime atOrBefore,
+																	int count )
+		{
+			if( recurrence == null )
+				throw new ArgumentNullException( nameof(recurrence) );
+
+			after = AsUtc( after );
+			DateTime upper = AsUtc( atOrBefore );
+
+			if( recurrence.NotAfter is not null && AsUtc( recurrence.NotAfter.Value ) < upper )
+				upper = AsUtc( recurrence.NotAfter.Value );
+
+			// Occurrences are at or after NotBefore: the exclusive lower bound is just before it.
+			DateTime lower = recurrence.NotBefore is not null && AsUtc( recurrence.NotBefore.Value ).AddTicks( -1 ) > after
+								? AsUtc( recurrence.NotBefore.Value ).AddTicks( -1 )
+								: after;
+
+			if( count <= 0 || upper <= lower )
+				return Array.Empty<DateTime>();
+
+			if( recurrence.Interval is not null )
+			{
+				long interval = recurrence.Interval.Value.Ticks;
+
+				if( interval <= 0 )
+					throw new InvalidOperationException( "The stored interval is not positive." );
+
+				// after + k*interval for k in [first, last]: last is the latest at or before upper, first
+				// the earliest after lower (and at least 1, strictly after after).
+				long last = ( upper - after ).Ticks / interval;
+				long first = Math.Max( 1, ( lower - after ).Ticks / interval + 1 );
+
+				List<DateTime> times = new();
+
+				for( long k = Math.Max( first, last - count + 1 ); k <= last; k++ )
+					times.Add( after.AddTicks( k * interval ) );
+
+				return times;
+			}
+
+			CronExpression expression = CronExpression.Parse( recurrence.CronExpression );
+			TimeZoneInfo timeZone = TimeZoneInfo.FindSystemTimeZoneById( recurrence.TimeZone );
+
+			for( TimeSpan window = TimeSpan.FromHours( 1 );; window += window )
+			{
+				bool reachedLower = upper - lower <= window;
+				DateTime from = reachedLower ? lower : upper - window;
+
+				List<DateTime> occurrences =
+					expression.GetOccurrences( from, upper, timeZone, fromInclusive: !reachedLower, toInclusive: true ).ToList();
+
+				if( occurrences.Count >= count || reachedLower )
+					return occurrences.Skip( Math.Max( 0, occurrences.Count - count ) ).ToList();
+			}
+		}
+
 		// The first occurrence strictly after after, on the grid anchored at anchor (interval) and
 		// not before NotBefore (inclusive of it), or null past NotAfter.
 		private static DateTime? GetOccurrenceAfter( Recurrence recurrence, DateTime anchor, DateTime after )
