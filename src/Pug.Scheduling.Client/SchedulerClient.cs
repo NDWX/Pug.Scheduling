@@ -125,7 +125,7 @@ public class SchedulerClient : ApiClient, IScheduler
 					}
 					catch( HttpApiRequestException exception ) when( exception.ResponseStatusCode == HttpStatusCode.Conflict )
 					{
-						throw ApiFailures.AsRunInProgressException( identifier, exception );
+						throw ApiFailures.AsRunNowRefusedException( identifier, exception );
 					}
 				},
 				() => new UnknownScheduleException( identifier )

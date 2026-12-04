@@ -109,12 +109,13 @@ public static class SchedulingEndpoints
 			.WithTags( "Schedules" )
 			.WithSummary( "Request immediate execution of a schedule" )
 			// Accepted, not Ok: the request is only recorded — execution happens when a worker
-			// next claims the schedule. Conflict: a run of the schedule is in progress.
+			// next claims the schedule. Conflict: the schedule is paused, or an earlier manual run of
+			// it is still pending.
 			.Produces( StatusCodes.Status202Accepted )
 			.Produces<BadRequestResultInfo>( StatusCodes.Status400BadRequest )
 			.Produces( StatusCodes.Status403Forbidden )
 			.Produces( StatusCodes.Status404NotFound )
-			.Produces<RunInProgressResultInfo>( StatusCodes.Status409Conflict );
+			.Produces<RunNowRefusedResultInfo>( StatusCodes.Status409Conflict );
 
 		group.MapPut( "{identifier}", UpdateScheduleDefinition )
 			.WithName( "UpdateScheduleDefinition" )

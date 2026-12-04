@@ -8,9 +8,9 @@ namespace Pug.Scheduling.Worker
 	{
 		// Identity of the worker group: the claimant its grants are qualified by. Must not be blank
 		// or contain '/'. Defaults to the machine name, which is stable across restarts: a
-		// restarted worker presenting the same claimant and number re-takes its own lease and
-		// adopts its unfinished run. Two worker processes on one machine must therefore set
-		// distinct claimants.
+		// restarted worker presenting the same claimant and number re-takes the occurrence it held,
+		// as a new run, without waiting out the lease. Two worker processes on one machine must
+		// therefore set distinct claimants.
 		public string Claimant { get; init; } = Environment.MachineName;
 
 		// Number of workers in the group, each claiming and executing one attended job at once.

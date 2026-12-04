@@ -10,8 +10,8 @@ namespace Pug.Scheduling
 	// reads the database's clock, the one clock every coordinator host sharing a store agrees on.
 	// TimeProviderClock reads a host or test clock instead: lease expiry and due-ness are then
 	// judged by each host's own clock, so it suits tests and single-host deployments only (a host
-	// whose clock runs ahead of its peers' treats their live leases as lapsed and adopts the runs
-	// while they still execute).
+	// whose clock runs ahead of its peers' treats their live leases as lapsed and puts their
+	// occurrences back while the runs still execute).
 	public interface ISchedulingClock
 	{
 		// The current UTC time, read for the unit of work that session belongs to.

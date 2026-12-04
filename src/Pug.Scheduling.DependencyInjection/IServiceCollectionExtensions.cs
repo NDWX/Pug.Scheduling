@@ -15,14 +15,15 @@ namespace Pug.Scheduling.DependencyInjection
 		/// coordinator (<see cref="IExecutionCoordinator"/>). The host is expected to have
 		/// already registered <see cref="IApplicationData{IDataSession}"/> for the schedule store
 		/// (a concrete provider such as the Postgres or SQLite <c>DapperData</c>; execution leases
-		/// live on its schedule rows), <see cref="ISecurityManager"/>, and logging
+		/// live on its occurrence rows), <see cref="ISecurityManager"/>, and logging
 		/// (<see cref="ILogger{TCategoryName}"/>, e.g. via <c>AddLogging()</c>).
 		/// <para>
 		/// The facades read the time from <see cref="ISchedulingClock"/>, registered here as
 		/// <see cref="DatabaseClock"/> unless the host registers its own, before or after this call:
 		/// for example a <see cref="TimeProviderClock"/> for tests or a single-host deployment. A
 		/// registered <see cref="TimeProvider"/> alone does not change the facades' clock: several
-		/// coordinator hosts judging leases by their own clocks would let clock skew adopt live runs.
+		/// coordinator hosts judging leases by their own clocks would let clock skew put back live
+		/// claims.
 		/// </para>
 		/// </summary>
 		public static IServiceCollection AddScheduling( this IServiceCollection serviceCollection,

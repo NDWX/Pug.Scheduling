@@ -35,6 +35,20 @@ namespace Pug.Scheduling.Models
 #endif
 		}
 
+		// Identifier of the occurrence this run executes (OccurrenceInfo.Identifier). Every run of the
+		// occurrence, retries included, carries the same value; the idempotency key for side effects
+		// stays (Schedule, ScheduledFor).
+		[Required, DataMember( IsRequired = true )]
+		public string Occurrence
+		{
+			get;
+#if NET5_0_OR_GREATER
+			init;
+#else
+			set;
+#endif
+		}
+
 		[Required, DataMember( IsRequired = true )]
 		public string Domain
 		{
@@ -97,7 +111,8 @@ namespace Pug.Scheduling.Models
 #endif
 		}
 
-		// Zero-based retry attempt of this occurrence.
+		// Which claim of the occurrence this run is: 1 for the first, 2 for the first retry, and so on.
+		// A claim again after a worker crashed counts as an attempt too.
 		[Required, DataMember( IsRequired = true )]
 		public int Attempt
 		{

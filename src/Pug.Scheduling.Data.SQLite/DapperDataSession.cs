@@ -16,17 +16,15 @@ namespace Pug.Scheduling.Data.SQLite
 
 		// == Dialect ==
 
-		// Booleans are stored as integers.
-		protected override string EnabledNotPausedPredicate => "enabled = 1 and paused = 0";
-
-		protected override string RunRequestedPredicate => "runRequested = 1";
-
 		// No clause in any mode. A write unit is BEGIN IMMEDIATE, which holds the database write lock
 		// from BEGIN, so writers queue for the whole database before their first read and no two
 		// units ever contend for a row: there is nothing for RowLock.Wait to wait on, and nothing
 		// for RowLock.SkipLocked to skip (a claim on SQLite never passes over a row a peer holds; it
 		// waits for the peer's whole unit instead). SQLite has no row locks, and no 'for update'.
 		protected override string LockingReadClause( RowLock rowLock ) => string.Empty;
+
+		// Dapper expands a list into one parameter per element: 'in (@p1, @p2, …)'.
+		protected override string InList( string expression, string parameter ) => $"{expression} in {parameter}";
 
 		// UTC to the millisecond, SQLite's finest ('%f' is seconds with three decimals), as text like
 		// the stored timestamps; ReadTimestamp stamps it UTC like them. 'now' is evaluated per

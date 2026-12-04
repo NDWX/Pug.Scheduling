@@ -63,25 +63,23 @@ internal static class ApiFailures
 					unknownResource
 				).ConfigureAwait( false );
 
-	// The endpoint renders RunInProgressException as RunInProgressResultInfo; a body that does not
-	// deserialize still yields the exception, without the details of the run in progress.
-	internal static RunInProgressException AsRunInProgressException( string schedule, HttpApiRequestException exception )
+	// The endpoint renders RunNowRefusedException as RunNowRefusedResultInfo; a body that does not
+	// deserialize still yields the exception, with an empty reason.
+	internal static RunNowRefusedException AsRunNowRefusedException( string schedule, HttpApiRequestException exception )
 	{
-		RunInProgressResultInfo? info = null;
+		RunNowRefusedResultInfo? info = null;
 
 		if( !string.IsNullOrWhiteSpace( exception.ResponseMessage ) )
 			try
 			{
-				info = JsonSerializer.Deserialize<RunInProgressResultInfo>( exception.ResponseMessage, JsonOptions );
+				info = JsonSerializer.Deserialize<RunNowRefusedResultInfo>( exception.ResponseMessage, JsonOptions );
 			}
 			catch( JsonException )
 			{
-				// Not a structured body — the details are simply unknown.
+				// Not a structured body — the reason is simply unknown.
 			}
 
-		return info is null
-					? new RunInProgressException( schedule )
-					: new RunInProgressException( schedule, info.Run, info.Holder, info.LeaseExpiry );
+		return new RunNowRefusedException( schedule, info?.Reason ?? string.Empty );
 	}
 
 	// The facade reports validation failures as ArgumentException; the endpoint renders those as

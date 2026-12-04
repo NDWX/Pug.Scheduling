@@ -31,7 +31,7 @@ namespace Pug.Scheduling.Abstractions
 	//   SchedulerWorker therefore treats a refused renewal or report as unconfirmed (retried within
 	//   the lease), and a refused claim as a reason to poll more slowly; it never pauses itself.
 	// - Not held: RenewClaimAsync/AbandonClaimAsync answering false, ClaimNotHeldException,
-	//   UnknownRunException. The claim is gone (lapsed and adopted, finished, deleted); normal at run
+	//   UnknownRunException. The claim is gone (lapsed and put back, re-taken, finished, deleted); normal at run
 	//   level, and nothing the caller does will bring it back.
 	// - Unconfirmed: anything else — AuthenticationException (401: a token may refresh), a server or
 	//   transport failure, a timeout, ArgumentException or InvalidOperationException (one schedule's
@@ -47,34 +47,36 @@ namespace Pug.Scheduling.Abstractions
 	{
 		// Atomically claims one due occurrence for the calling worker and returns it with its
 		// execution parameters, or null when nothing is due. jobType restricts the claim to that
-		// job type; null claims any type. A claimed occurrence is excluded from other workers
-		// until its lease expires or its completion is reported. The claim stands for
-		// ClaimedJob.ClaimDuration from the call unless renewed; the caller's own unfinished run is
-		// handed back to it (adopted) even while its lease is live, so a worker must not poll again
-		// while it still holds a claim it means to keep or report.
+		// job type; null claims any type. Every claim records a new run and uses one of the
+		// occurrence's attempts. A claimed occurrence is excluded from other workers until its lease
+		// expires or its completion is reported. The claim stands for ClaimedJob.ClaimDuration from
+		// the call unless renewed; an occurrence the caller already holds is claimed again by it
+		// (re-taken, as a new run, the previous one finished as ABORTED) even while its lease is live,
+		// so a worker must not poll again while it still holds a claim it means to keep or report.
 		Task<ClaimedJob> ClaimDueJobAsync( string claimant, int worker, string jobType );
 
 		// Extends the lease of a claimed run during long executions, to ClaimedJob.ClaimDuration
-		// from the call. Returns false when the claim is no longer held by the worker (it expired
-		// and may have been reclaimed by a peer); the worker must then abandon the run without
+		// from the call. Returns false when the claim is no longer held by the worker (it lapsed and
+		// its occurrence was put back or claimed again); the worker must then abandon the run without
 		// reporting completion.
 		Task<bool> RenewClaimAsync( string run, string claimant, int worker );
 
-		// Releases a claim the worker is giving up on a graceful shutdown, so a peer can adopt the
-		// run at its next claim without waiting for the lease to lapse: the lease is expired, while
-		// the run and its holder are kept (the next claim classifies it as an adoption). Returns
-		// true when the caller held the claim and it was released; false when it is not held (it
-		// was adopted by a peer, the run finished, the run is unknown, or the schedule was
-		// deleted). Never throws ClaimNotHeldException: abandoning is best effort.
+		// Releases a claim the worker is giving up on a graceful shutdown, so a peer can claim the
+		// occurrence at once without waiting for the lease to lapse: the run is finished as ABORTED,
+		// and the occurrence returns to PENDING, due now, with its attempt given back (the run did not
+		// count). Returns true when the caller held the claim and it was released; false when it is
+		// not held (put back or claimed again after a lapse, the run finished, the run is unknown, or
+		// the schedule was deleted). Never throws ClaimNotHeldException: abandoning is best effort.
 		Task<bool> AbandonClaimAsync( string run, string claimant, int worker );
 
-		// Reports the terminal state of a claimed run: records run history, releases the claim,
-		// applies the schedule's RetryPolicy when the outcome is unsuccessful, and computes the
-		// schedule's next occurrence. result is a well-known RunResults value — the worker's
-		// classification of the run; outcome is the job handler's report, null for runs that
-		// never reached the handler (e.g. SKIPPED). Throws ClaimNotHeldException, writing nothing,
-		// when the reporter cannot be verified to hold the claim on the run (it was adopted by
-		// another worker, never claimed by this one, or has already finished).
+		// Reports the terminal state of a claimed run: records run history, releases the claim, and
+		// concludes the occurrence (COMPLETED, or FAILED with no attempt left, then creating the
+		// schedule's next occurrence) or returns it to PENDING for a retry under the schedule's
+		// RetryPolicy. result is SUCCEEDED, FAILED or TIMED_OUT (RunResults) — the worker's
+		// classification of the run; outcome is the job handler's report, null for runs that never
+		// reached the handler. Throws ClaimNotHeldException, writing nothing, when the reporter cannot
+		// be verified to hold the claim on the run (its occurrence was put back or claimed again, it
+		// was never claimed by this worker, or it has already finished).
 		Task ReportCompletionAsync( string run, string claimant, int worker, string result, JobOutcome outcome );
 	}
 }

@@ -437,7 +437,7 @@ public abstract class SchedulerWorkerGroupTests<TScheduleDatabase>
 			ScheduleRun pending = Assert.Single( await GetRunsAsync( schedule ) );
 
 			Assert.Null( pending.Finished );
-			Assert.Equal( 0, pending.Attempt );
+			Assert.Equal( 1, pending.Attempt );
 
 			// The grant is restored (or the security provider recovers): the next retry records
 			// the same run, executed once.
@@ -449,7 +449,7 @@ public abstract class SchedulerWorkerGroupTests<TScheduleDatabase>
 
 			Assert.Equal( pending.Identifier, completed.Identifier );
 			Assert.Equal( RunResults.Succeeded, completed.Result );
-			Assert.Equal( 0, completed.Attempt );
+			Assert.Equal( 1, completed.Attempt );
 			Assert.Equal( 1, executions );
 			Assert.False( worker.GetInfo().Paused );
 		}
@@ -489,26 +489,28 @@ public abstract class SchedulerWorkerGroupTests<TScheduleDatabase>
 		try
 		{
 			// The report is dropped at the lease deadline and the success remembered; the next claim
-			// adopts the same run (the row still names this worker as holder) and replays it.
+			// re-takes the occurrence (it still names this worker as holder) as a new run, the
+			// interrupted one finished as ABORTED, and replays the success instead of executing.
 			await WaitForAsync( () => Task.FromResult( coordinator.Claimed >= 2 ), TimeSpan.FromSeconds( 30 ) );
 
 			Assert.Equal( 1, executions );
 
-			ScheduleRun pending = Assert.Single( await GetRunsAsync( schedule ) );
+			ScheduleRun[] runs = ( await GetRunsAsync( schedule ) ).ToArray();
+			ScheduleRun pending = Assert.Single( runs, run => run.Finished is null );
 
-			Assert.Null( pending.Finished );
-			Assert.Equal( 0, pending.Attempt );
+			Assert.True( pending.Attempt >= 2 );
+			Assert.Contains( runs, run => run.Result == RunResults.Aborted );
 
-			// The grant is restored: the replay's retry records the run.
+			// The grant is restored: the replay's retry records the current run.
 			coordinator.RefusesCompletion = false;
 
-			await WaitForAsync( async () => ( await GetRunsAsync( schedule ) ).Any( run => run.Finished is not null ) );
+			await WaitForAsync(
+					async () => ( await GetRunsAsync( schedule ) ).Any( run => run.Result == RunResults.Succeeded ) );
 
-			ScheduleRun completed = Assert.Single( await GetRunsAsync( schedule ) );
+			ScheduleRun completed =
+				Assert.Single( await GetRunsAsync( schedule ), run => run.Result == RunResults.Succeeded );
 
 			Assert.Equal( pending.Identifier, completed.Identifier );
-			Assert.Equal( RunResults.Succeeded, completed.Result );
-			Assert.Equal( 0, completed.Attempt );
 			Assert.Equal( 1, executions );
 		}
 		finally
@@ -667,13 +669,7 @@ public abstract class SchedulerWorkerGroupTests<TScheduleDatabase>
 				RetryPolicy = new RetryPolicy { MaximumAttempts = 3, Backoff = TimeSpan.FromMinutes( 1 ) },
 				Timeout = TimeSpan.FromMinutes( 10 )
 			},
-			State = new ScheduleState
-			{
-				Enabled = true,
-				Paused = false,
-				NextRun = DateTime.UtcNow.AddSeconds( -1 ),
-				Attempt = 0
-			},
+			State = new ScheduleState { Enabled = true, Paused = false },
 			Registration = new ActionContext<Reference>
 			{
 				Actor = new Reference { Type = "USER", Identifier = "owner-1" },
@@ -681,8 +677,17 @@ public abstract class SchedulerWorkerGroupTests<TScheduleDatabase>
 			}
 		};
 
+		// The schedule and its first occurrence, due a second ago.
 		await _scheduleDatabase.ApplicationData.WriteAsync(
-				( session, context ) => session.InsertAsync( context ), schedule );
+				async ( session, context ) =>
+				{
+					await session.InsertAsync( context );
+					await session.InsertOccurrenceAsync(
+							OccurrenceRules.New(
+									context.Identifier, context.Definition, $"{context.Identifier}-first",
+									DateTime.UtcNow.AddSeconds( -1 ), RunTriggers.Schedule, DateTime.UtcNow ) );
+				},
+				schedule );
 
 		return schedule.Identifier;
 	}

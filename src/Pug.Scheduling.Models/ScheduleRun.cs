@@ -4,8 +4,10 @@ using System.Runtime.Serialization;
 
 namespace Pug.Scheduling.Models
 {
-	// Append-only record of one execution attempt of a schedule: the execution audit trail.
-	// (Schedule, ScheduledFor, Attempt) is unique — the at-least-once deduplication backstop.
+	// Record of one claim of an occurrence (one execution attempt), or of an occurrence skipped by the
+	// misfire policy: the execution audit trail. (Schedule, ScheduledFor, Attempt) is unique among the
+	// runs that were not ABORTED, one run per claim: the at-least-once deduplication backstop. A run
+	// released on shutdown (ABORTED) gives its attempt back, so the next claim may repeat it.
 	[DataContract]
 	public record ScheduleRun
 	{
@@ -32,6 +34,18 @@ namespace Pug.Scheduling.Models
 #endif
 		}
 
+		// The occurrence this run executes (OccurrenceInfo.Identifier).
+		[Required, DataMember( IsRequired = true )]
+		public string Occurrence
+		{
+			get;
+#if NET5_0_OR_GREATER
+			init;
+#else
+			set;
+#endif
+		}
+
 		// Denormalized from the schedule so run history remains domain-filterable on its own.
 		[Required, DataMember( IsRequired = true )]
 		public string Domain
@@ -45,7 +59,8 @@ namespace Pug.Scheduling.Models
 		}
 
 		// The occurrence this run executes (UTC): the planned fire time, not when execution
-		// actually started. Together with Schedule and Attempt this is the run's idempotency key.
+		// actually started. With Schedule it is the occurrence's idempotency key; with Attempt as well,
+		// the run's.
 		[Required, DataMember( IsRequired = true )]
 		public DateTime ScheduledFor
 		{
@@ -68,7 +83,8 @@ namespace Pug.Scheduling.Models
 #endif
 		}
 
-		// Null while the run is still executing.
+		// Null while the run is still executing. A run that was interrupted is finished with the
+		// result ABORTED (RunResults.Aborted) when its occurrence is claimed again or released.
 		[DataMember]
 		public DateTime? Finished
 		{
@@ -80,7 +96,8 @@ namespace Pug.Scheduling.Models
 #endif
 		}
 
-		// Zero-based retry attempt of the occurrence this run executes.
+		// Which claim of its occurrence this run is: 1 for the first, 2 for the second, … (a retry, or
+		// a claim again after a crash). 0 for a SKIPPED run, which no claim made.
 		[Required, DataMember( IsRequired = true )]
 		public int Attempt
 		{
@@ -130,10 +147,9 @@ namespace Pug.Scheduling.Models
 #endif
 		}
 
-		// The worker ("{claimant}/{worker}") that last claimed the run: set when the run starts and
-		// updated when a peer adopts it. An audit record only: the authority over who may renew
-		// or complete the run is the schedule's ExecutionLease. Null for runs recorded before this
-		// was tracked.
+		// The worker ("{claimant}/{worker}") that claimed the run, or whose claim skipped it (SKIPPED).
+		// An audit record only: the authority over who may renew or report the run is its
+		// occurrence's lease (OccurrenceInfo.Lease).
 		[DataMember]
 		public string ClaimedBy
 		{

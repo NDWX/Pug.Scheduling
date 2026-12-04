@@ -4,16 +4,17 @@ using System.Runtime.Serialization;
 
 namespace Pug.Scheduling.Models
 {
-	// Claim held by a worker on the schedule's active run. Stored on the schedule row and written
-	// only by the execution coordinator's transitions: set when a run starts or is adopted,
-	// heartbeat-renewed during long runs, and cleared when the run completes. Expiry is what makes
-	// crashed workers recoverable: once it passes, a peer may adopt the unfinished run, yielding
-	// at-least-once execution. A lapsed lease stays on the schedule until its run is adopted or
-	// completed, so a schedule with a lease always has a run in progress.
+	// Claim held by a worker on an occurrence's current run (OccurrenceInfo.Lease). Stored on the
+	// occurrence row and written only by the execution coordinator's transitions: set when the
+	// occurrence is claimed, renewed by the worker's heartbeat, and cleared when the run is reported or
+	// the claim is released. Expiry is what makes crashed workers recoverable: once it passes, the next
+	// claim that reaches the occurrence puts it back to PENDING (finishing the interrupted run as
+	// ABORTED), and it is claimed again as a new run, yielding at-least-once execution. A lapsed lease
+	// stays on the occurrence until then, and its holder's report is still accepted until then.
 	[DataContract]
 	public record ExecutionLease
 	{
-		// The schedule's active run: the run the claim is on.
+		// The occurrence's current run: the run the claim is on.
 		[Required, DataMember( IsRequired = true )]
 		public string Run
 		{

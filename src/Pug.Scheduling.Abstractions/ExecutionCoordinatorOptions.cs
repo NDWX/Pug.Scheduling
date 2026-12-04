@@ -24,10 +24,11 @@ namespace Pug.Scheduling.Abstractions
 		// LeaseDuration.
 		public TimeSpan LeaseDuration { get; init; } = TimeSpan.FromMinutes( 2 );
 
-		// Number of due candidates read per claim. A claim returns the first of them it can take,
-		// so a worker that loses the race for the oldest due schedule to a peer, or meets a
-		// schedule it fails to claim, moves on to the next instead of coming back empty while other
-		// work is due.
+		// Number of candidate occurrences one claim examines, each in a unit of work of its own,
+		// before it reports that no work is due. A candidate is passed over when a peer holds its
+		// schedule, when it no longer qualifies once locked, when it is skipped by its misfire policy,
+		// put back after a lapsed lease, or fails to claim; the claim then moves on to the next
+		// instead of coming back empty while other work is due.
 		public int ClaimCandidates { get; init; } = 10;
 	}
 }

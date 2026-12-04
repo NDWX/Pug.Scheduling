@@ -7,7 +7,7 @@ description: Use when hosting Pug.Scheduling workers, in the scheduler's process
 
 A **worker** (`SchedulerWorker`, a `BackgroundService`) polls `IExecutionCoordinator` for a due run, creates the job type's handler, executes it while renewing the claim, and reports the outcome. It never touches a store, so it runs unchanged against the in-process coordinator or against a remote one over HTTP. **Each worker attends one job at a time.**
 
-For writing handlers see `scheduling-job-handler`. For hosting the scheduler and coordinator see `scheduling-host`. For what a run, a lease and adoption mean see `scheduling-concepts`.
+For writing handlers see `scheduling-job-handler`. For hosting the scheduler and coordinator see `scheduling-host`. For what an occurrence, a run, a lease, a re-take and a put-back mean see `scheduling-concepts`.
 
 ## Packages
 
@@ -83,11 +83,11 @@ builder.Build().Run();
 | `CLAIM_JOBS` | every poll | each claim is refused: the worker claims nothing, shows `WorkerInfo.Fault` = `CLAIM_REFUSED`, logs one Error naming the grant, and polls every `RefusedPollRetryInterval` (1 min) until a claim is answered again |
 | `RENEW_CLAIM` | every heartbeat | renewals are refused and retried each beat until the claim's deadline; then the claim is lost (Error naming the grant), the handler is cancelled and nothing is reported. Every run longer than the window (`ClaimDuration` − 0.5 s) is cut and executed again, once per lease plus `PollInterval`, its side effects repeated |
 | `REPORT_COMPLETION` | reporting the outcome | the report is refused and retried every `PollInterval` until the lease runs out, then dropped (Error naming the grant). The job runs once: its success is remembered and replayed whenever the occurrence is claimed again on this host (once per lease plus `PollInterval`), until granted. A failure is executed again |
-| `ABANDON_CLAIM` | releasing the claim on shutdown | the release is refused (logged at Warning) and the run waits out its lease before a peer adopts it |
+| `ABANDON_CLAIM` | releasing the claim on shutdown | the release is refused (logged at Warning) and the run waits out its lease before a claim puts the occurrence back |
 
 **The worker never pauses itself.** A refusal (403, `NotAuthorized`) is retried like any failure that did not get through, because the coordinator's security provider may be failing closed during an outage, which reads exactly like a missing grant; pausing then would leave every worker idle until someone resumed each by hand. The price of a grant that really is missing is in the table, so **alert on the Errors**, and grant the operation: the worker recovers by itself, with no resume.
 
-Other failures are retried the same way: 401 (a token may refresh), 5xx, network errors, timeouts, 400. A renewal that keeps failing for the whole lease loses the claim (the handler is cancelled, nothing is reported); a report that keeps failing is dropped at the lease deadline; the run is adopted again, and a success is replayed rather than executed again (below).
+Other failures are retried the same way: 401 (a token may refresh), 5xx, network errors, timeouts, 400. A renewal that keeps failing for the whole lease loses the claim (the handler is cancelled, nothing is reported); a report that keeps failing is dropped at the lease deadline; the occurrence is claimed again (a new run, using an attempt), and a success is replayed rather than executed again (below).
 
 **Alert on these log lines (all Error):**
 - `Worker {Claimant}/{Worker} (job type {JobType}) was refused a claim: …`: once per episode, then Information `… is no longer refused claims.` when it recovers. Meanwhile `WorkerInfo.Fault` is `CLAIM_REFUSED`.
@@ -118,10 +118,10 @@ Validated by `WorkerOptions.Validate()`, at `AddSchedulingWorkers` and again by 
 - **The lease is independent of the timeout.** A claim is valid for `LeaseDuration` (server side, default 2 min), handed to the worker as `ClaimedJob.ClaimDuration`. The worker renews it every `HeartbeatInterval` (capped as above), from the first beat after the claim until the run is reported or detached. A three-hour job holds a two-minute lease by heartbeats.
 - **The worker times the claim itself.** Its deadline is the moment it sent the claim (or the last confirmed renewal) plus `ClaimDuration`, less a 0.5 s tolerance (`SchedulerWorker.LeaseTolerance`), on its own monotonic clock, so it gives up before the coordinator could hand the run to a peer. A claim whose `ClaimDuration` is under 1 s (`SchedulerWorker.MinimumClaimDuration`; the coordinator itself requires 10 s) fails the run without starting the handler.
   - A renewal that **fails** (network error, 401, 403, 5xx, timeout) is logged at Warning and retried at the next beat. If no renewal is confirmed before the deadline, the claim is **lost**. A hung renewal is waited on only until the deadline.
-  - A renewal answered **false** means the claim is lost: a peer adopted the run, or the schedule was deleted.
+  - A renewal answered **false** means the claim is lost: the occurrence was put back or claimed again after a lapse, or the schedule was deleted.
   - On a lost claim the worker cancels the handler and abandons the run **without reporting**, even if the handler then finishes cleanly.
-- **Reporting.** The worker does not claim again until the report is settled: recorded; dropped because the claim is no longer held; or failing (refused included) and retried every `PollInterval` until the claim's deadline, then dropped — `TIMED_OUT` included, since past the deadline a peer may adopt the run, while the coordinator never compares a run with its timeout. The host stopping ends the retries at once.
-- **Unrecorded successes are replayed.** A `SUCCEEDED` outcome that was not recorded (dropped, answered "not held", or completed after the claim was lost) is remembered by occurrence, `(Schedule, ScheduledFor)`. When that occurrence is claimed again — the same run re-adopted, or a retry under a new run — the worker reports the remembered outcome and **does not run the handler**; the entry is forgotten once recorded. A job type or payload changed since means the job runs instead (Warning). The store (`UnrecordedSuccesses`) is shared by every worker of the host on one coordinator, keeps 1,000 entries for 24 h at most, and lives in memory: a restart, or adoption by another host, runs the job again. Failures and `TIMED_OUT` are never remembered. A replay re-sends the original outcome, `Details` included: it is the true result of the work done. After any report that was not recorded (and after an abandoned run), the worker waits `PollInterval` before claiming again: the run may still be its own, and an immediate claim would adopt it straight back. After a recorded report it polls at once.
+- **Reporting.** The worker does not claim again until the report is settled: recorded; dropped because the claim is no longer held; or failing (refused included) and retried every `PollInterval` until the claim's deadline, then dropped — `TIMED_OUT` included, since past the deadline a peer's claim may put the occurrence back, while the coordinator never compares a run with its timeout. The host stopping ends the retries at once.
+- **Unrecorded successes are replayed.** A `SUCCEEDED` outcome that was not recorded (dropped, answered "not held", or completed after the claim was lost) is remembered by occurrence, `(Schedule, ScheduledFor)`. When that occurrence is claimed again — re-taken by this worker, put back and claimed, or retried, each under a new run — the worker reports the remembered outcome and **does not run the handler**; the entry is forgotten once recorded. A job type or payload changed since means the job runs instead (Warning). The store (`UnrecordedSuccesses`) is shared by every worker of the host on one coordinator, keeps 1,000 entries for 24 h at most, and lives in memory: a restart, or a claim by another host, runs the job again. Failures and `TIMED_OUT` are never remembered. A replay re-sends the original outcome, `Details` included: it is the true result of the work done. After any report that was not recorded (and after an abandoned run), the worker waits `PollInterval` before claiming again: the occurrence may still be its own, and an immediate claim would re-take it straight back (a new run, using an attempt). After a recorded report it polls at once.
 - **When a run stops**, the worker cancels the handler's token and waits `CancellationGrace`. A run stops on its timeout, a lost claim or the host stopping. What is reported:
 
 | The handler… | Reported |
@@ -143,15 +143,15 @@ A handler that ignores cancellation cannot be stopped, so the worker **detaches*
 - it disposes the handler and its DI scope when the handler's task finally ends;
 - it counts the handler in `WorkerInfo.DetachedJobs` (not `ActiveJobs`).
 
-A detached handler **may overlap its own retry** or a peer's adoption of the run. At `MaxDetachedHandlers` the worker **stops claiming** and logs an Error once. It claims again as soon as one detached handler ends. Nothing bounds how long a detached handler runs, so a worker stuck at the limit stays idle until the process restarts. Fix the handler (`scheduling-job-handler`).
+A detached handler **may overlap its own retry** or a peer's claim of the same occurrence. At `MaxDetachedHandlers` the worker **stops claiming** and logs an Error once. It claims again as soon as one detached handler ends. Nothing bounds how long a detached handler runs, so a worker stuck at the limit stays idle until the process restarts. Fix the handler (`scheduling-job-handler`).
 
 ## Graceful shutdown
 
 When the host stops a worker that is attending a run, its handler is cancelled and given `CancellationGrace`. Then:
 
 - **The handler returned an outcome:** it is reported as usual.
-- **The handler stopped by throwing on cancellation:** the run is abandoned without a report, and the worker **releases the claim** (`AbandonClaimAsync`, needs `ABANDON_CLAIM`). The release is bounded by `AbandonTimeout`, best effort, and never throws. A peer, or this host after a restart, adopts the run at its next poll instead of waiting out the lease, and executes the occurrence again.
-- **The handler is still running:** it is detached and **nothing is released**, because a peer must not adopt a run that is still executing. Its lease lapses on its own, within `LeaseDuration`.
+- **The handler stopped by throwing on cancellation:** the run is abandoned without a report, and the worker **releases the claim** (`AbandonClaimAsync`, needs `ABANDON_CLAIM`). The release is bounded by `AbandonTimeout`, best effort, and never throws. The run is finished `ABORTED` and the occurrence is due again at once, with its attempt given back: a peer, or this host after a restart, claims it at its next poll instead of waiting out the lease, and executes it again.
+- **The handler is still running:** it is detached and **nothing is released**, because a peer must not claim an occurrence that is still executing. Its lease lapses on its own, within `LeaseDuration`.
 
 **The shutdown budget.** One worker may take up to `CancellationGrace + AbandonTimeout` (15 s by default) to stop, plus a completion report already in flight (bounded only by the coordinator transport's timeout). Keep that below the host's `HostOptions.ShutdownTimeout` (30 s by default). Retries of a report that is not getting through stop at once; the outcome is dropped and the claim is left to lapse (the coordinator was not answering, so a release would most likely fail too).
 
@@ -174,11 +174,11 @@ A worker cut off by the shutdown timeout leaves its run to lapse with its lease:
 
 ## Restart takeover
 
-A worker presenting the **same claimant and number** is the same lease holder. A restarted host therefore adopts its own unfinished runs at its first poll, even while their leases are still live, instead of waiting them out. Adoption re-executes the occurrence under the same run. It requires:
+A worker presenting the **same claimant and number** is the same lease holder. A restarted host therefore re-takes its own claimed occurrences at its first poll, even while their leases are still live, instead of waiting them out. A re-take re-executes the occurrence as a new run (the interrupted one finished `ABORTED`), using an attempt; the holder may re-take once beyond `MaximumAttempts`, so a remembered success can still be replayed. It requires:
 
 - **A stable claimant.** The default, the machine name, is stable on a VM. In containers it is usually the container's hostname, which changes per instance. Set `Claimant` explicitly if you want takeover there, and give **each replica its own** (for example a StatefulSet pod name or ordinal, `jobs-0`, `jobs-1`). A single fixed claimant shared by replicas is the next pitfall.
 - **Stable numbering:** the same groups, in the same order, with the same `Workers`. Changing them only loses takeover for that restart; the old leases lapse normally.
-- **Distinct claimants for concurrent processes.** Two live processes with the same claimant have identically numbered workers, which treat each other's live runs as their own and adopt them while they execute. Two worker processes on one machine must set different claimants.
+- **Distinct claimants for concurrent processes.** Two live processes with the same claimant have identically numbered workers, which treat each other's live claims as their own and re-take them while they execute. Two worker processes on one machine must set different claimants.
 
 ## Worker management
 
@@ -220,7 +220,7 @@ app.MapSchedulerWorkerEndpoints( new SchedulerWorkerEndpointOptions { BasePath =
 - **An any-type group (`JobType` null) in a host that lacks some handlers.** It claims runs it cannot execute, which fail and use up their retries. Give such hosts `JobType` groups for the types they handle.
 - **Missing or revoked coordinator grants for a remote group.** Nothing pauses, so nothing stops: without `REPORT_COMPLETION` each job runs once, and its occurrence is claimed and its success replayed once per lease plus `PollInterval` until granted (a failure runs again each time), while the stuck run holds back the schedule's later occurrences (misfire handling applies once it is recorded); without `RENEW_CLAIM`, every run longer than the window is cut and executed again, side effects repeated. Grant all four operations on each claimant, and alert on the Errors above.
 - **A security provider that fails closed without logging it.** The worker cannot tell an outage from a missing grant; only the provider's own logs can. Make sure they say which it was.
-- **Two processes sharing a claimant,** for example two services on one machine using the default. They adopt each other's live runs.
+- **Two processes sharing a claimant,** for example two services on one machine using the default. They re-take each other's live claims.
 - **A `LeaseDuration` too short for the network.** The worker caps its beat at a third of its window, but renewals must still get through within the lease; near the 10 s minimum, two slow renewals lose the claim. Keep the scheduler host's `LeaseDuration` well above the worker's round trip.
 - **Upgrading worker hosts before the scheduler hosts.** An older coordinator sends no `ClaimDuration`; the worker reads it as zero and fails every run it claims, unexecuted. Upgrade the scheduler first.
 - **A coordinator transport without a timeout.** A single completion report is not bounded by the worker; it waits as long as the transport does (HttpClient's default is 100 s). Never set an infinite timeout on the worker's `HttpClient`.

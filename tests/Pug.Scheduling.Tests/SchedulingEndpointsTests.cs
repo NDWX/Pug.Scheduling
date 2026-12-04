@@ -75,7 +75,7 @@ public class SchedulingEndpointsTests : IClassFixture<SchedulingApiFixture>
 		Assert.Equal( "USER", schedule.Owner.Type );
 		Assert.Equal( SchedulingApiFixture.Domain, schedule.Definition.Domain );
 		Assert.True( schedule.State.Enabled );
-		Assert.NotNull( schedule.State.NextRun );
+		Assert.Single( schedule.Occurrences );
 	}
 
 	[Fact]
@@ -357,34 +357,32 @@ public class SchedulingEndpointsTests : IClassFixture<SchedulingApiFixture>
 		ScheduleInfo schedule =
 			await SchedulingApiFixture.ReadAsync<ScheduleInfo>( await client.GetAsync( $"/schedules/{identifier}" ) );
 
-		Assert.True( schedule.State.RunRequested );
+		Assert.Contains( schedule.Occurrences, occurrence => occurrence.Trigger == RunTriggers.Manual );
 	}
 
 	[Fact]
-	public async Task RunNowDuringARunIsAConflictAndRecordsNothing()
+	public async Task RefusedRunNowIsAConflictAndRecordsNothing()
 	{
 		string identifier = await RegisterAsync( Owner );
 
-		await _fixture.MarkRunInProgressAsync( identifier );
-
 		using HttpClient client = _fixture.CreateClient( Owner );
+
+		// The first request is accepted; a second while its manual occurrence is pending is refused.
+		Assert.Equal( HttpStatusCode.Accepted, ( await client.PostAsync( $"/schedules/{identifier}/run", null ) ).StatusCode );
 
 		HttpResponseMessage response = await client.PostAsync( $"/schedules/{identifier}/run", null );
 
 		Assert.Equal( HttpStatusCode.Conflict, response.StatusCode );
 
-		RunInProgressResultInfo body = await SchedulingApiFixture.ReadAsync<RunInProgressResultInfo>( response );
+		RunNowRefusedResultInfo body = await SchedulingApiFixture.ReadAsync<RunNowRefusedResultInfo>( response );
+
+		Assert.Equal( identifier, body.Schedule );
+		Assert.Equal( RunNowRefusals.ManualPending, body.Reason );
 
 		ScheduleInfo schedule =
 			await SchedulingApiFixture.ReadAsync<ScheduleInfo>( await client.GetAsync( $"/schedules/{identifier}" ) );
 
-		Assert.False( schedule.State.RunRequested );
-		Assert.Equal( "elsewhere/1", schedule.ExecutionLease.ClaimedBy );
-
-		Assert.Equal( identifier, body.Schedule );
-		Assert.Equal( schedule.ExecutionLease.Run, body.Run );
-		Assert.Equal( "elsewhere/1", body.Holder );
-		Assert.Equal( schedule.ExecutionLease.Expiry, body.LeaseExpiry );
+		Assert.Single( schedule.Occurrences, occurrence => occurrence.Trigger == RunTriggers.Manual );
 	}
 
 	[Fact]

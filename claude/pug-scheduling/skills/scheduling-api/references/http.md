@@ -13,7 +13,7 @@ Every route requires an authenticated caller (401 otherwise) whom the host maps 
 | `DELETE {base}/{identifier}` | | 200 | 400, 403, 404 |
 | `POST {base}/{identifier}/pause` | No body needed | 200 | 400, 403, 404 |
 | `POST {base}/{identifier}/resume` | No body needed | 200 | 400, 403, 404 |
-| `POST {base}/{identifier}/run` | No body needed | **202** (recorded, not yet run) | 400, 403, 404, **409** `RunInProgressResultInfo` |
+| `POST {base}/{identifier}/run` | No body needed | **202** (recorded, not yet run) | 400, 403, 404, **409** `RunNowRefusedResultInfo` |
 | `GET {base}/{identifier}/runs?from=&to=` | `from`, `to`: optional UTC instants with a `Z` (`2026-11-15T03:00:00Z`), inclusive, on `Started` | 200 `ScheduleRun[]`, most recent first | 400, 403, 404 |
 
 ## Bodies
@@ -47,12 +47,12 @@ A 400 carries `BadRequestResultInfo`:
 
 `type` is `MISSING_ARGUMENT` (a required query, route or body value was absent) or `INVALID_ARGUMENT` (the scheduler rejected a value). `requestArgument` names the parameter.
 
-A 409 from `run` carries `RunInProgressResultInfo`:
+A 409 from `run` carries `RunNowRefusedResultInfo`:
 
 ```json
-{ "schedule": "s-1", "run": "r-9", "holder": "jobs-host-a/2", "leaseExpiry": "2026-11-15T03:04:05Z" }
+{ "schedule": "s-1", "reason": "MANUAL_PENDING" }
 ```
 
-`holder` is the worker holding the run, as `claimant/number`. A `leaseExpiry` in the past means the run's worker stopped heartbeating, and the run is waiting for another worker to adopt it.
+`reason` is `PAUSED` (the schedule is paused) or `MANUAL_PENDING` (an earlier manual run has not been claimed yet, or waits for a retry). `DISABLED` is reserved for when schedules can be disabled.
 
 403 and 404 have no body.

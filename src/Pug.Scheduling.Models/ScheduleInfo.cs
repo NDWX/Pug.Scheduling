@@ -5,7 +5,7 @@ using Pug.Effable;
 namespace Pug.Scheduling.Models
 {
 	// Composed top-level schedule entity: user-authored Definition, scheduler-maintained State,
-	// the worker's ExecutionLease while claimed, and registration/update audit contexts.
+	// the live Occurrences, and registration/update audit contexts.
 	[DataContract]
 	public record ScheduleInfo
 	{
@@ -58,11 +58,12 @@ namespace Pug.Scheduling.Models
 #endif
 		}
 
-		// Nullable: present only while a run of the schedule is in progress — held by a worker, or
-		// lapsed and awaiting adoption (Expiry in the past). Stored on the schedule row and
-		// maintained only by the execution coordinator.
+		// The schedule's live occurrences (OccurrenceStatuses.Live), ordered by scheduled time: what
+		// the schedule still owes, including a run in progress and its lease. Filled by the
+		// scheduler's reads (IScheduler.GetScheduleAsync, GetSchedulesAsync); null on a schedule read
+		// for a transition, which reads the occurrences it needs itself.
 		[DataMember]
-		public ExecutionLease ExecutionLease
+		public OccurrenceInfo[] Occurrences
 		{
 			get;
 #if NET5_0_OR_GREATER

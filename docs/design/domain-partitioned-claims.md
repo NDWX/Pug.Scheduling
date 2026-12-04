@@ -1,6 +1,6 @@
 # Design: claims partitioned by domain
 
-Status: draft for discussion. Not implemented. Agreed in conversation on 2026-11-30.
+Status: draft for discussion. Not implemented. Agreed in conversation on 2026-11-30. Written before occurrences became rows (issue #53, `docs/DECISIONS.md` D30): where it speaks of due schedules, retries, run-now requests and adoptable runs, read the claimable occurrences (due PENDING ones, and IN_PROGRESS ones the caller holds or whose lease lapsed). Stage 1 of #53 already claims one domain at a time, moving to the next domain when one yields no job; the rotation replaces its choice of domain.
 
 ## 1. Why
 
@@ -62,7 +62,7 @@ The domains with such work, minus the work excluded for its job type (section 6)
 - a tenant whose schedules are all deleted simply stops appearing;
 - a cursor whose domain no longer appears still works, because "the first domain after it" is still defined.
 
-The current requirement is a low number of tenants, so this read is cheap. An index on `(domain, nextRun)` serves it, and the design pass must confirm the query plan on Postgres and SQLite.
+The current requirement is a low number of tenants, so this read is cheap. ~~An index on `(domain, nextRun)` serves it~~ (superseded: occurrences are rows since issue #53 stage 1, and the claim reads the `occurrence` table through partial indexes on PENDING `(domain, dueAt)` and `(domain, jobType, dueAt)` and on IN_PROGRESS `(domain)`; `docs/DECISIONS.md` D30). The design pass must confirm the rotation query's plan on Postgres and SQLite.
 
 ### 5.3 Who moves the cursor
 
@@ -127,7 +127,7 @@ A dedicated claim needs `CLAIM_JOBS` for its claimant in its named domain. Witho
 
 1. Check `CLAIM_JOBS` for the claimant in domain D; refuse the claim if it is not granted.
 2. Read domain D's candidates (due schedules, due retries, run-now requests, adoptable runs) matching the job-type filter, oldest first, with `for update skip locked`.
-3. Lock, decide and claim the first candidate that still qualifies, as today (`OccurrenceState.Classify`, then the transition).
+3. Lock, decide and claim the first candidate that still qualifies, as stage 1 of issue #53 does (`ClaimRules.Decide`, then the transition).
 4. Return the job, or nothing when domain D has no claimable work.
 
 Exclusions and cursors are not involved.
@@ -158,7 +158,7 @@ They follow the same rules as due schedules: a dedicated claim takes them only f
 
 ## 10. Storage summary
 
-- `schedule`: an index on `(domain, nextRun)` with the same "due" conditions as today's due indexes, plus whatever the design pass finds the retry, run-now and adoption branches need per domain.
+- ~~`schedule`: an index on `(domain, nextRun)` with the same "due" conditions as today's due indexes, plus whatever the design pass finds the retry, run-now and adoption branches need per domain.~~ Superseded by the `occurrence` table's indexes (issue #53 stage 1, D30); the stage-1 claim already works one domain at a time, choosing the domain of the oldest claimable work, which the rotation replaces.
 - `domainExclusion`: new table (section 6.2).
 - No change to `scheduleRun`.
 

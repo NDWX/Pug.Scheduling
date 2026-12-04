@@ -62,9 +62,10 @@ public class SchedulerClientTests : IClassFixture<SchedulingApiFixture>
 
 		Assert.True( schedule.State.Enabled );
 		Assert.False( schedule.State.Paused );
-		Assert.NotNull( schedule.State.NextRun );
-		Assert.Equal( DateTimeKind.Utc, schedule.State.NextRun.Value.Kind );
-		Assert.Null( schedule.ExecutionLease );
+		OccurrenceInfo first = Assert.Single( schedule.Occurrences );
+
+		Assert.Equal( DateTimeKind.Utc, first.ScheduledFor.Kind );
+		Assert.Null( first.Lease );
 	}
 
 	[Fact]
@@ -130,7 +131,9 @@ public class SchedulerClientTests : IClassFixture<SchedulingApiFixture>
 		Assert.False( ( await _scheduler.GetScheduleAsync( identifier ) ).State.Paused );
 
 		await _scheduler.RunNowAsync( identifier );
-		Assert.True( ( await _scheduler.GetScheduleAsync( identifier ) ).State.RunRequested );
+		Assert.Contains(
+				( await _scheduler.GetScheduleAsync( identifier ) ).Occurrences,
+				occurrence => occurrence.Trigger == RunTriggers.Manual );
 
 		Assert.Empty( await _scheduler.GetRunsAsync( identifier ) );
 
@@ -140,22 +143,20 @@ public class SchedulerClientTests : IClassFixture<SchedulingApiFixture>
 	}
 
 	[Fact]
-	public async Task RunNowDuringARunSurfacesRunInProgressException()
+	public async Task RefusedRunNowSurfacesRunNowRefusedException()
 	{
 		string identifier = await _scheduler.RegisterAsync( NewDefinition() );
 
-		await _fixture.MarkRunInProgressAsync( identifier );
+		await _scheduler.PauseAsync( identifier );
 
-		RunInProgressException exception =
-			await Assert.ThrowsAsync<RunInProgressException>( () => _scheduler.RunNowAsync( identifier ) );
-
-		ScheduleInfo schedule = await _scheduler.GetScheduleAsync( identifier );
+		RunNowRefusedException exception =
+			await Assert.ThrowsAsync<RunNowRefusedException>( () => _scheduler.RunNowAsync( identifier ) );
 
 		Assert.Equal( identifier, exception.Schedule );
-		Assert.Equal( schedule.ExecutionLease.Run, exception.Run );
-		Assert.Equal( "elsewhere/1", exception.Holder );
-		Assert.Equal( schedule.ExecutionLease.Expiry, exception.LeaseExpiry );
-		Assert.False( schedule.State.RunRequested );
+		Assert.Equal( RunNowRefusals.Paused, exception.Reason );
+		Assert.DoesNotContain(
+				( await _scheduler.GetScheduleAsync( identifier ) ).Occurrences,
+				occurrence => occurrence.Trigger == RunTriggers.Manual );
 	}
 
 	[Fact]
