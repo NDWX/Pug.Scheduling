@@ -5,8 +5,9 @@
 // libraries holding your handlers. No store, no Pug.Scheduling, no ASP.NET.
 //
 // The scheduler host maps MapExecutionCoordinatorEndpoints() and grants each group's service principal
-// CLAIM_JOBS, RENEW_CLAIM, ABANDON_CLAIM and REPORT_COMPLETION on { Type = "EXECUTION_COORDINATOR",
-// Identifier = <the group's claimant> }.
+// CLAIM_JOBS, RENEW_CLAIM, ABANDON_CLAIM and REPORT_COMPLETION on { Domain, Type = "EXECUTION_COORDINATOR",
+// Identifier = <the group's claimant> }: in its domain for a dedicated group (WorkerOptions.Domain), in every
+// domain it should serve for a shared group (under Pug.Authorized, the operations granted on no object).
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Pug.HttpApiClient;

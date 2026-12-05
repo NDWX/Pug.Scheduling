@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.Logging;
 using Pug.Application.Data;
@@ -30,10 +31,19 @@ namespace Pug.Scheduling
 	// coordinator hosts judge due-ness, misfires and lease expiry by the database's one clock, so
 	// skew between their own clocks cannot let one put back a live claim early.
 	//
+	// Claims are partitioned by domain (issue #54, docs/design/domain-partitioned-claims.md). A
+	// dedicated claim names its domain and claims there only. A shared claim names none: it reads the
+	// domains with claimable work once, then tries them in the order RotationRules gives, its own held
+	// work first, then a rotation from a cursor this instance keeps per job-type filter, so one
+	// tenant's backlog cannot hold every claim and a burst of concurrent claims spreads over the
+	// domains. Exclusions (DomainExclusion) leave a domain's work to its dedicated claims.
+	//
 	// Authorization lives here rather than in any hosting surface, so every transport is held to
 	// the same grants. Every call carrying a security principal requires the corresponding
-	// CoordinatorSecurityOperations grant on the claimant identity being acted as, which is what
-	// keeps one worker from claiming, renewing, or completing runs as another. A call with no
+	// CoordinatorSecurityOperations grant on the claimant identity being acted as, in the domain of
+	// the work, which is what keeps one worker from claiming, renewing, or completing runs as
+	// another, and a tenant's worker host from touching another tenant's work. The security provider
+	// is never called inside a unit of work, so no grant check holds a row lock. A call with no
 	// principal at all is taken for an in-process one and trusted (D16). That trust is only as
 	// good as the transport in front: MapExecutionCoordinatorEndpoints never lets a call through
 	// without a principal, but any other transport a host binds the coordinator to (its own
@@ -56,13 +66,59 @@ namespace Pug.Scheduling
 		private readonly ISchedulingClock _clock;
 		private readonly ILogger<ExecutionCoordinator> _logger;
 
+		// The rotation's cursors: per job-type filter of shared claims (the empty string for any job
+		// type), the last domain the rotation offered on this instance (RotationRules.Next). Concurrent
+		// shared claims read and move a cursor, so every access holds _cursorLock, around a pure
+		// computation only: no store read, grant check or await happens under it. A cursor is moved when
+		// its domain is offered, before the claim tries it, so concurrent claims are offered different
+		// domains. The cursors live as long as the instance (a singleton); a restart starts the rotation
+		// afresh, and each instance rotates on its own (issue #54: fair enough at the current scale).
+		private readonly Dictionary<string, string> _cursors = new();
+		private readonly object _cursorLock = new();
+
+		// The most (claimant, domain) pairs _missingGrants holds. The claimant is the caller's to name, so
+		// without a cap a remote caller naming ever new claimants would grow the dictionary without bound.
+		// 10,000 pairs is far more than the claimants times the domains of a real deployment, and small in
+		// memory.
+		public const int MissingGrantLogCapacity = 10000;
+
+		// The (claimant, domain) pairs whose missing CLAIM_JOBS grant a shared claim logged at Error:
+		// each is logged once at Error, then at Debug while the grant stays missing, and at Information
+		// when a claim finds it granted again (the entry is then removed). Shared claims of any thread
+		// add and remove entries, hence the concurrent dictionary. Its size is capped at
+		// _missingGrantLogCapacity (MissingGrantLogCapacity); concurrent claims may each add one entry
+		// after the count was checked, so it may exceed the cap by at most the number of claims in flight.
+		// Once full, a further missing grant is logged at Debug only, after one Error saying so
+		// (_missingGrantLogFull: 1 once that Error was logged, back to 0 when an entry is removed).
+		private readonly ConcurrentDictionary<(string Claimant, string Domain), bool> _missingGrants = new();
+		private readonly int _missingGrantLogCapacity;
+		private int _missingGrantLogFull;
+
 		public ExecutionCoordinator( IdentifierGenerator identifierGenerator,
 									IApplicationData<IDataSession> applicationDataProvider,
 									ISecurityManager securityManager,
 									ExecutionCoordinatorOptions options,
 									ISchedulingClock clock,
 									ILogger<ExecutionCoordinator> logger )
+			: this( identifierGenerator, applicationDataProvider, securityManager, options, clock, logger,
+					MissingGrantLogCapacity )
 		{
+		}
+
+		// missingGrantLogCapacity: the cap of _missingGrants; tests pass a small one.
+		internal ExecutionCoordinator( IdentifierGenerator identifierGenerator,
+										IApplicationData<IDataSession> applicationDataProvider,
+										ISecurityManager securityManager,
+										ExecutionCoordinatorOptions options,
+										ISchedulingClock clock,
+										ILogger<ExecutionCoordinator> logger,
+										int missingGrantLogCapacity )
+		{
+			if( missingGrantLogCapacity < 1 )
+				throw new ArgumentOutOfRangeException( nameof(missingGrantLogCapacity), missingGrantLogCapacity, null );
+
+			_missingGrantLogCapacity = missingGrantLogCapacity;
+
 			_identifierGenerator = identifierGenerator ??
 									throw new ArgumentNullException( nameof(identifierGenerator) );
 
@@ -112,8 +168,9 @@ namespace Pug.Scheduling
 				throw new ArgumentException( "Value cannot be null or whitespace.", nameof(run) );
 		}
 
-		// Grants are qualified by the claimant identity being acted as; there is no owner rule
-		// here — execution is an operator concern, not the schedule owner's.
+		// Grants are qualified by the claimant identity being acted as, in the domain of the work
+		// (ResourceQualifiers.ExecutionCoordinator); there is no owner rule here: execution is an
+		// operator concern, not the schedule owner's. Never called inside a unit of work.
 		//
 		// The absence of a principal identifies an in-process caller and is trusted. Under no
 		// supported configuration does a call through MapExecutionCoordinatorEndpoints arrive
@@ -122,28 +179,53 @@ namespace Pug.Scheduling
 		// call is therefore always checked. A transport of the host's own in front of the
 		// coordinator gets no such guarantee (see the class comment). A worker hosted in-process
 		// needs no service identity.
-		private async Task CheckAuthorizationAsync( string operation, Caller caller )
+		private async Task<bool> IsAuthorizedAsync( string operation, Caller caller, string domain )
+		{
+			if( _securityManager.CurrentPrincipal is null )
+				return true;
+
+			return await _securityManager.CurrentPrincipal
+										.IsAuthorizedAsync(
+												new Dictionary<string, string>( 0 ),
+												operation,
+												ResourceQualifiers.ExecutionCoordinator( caller.Claimant, domain ),
+												string.Empty
+											)
+										.ConfigureAwait( false );
+		}
+
+		private async Task CheckAuthorizationAsync( string operation, Caller caller, string domain )
+		{
+			if( await IsAuthorizedAsync( operation, caller, domain ).ConfigureAwait( false ) )
+				return;
+
+			_logger.LogWarning(
+					"Authorization denied: {Operation} as claimant {Claimant} (worker {Worker}) in domain {Domain}.",
+					operation, caller.Claimant, caller.Worker, domain );
+
+			throw new NotAuthorized();
+		}
+
+		// Checks the grant for an operation on a run (renew, release, report) in the run's domain. The
+		// domain is read in a read unit of its own, before the transition's write unit, because the
+		// security provider must not be called inside a unit of work or under a row lock. Reading it
+		// outside the transition's lock is safe: a run's domain is its schedule's, which never changes.
+		// A run that does not exist has no domain to check in; the transition then answers as it always
+		// did (not held, or UnknownRunException). An in-process caller (no principal) is not checked,
+		// so it pays no extra read.
+		private async Task CheckRunAuthorizationAsync( string operation, Caller caller, string run )
 		{
 			if( _securityManager.CurrentPrincipal is null )
 				return;
 
-			bool isAuthorized = await _securityManager.CurrentPrincipal
-													.IsAuthorizedAsync(
-															new Dictionary<string, string>( 0 ),
-															operation,
-															ResourceQualifiers.ExecutionCoordinator( caller.Claimant ),
-															string.Empty
-														)
-													.ConfigureAwait( false );
+			string domain = await _applicationDataProvider.ReadAsync(
+										async ( session, context ) =>
+											( await session.GetRunAsync( context ).ConfigureAwait( false ) )?.Domain,
+										context: run
+									).ConfigureAwait( false );
 
-			if( isAuthorized )
-				return;
-
-			_logger.LogWarning(
-					"Authorization denied: {Operation} as claimant {Claimant} (worker {Worker}).",
-					operation, caller.Claimant, caller.Worker );
-
-			throw new NotAuthorized();
+			if( domain is not null )
+				await CheckAuthorizationAsync( operation, caller, domain ).ConfigureAwait( false );
 		}
 
 		// One transition: a write unit in which it locks the rows, decides, and writes. An exception
@@ -290,11 +372,13 @@ namespace Pug.Scheduling
 		}
 
 		// One attempt of a claim, in one write unit: lock a candidate occurrence of the domain and its
-		// schedule, decide (ClaimRules.Decide), and write. examining receives the candidate's identifier
-		// as soon as it is read, so a caller whose unit then fails still knows which one failed.
+		// schedule, decide (ClaimRules.Decide), and write. applyExclusions is true for a shared claim,
+		// which leaves work a DomainExclusion covers to the domain's dedicated claims. examining receives
+		// the candidate's identifier as soon as it is read, so a caller whose unit then fails still knows
+		// which one failed.
 		private async Task<CandidateOutcome> ClaimCandidateAsync( IDataSession session, string domain, string jobType,
-																IReadOnlyCollection<string> excluded, Caller caller,
-																Action<string> examining )
+																bool applyExclusions, IReadOnlyCollection<string> excluded,
+																Caller caller, Action<string> examining )
 		{
 			// The candidate reads are a pre-filter, so their time needs no lock; the decision below is
 			// made at a time read again after the locks.
@@ -310,10 +394,12 @@ namespace Pug.Scheduling
 			// (behind work due before it; user decision). SQLite skips nothing: its
 			// write unit holds the database's write lock, so a peer's whole unit is waited for instead.
 			OccurrenceInfo candidate =
-				await session.GetHeldClaimCandidateAsync( domain, due, caller.Holder, jobType, excluded, RowLock.SkipLocked )
+				await session.GetHeldClaimCandidateAsync(
+								domain, due, caller.Holder, jobType, applyExclusions, excluded, RowLock.SkipLocked )
 							.ConfigureAwait( false ) ??
 				await session.GetDueClaimCandidateAsync(
-								domain, due, jobType, DomainSettings.DefaultMaximumInstances, excluded, RowLock.SkipLocked )
+								domain, due, jobType, DomainSettings.DefaultMaximumInstances, applyExclusions, excluded,
+								RowLock.SkipLocked )
 							.ConfigureAwait( false );
 
 			if( candidate is null )
@@ -347,8 +433,17 @@ namespace Pug.Scheduling
 				DomainSettingsRules.Effective( await session.GetDomainSettingsAsync( domain ).ConfigureAwait( false ), domain )
 									.MaximumInstances.Value;
 
+			// The domain's exclusions, for a shared claim: a plain read like the settings, so an
+			// administrator adding or removing one neither blocks the claim nor is blocked by it. The
+			// candidate reads applied them as a pre-filter, by the occurrence's copy of the job type; the
+			// rule decides by the schedule's job type as locked.
+			IReadOnlyCollection<DomainExclusion> exclusions =
+				applyExclusions
+					? ( await session.GetDomainExclusionsAsync( domain, null ).ConfigureAwait( false ) ).ToList()
+					: Array.Empty<DomainExclusion>();
+
 			ClaimDecision decision =
-				ClaimRules.Decide( candidate, schedule, live, jobType, caller.Holder, maximumInstances, now );
+				ClaimRules.Decide( candidate, schedule, live, jobType, caller.Holder, maximumInstances, exclusions, now );
 
 			switch( decision.Action )
 			{
@@ -481,8 +576,8 @@ namespace Pug.Scheduling
 				default:
 					_logger.LogDebug(
 							"Occurrence {Occurrence} of schedule {Schedule} no longer qualifies for claimant {Claimant} " +
-							"worker {Worker}: claimed by a peer, not due, its schedule's job type changed, or the " +
-							"schedule's instance limit reached.",
+							"worker {Worker}: claimed by a peer, not due, its schedule's job type changed, the " +
+							"schedule's instance limit reached, or excluded from shared claims.",
 							candidate.Identifier, schedule.Identifier, caller.Claimant, caller.Worker );
 
 					return new CandidateOutcome( candidate.Identifier, null, true, null );
@@ -492,7 +587,7 @@ namespace Pug.Scheduling
 		// A candidate that fails to claim is logged and passed over: one broken occurrence must not
 		// keep the rest of the domain's work from being claimed. Its unit rolled back, so it stays as
 		// it was.
-		private async Task<CandidateOutcome> TryClaimCandidateAsync( string domain, string jobType,
+		private async Task<CandidateOutcome> TryClaimCandidateAsync( string domain, string jobType, bool applyExclusions,
 																	IReadOnlyCollection<string> excluded, Caller caller )
 		{
 			string candidate = null;
@@ -501,7 +596,8 @@ namespace Pug.Scheduling
 			{
 				return await InUnitAsync(
 								session => ClaimCandidateAsync(
-										session, domain, jobType, excluded, caller, identifier => candidate = identifier ) )
+										session, domain, jobType, applyExclusions, excluded, caller,
+										identifier => candidate = identifier ) )
 							.ConfigureAwait( false );
 			}
 			catch( Exception exception )
@@ -516,83 +612,303 @@ namespace Pug.Scheduling
 			}
 		}
 
-		public async Task<ClaimedJob> ClaimDueJobAsync( string claimant, int worker, string jobType )
+		// What a claim's attempts came to so far, across the domains it tried. One instance per claim,
+		// used by one claim's sequential steps only.
+		private sealed class ClaimProgress
+		{
+			// Candidates examined (each in a unit of its own) and, for a shared claim, windows of domains read
+			// after the first: at most ClaimCandidates together. A candidate read that found nothing uses
+			// none: the domains offered bound the claim instead.
+			public int Attempts;
+
+			// The occurrences later attempts must not read again: claimed, passed over or failed.
+			public readonly List<string> Excluded = new();
+
+			// The last candidate's failure, rethrown when nothing was handled (see ClaimDueJobAsync).
+			public Exception LastFailure;
+
+			// Whether any examined candidate was handled (passed over, put back, skipped…) rather than failed.
+			public bool AnyCandidateHandled;
+		}
+
+		// Claims in one domain: each attempt is a unit of its own that examines one candidate of the
+		// domain, so a candidate passed over, skipped, put back or failed moves the claim on to the next
+		// instead of returning nothing while other work is due. Returns null once the domain has no
+		// candidate left, or once the claim used its ClaimCandidates attempts; each attempt either
+		// examines a candidate (counted) or finds none (and ends the loop), so it ends.
+		private async Task<ClaimedJob> ClaimInDomainAsync( string domain, string jobType, bool applyExclusions,
+															Caller caller, ClaimProgress progress )
+		{
+			while( progress.Attempts < _options.ClaimCandidates )
+			{
+				CandidateOutcome outcome =
+					await TryClaimCandidateAsync( domain, jobType, applyExclusions, progress.Excluded, caller )
+						.ConfigureAwait( false );
+
+				if( outcome.Job is not null )
+					return outcome.Job;
+
+				if( outcome.Candidate is not null || outcome.Failure is not null )
+					progress.Attempts++;
+
+				if( outcome.Failure is not null )
+					progress.LastFailure = outcome.Failure;
+				else if( outcome.Candidate is not null )
+					progress.AnyCandidateHandled = true;
+
+				// No candidate read: the domain has nothing left (or the read itself failed).
+				if( outcome.Candidate is null )
+					return null;
+
+				if( outcome.Exclude )
+					progress.Excluded.Add( outcome.Candidate );
+			}
+
+			return null;
+		}
+
+		// A shared claim found the caller without CLAIM_JOBS in the domain: logged at Error once per
+		// claimant and domain, then at Debug (a busy shared group would otherwise log it at every poll),
+		// within the cap of _missingGrants.
+		private void LogMissingGrant( Caller caller, string domain )
+		{
+			(string Claimant, string Domain) key = ( caller.Claimant, domain );
+
+			if( !_missingGrants.ContainsKey( key ) )
+			{
+				if( _missingGrants.Count >= _missingGrantLogCapacity )
+				{
+					if( Interlocked.Exchange( ref _missingGrantLogFull, 1 ) == 0 )
+						_logger.LogError(
+								"{Count} claimant and domain pairs without {Operation} are already logged, the most this " +
+								"coordinator keeps; further missing grants are logged at Debug only, until a claimant is " +
+								"granted in one of them.",
+								_missingGrants.Count, CoordinatorSecurityOperations.ClaimJobs );
+				}
+				else if( _missingGrants.TryAdd( key, true ) )
+				{
+					_logger.LogError(
+							"Claimant {Claimant} is not granted {Operation} in domain {Domain}: its shared claims skip the " +
+							"domain, whose work waits for another worker group. Grant the operation on the execution " +
+							"coordinator to the claimant in that domain (or in every domain), or exclude the domain's " +
+							"work from shared claims.",
+							caller.Claimant, CoordinatorSecurityOperations.ClaimJobs, domain );
+
+					return;
+				}
+			}
+
+			_logger.LogDebug(
+					"Claimant {Claimant} worker {Worker} skipped domain {Domain}: not granted {Operation}.",
+					caller.Claimant, caller.Worker, domain, CoordinatorSecurityOperations.ClaimJobs );
+		}
+
+		// A shared claim found the caller granted CLAIM_JOBS in the domain: a missing grant logged before
+		// is reported as fixed, and its entry removed, which makes room under the cap again.
+		private void LogGrantPresent( Caller caller, string domain )
+		{
+			if( !_missingGrants.TryRemove( ( caller.Claimant, domain ), out _ ) )
+				return;
+
+			Volatile.Write( ref _missingGrantLogFull, 0 );
+
+			_logger.LogInformation(
+					"Claimant {Claimant} is now granted {Operation} in domain {Domain}; its shared claims serve the domain " +
+					"again.",
+					caller.Claimant, CoordinatorSecurityOperations.ClaimJobs, domain );
+		}
+
+		// A shared claim. It reads, in one read unit at the clock's "now", the domains of the running
+		// occurrences the caller holds or whose lease lapsed (GetHeldClaimDomainsAsync, a small index), and
+		// the first window of the domains with due work: at most ClaimCandidates of them, from the rotation's
+		// cursor on, wrapping round to the first domain if the end comes first (GetDueClaimDomainsAsync). It then tries the domains it knows in the order
+		// RotationRules.Next gives (its own held work first, then the rotation from the cursor). When every
+		// known domain was tried, it reads the next window from where the last one ended, wrapping round to
+		// the first domain when it reaches the end, until it has gone round once. So a claim never reads
+		// every tenant at once, yet does not return nothing while a domain further on has work it may claim,
+		// unless its attempts ran out.
+		//
+		// What bounds it: ClaimCandidates attempts. A candidate examined uses one, and so does every window
+		// read after the first, so a claim that finds no work it may take (a caller granted nowhere, or a run
+		// of refused domains) still reads a bounded number of windows. A domain the caller lacks CLAIM_JOBS in
+		// is skipped (it misses its turn, uses no attempt, and is logged by LogMissingGrant). A shared claim
+		// is never refused for missing grants (user decision): it answers no job, and a claimant granted
+		// nowhere shows only through those Errors.
+		private async Task<ClaimedJob> ClaimSharedAsync( string jobType, Caller caller, ClaimProgress progress )
+		{
+			string cursorKey = jobType ?? string.Empty;
+			string start;
+
+			lock( _cursorLock )
+				_cursors.TryGetValue( cursorKey, out start );
+
+			int window = _options.ClaimCandidates;
+
+			// The first window wraps round within its own read: when the domains after the cursor end before
+			// the window is full, the store continues from the first domain. Otherwise a claim whose cursor
+			// sits on the last domain with work, the usual case with one busy tenant, would need a second
+			// read on every poll.
+			( List<ClaimDomain> held, List<(string Domain, bool FromFirst)> firstWindow ) =
+				await _applicationDataProvider.ReadAsync(
+							async ( session, context ) =>
+							{
+								DateTime now = await context.clock.GetUtcNowAsync( session ).ConfigureAwait( false );
+
+								return ( ( await session.GetHeldClaimDomainsAsync(
+														now, context.holder, context.jobType, applyExclusions: true )
+													.ConfigureAwait( false ) ).ToList(),
+										( await session.GetDueClaimDomainsAsync(
+														now, context.jobType, DomainSettings.DefaultMaximumInstances,
+														applyExclusions: true, context.start, wrap: true, context.window )
+													.ConfigureAwait( false ) ).ToList() );
+							},
+							context: new { clock = _clock, holder = caller.Holder, jobType, start, window }
+						).ConfigureAwait( false );
+
+			List<ClaimDomain> domains = held;
+			HashSet<string> known = held.Select( claimDomain => claimDomain.Domain ).ToHashSet();
+
+			// The scan's position. windowed: the domains a window returned so far. after: where the next
+			// window starts (null: at the first domain). wrapped: the scan went round to the first domain
+			// (a scan that started there has nothing to wrap to). scanned: the scan went round once,
+			// having reached the end after wrapping or met again a domain it read before.
+			HashSet<string> windowed = new();
+			string after = start;
+			bool wrapped = start is null;
+			bool scanned = false;
+
+			// Takes a window in: its new domains join the ones the rotation chooses from, and the scan moves
+			// on. A row from the first domain (FromFirst) means the store wrapped round; meeting a domain
+			// read before means the round is complete. A full window continues after its last domain; a
+			// shorter one reached the end: round to the first domain, or, once wrapped, the end of the scan.
+			void Advance( List<(string Domain, bool FromFirst)> read )
+			{
+				foreach( ( string domain, bool fromFirst ) in read )
+				{
+					wrapped |= fromFirst;
+
+					if( !windowed.Add( domain ) )
+					{
+						scanned = true;
+
+						return;
+					}
+
+					if( known.Add( domain ) )
+						domains.Add( new ClaimDomain( domain, false ) );
+				}
+
+				if( read.Count == window )
+					after = read[^1].Domain;
+				else if( wrapped )
+					scanned = true;
+				else
+				{
+					wrapped = true;
+					after = null;
+				}
+			}
+
+			Advance( firstWindow );
+
+			HashSet<string> tried = new();
+
+			while( progress.Attempts < _options.ClaimCandidates )
+			{
+				ClaimDomain next;
+
+				// The cursor is read and moved in one step, so two concurrent claims are offered different
+				// domains. An own-held domain is no turn of the rotation, so it leaves the cursor alone.
+				lock( _cursorLock )
+				{
+					_cursors.TryGetValue( cursorKey, out string cursor );
+
+					next = RotationRules.Next( domains, cursor, tried );
+
+					if( next is { OwnHeld: false } )
+						_cursors[cursorKey] = next.Domain;
+				}
+
+				if( next is null )
+				{
+					if( scanned )
+						break;
+
+					// Every known domain was tried without a job: the next window, which uses an attempt.
+					progress.Attempts++;
+
+					Advance(
+						await _applicationDataProvider.ReadAsync(
+									async ( session, context ) =>
+										( await session.GetDueClaimDomainsAsync(
+														await context.clock.GetUtcNowAsync( session ).ConfigureAwait( false ),
+														context.jobType, DomainSettings.DefaultMaximumInstances, applyExclusions: true,
+														context.after, context.wrap, context.window )
+													.ConfigureAwait( false ) ).ToList(),
+									context: new { clock = _clock, jobType, after, wrap = !wrapped, window }
+								).ConfigureAwait( false ) );
+
+					continue;
+				}
+
+				tried.Add( next.Domain );
+
+				if( !await IsAuthorizedAsync( CoordinatorSecurityOperations.ClaimJobs, caller, next.Domain )
+						.ConfigureAwait( false ) )
+				{
+					LogMissingGrant( caller, next.Domain );
+
+					continue;
+				}
+
+				LogGrantPresent( caller, next.Domain );
+
+				ClaimedJob job = await ClaimInDomainAsync( next.Domain, jobType, applyExclusions: true, caller, progress )
+										.ConfigureAwait( false );
+
+				if( job is not null )
+					return job;
+			}
+
+			return null;
+		}
+
+		public async Task<ClaimedJob> ClaimDueJobAsync( string claimant, int worker, string jobType, string domain )
 		{
 			Caller caller = ValidateCaller( claimant, worker );
 
 			if( jobType is not null && string.IsNullOrWhiteSpace( jobType ) )
 				throw new ArgumentException( "Value cannot be whitespace; pass null for any job type.", nameof(jobType) );
 
-			await CheckAuthorizationAsync( CoordinatorSecurityOperations.ClaimJobs, caller ).ConfigureAwait( false );
+			if( domain is not null && string.IsNullOrWhiteSpace( domain ) )
+				throw new ArgumentException( "Value cannot be whitespace; pass null for a shared claim.", nameof(domain) );
 
-			List<string> excludedDomains = new();
-			List<string> excluded = new();
-			Exception lastFailure = null;
-			bool anyCandidateHandled = false;
-			int attempts = 0;
+			ClaimProgress progress = new();
+			ClaimedJob job;
 
-			// The claim works one domain at a time. Until issue #54 brings the rotation, the domain is
-			// the one with the oldest claimable work, read at the clock's "now" in a read unit of its
-			// own. A domain that yields no job — nothing left there, or every candidate passed over or
-			// failed — is excluded and the next one chosen, so one domain's broken or contended work
-			// cannot keep the others from being served (D23's isolation, across domains). Each domain
-			// is chosen at most once, so the loop ends when no domain is left, or when ClaimCandidates
-			// candidates were examined, whichever comes first.
-			while( attempts < _options.ClaimCandidates )
+			if( domain is null )
+				job = await ClaimSharedAsync( jobType, caller, progress ).ConfigureAwait( false );
+			else
 			{
-				string domain =
-					await _applicationDataProvider.ReadAsync(
-								async ( session, context ) =>
-									await session.GetClaimDomainAsync(
-													await context.clock.GetUtcNowAsync( session ).ConfigureAwait( false ),
-													context.holder, context.jobType, DomainSettings.DefaultMaximumInstances,
-													context.excludedDomains )
-												.ConfigureAwait( false ),
-								context: new { clock = _clock, holder = caller.Holder, jobType, excludedDomains }
-							).ConfigureAwait( false );
+				// A dedicated claim: its domain only, no rotation and no exclusions (they concern shared
+				// claims alone), and refused without the domain's grant.
+				await CheckAuthorizationAsync( CoordinatorSecurityOperations.ClaimJobs, caller, domain ).ConfigureAwait( false );
 
-				if( domain is null )
-					break;
-
-				// Each attempt is a unit of its own that examines one candidate of the domain: a candidate
-				// passed over, skipped, put back or failed moves the claim on to the next instead of
-				// returning nothing while other work is due. The domain is left once it has no
-				// candidate left.
-				while( attempts < _options.ClaimCandidates )
-				{
-					attempts++;
-
-					CandidateOutcome outcome =
-						await TryClaimCandidateAsync( domain, jobType, excluded, caller ).ConfigureAwait( false );
-
-					if( outcome.Job is not null )
-						return outcome.Job;
-
-					if( outcome.Failure is not null )
-						lastFailure = outcome.Failure;
-					else if( outcome.Candidate is not null )
-						anyCandidateHandled = true;
-
-					// No candidate read: the domain has nothing left (or the read itself failed).
-					if( outcome.Candidate is null )
-						break;
-
-					if( outcome.Exclude )
-						excluded.Add( outcome.Candidate );
-				}
-
-				excludedDomains.Add( domain );
+				job = await ClaimInDomainAsync( domain, jobType, applyExclusions: false, caller, progress ).ConfigureAwait( false );
 			}
+
+			if( job is not null )
+				return job;
 
 			// Every candidate examined, in every domain, failed: that is a fault, not an idle poll, so
 			// it is not reported as "no work" — the worker sees the failure. A candidate passed over
 			// because a peer holds its schedule is handled, not failed.
-			if( lastFailure is not null && !anyCandidateHandled )
-				ExceptionDispatchInfo.Capture( lastFailure ).Throw();
+			if( progress.LastFailure is not null && !progress.AnyCandidateHandled )
+				ExceptionDispatchInfo.Capture( progress.LastFailure ).Throw();
 
 			_logger.LogDebug(
-					"No due work for claimant {Claimant} worker {Worker} (job type {JobType}).",
-					caller.Claimant, caller.Worker, jobType ?? "any" );
+					"No due work for claimant {Claimant} worker {Worker} (job type {JobType}, domain {Domain}).",
+					caller.Claimant, caller.Worker, jobType ?? "any", domain ?? "shared" );
 
 			return null;
 		}
@@ -638,7 +954,7 @@ namespace Pug.Scheduling
 
 			ValidateRun( run );
 
-			await CheckAuthorizationAsync( CoordinatorSecurityOperations.RenewClaim, caller ).ConfigureAwait( false );
+			await CheckRunAuthorizationAsync( CoordinatorSecurityOperations.RenewClaim, caller, run ).ConfigureAwait( false );
 
 			return await InUnitAsync( session => RenewAsync( session, run, caller ) ).ConfigureAwait( false );
 		}
@@ -700,7 +1016,7 @@ namespace Pug.Scheduling
 
 			ValidateRun( run );
 
-			await CheckAuthorizationAsync( CoordinatorSecurityOperations.AbandonClaim, caller ).ConfigureAwait( false );
+			await CheckRunAuthorizationAsync( CoordinatorSecurityOperations.AbandonClaim, caller, run ).ConfigureAwait( false );
 
 			bool abandoned = await InUnitAsync( session => AbandonAsync( session, run, caller ) ).ConfigureAwait( false );
 
@@ -803,7 +1119,7 @@ namespace Pug.Scheduling
 			if( result != RunResults.Succeeded && result != RunResults.Failed && result != RunResults.TimedOut )
 				throw new ArgumentException( $"Unknown or non-reportable run result '{result}'.", nameof(result) );
 
-			await CheckAuthorizationAsync( CoordinatorSecurityOperations.ReportCompletion, caller )
+			await CheckRunAuthorizationAsync( CoordinatorSecurityOperations.ReportCompletion, caller, run )
 				.ConfigureAwait( false );
 
 			Completion completion =

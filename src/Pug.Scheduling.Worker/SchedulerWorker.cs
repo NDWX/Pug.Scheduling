@@ -52,8 +52,9 @@ namespace Pug.Scheduling.Worker
 		// replayed when their occurrence is claimed again (D29).
 		private readonly UnrecordedSuccesses _unrecordedSuccesses;
 
-		// The worker's group filter as logged: its job type, or "any".
+		// The worker's group filters as logged: its job type, or "any"; its domain, or "shared".
 		private readonly string _jobTypeFilter;
+		private readonly string _domainFilter;
 
 		/// <summary>
 		/// How much earlier than <see cref="ClaimedJob.ClaimDuration"/> says the worker treats an
@@ -125,6 +126,7 @@ namespace Pug.Scheduling.Worker
 
 			_worker = number;
 			_jobTypeFilter = _options.JobType ?? "any";
+			_domainFilter = _options.Domain ?? "shared";
 			_timeProvider = timeProvider ?? throw new ArgumentNullException( nameof(timeProvider) );
 			_logger = logger ?? throw new ArgumentNullException( nameof(logger) );
 			_unrecordedSuccesses = unrecordedSuccesses ?? new UnrecordedSuccesses( _timeProvider );
@@ -147,6 +149,7 @@ namespace Pug.Scheduling.Worker
 					Claimant = _options.Claimant,
 					Worker = _worker,
 					JobType = _options.JobType,
+					Domain = _options.Domain,
 					Paused = _paused,
 					Fault = _fault,
 					LastPoll = _lastPoll,
@@ -160,8 +163,8 @@ namespace Pug.Scheduling.Worker
 			lock( _stateLock )
 				_paused = true;
 
-			_logger.LogInformation( "Worker {Claimant}/{Worker} (job type {JobType}) paused.",
-									_options.Claimant, _worker, _jobTypeFilter );
+			_logger.LogInformation( "Worker {Claimant}/{Worker} (job type {JobType}, domain {Domain}) paused.",
+									_options.Claimant, _worker, _jobTypeFilter, _domainFilter );
 
 			SignalStateChanged();
 		}
@@ -171,8 +174,8 @@ namespace Pug.Scheduling.Worker
 			lock( _stateLock )
 				_paused = false;
 
-			_logger.LogInformation( "Worker {Claimant}/{Worker} (job type {JobType}) resumed.",
-									_options.Claimant, _worker, _jobTypeFilter );
+			_logger.LogInformation( "Worker {Claimant}/{Worker} (job type {JobType}, domain {Domain}) resumed.",
+									_options.Claimant, _worker, _jobTypeFilter, _domainFilter );
 
 			SignalStateChanged();
 		}
@@ -232,13 +235,13 @@ namespace Pug.Scheduling.Worker
 
 			if( suspended )
 				_logger.LogError(
-						"Worker {Claimant}/{Worker} (job type {JobType}) stopped claiming: {Detached} detached handler(s) " +
+						"Worker {Claimant}/{Worker} (job type {JobType}, domain {Domain}) stopped claiming: {Detached} detached handler(s) " +
 						"still running, at the limit of {MaxDetachedHandlers}. Claiming resumes when one ends.",
-						_options.Claimant, _worker, _jobTypeFilter, detached, _options.MaxDetachedHandlers );
+						_options.Claimant, _worker, _jobTypeFilter, _domainFilter, detached, _options.MaxDetachedHandlers );
 			else
 				_logger.LogInformation(
-						"Worker {Claimant}/{Worker} (job type {JobType}) resumed claiming: {Detached} detached handler(s) still running.",
-						_options.Claimant, _worker, _jobTypeFilter, detached );
+						"Worker {Claimant}/{Worker} (job type {JobType}, domain {Domain}) resumed claiming: {Detached} detached handler(s) still running.",
+						_options.Claimant, _worker, _jobTypeFilter, _domainFilter, detached );
 		}
 
 		// Polls the coordinator once: the job, or null when none was handed out (nothing due, or the
@@ -256,7 +259,7 @@ namespace Pug.Scheduling.Worker
 
 			try
 			{
-				job = await _coordinator.ClaimDueJobAsync( _options.Claimant, _worker, _options.JobType )
+				job = await _coordinator.ClaimDueJobAsync( _options.Claimant, _worker, _options.JobType, _options.Domain )
 										.ConfigureAwait( false );
 
 				answered = true;
@@ -267,24 +270,25 @@ namespace Pug.Scheduling.Worker
 
 				if( _fault is null )
 					_logger.LogError( exception,
-									"Worker {Claimant}/{Worker} (job type {JobType}) was refused a claim: grant {Operation} on " +
-									"the execution coordinator to the claimant, or check its security provider. It retries " +
+									"Worker {Claimant}/{Worker} (job type {JobType}, domain {Domain}) was refused a claim: grant {Operation} " +
+									"on the execution coordinator to the claimant in its domain (in at least one domain with work, " +
+									"for a shared group), or check its security provider. It retries " +
 									"every {RetryInterval}, and claims once answered.",
-									_options.Claimant, _worker, _jobTypeFilter, CoordinatorSecurityOperations.ClaimJobs,
+									_options.Claimant, _worker, _jobTypeFilter, _domainFilter, CoordinatorSecurityOperations.ClaimJobs,
 									_options.RefusedPollRetryInterval );
 				else
-					_logger.LogDebug( exception, "Worker {Claimant}/{Worker} (job type {JobType}) is still refused claims.",
-									_options.Claimant, _worker, _jobTypeFilter );
+					_logger.LogDebug( exception, "Worker {Claimant}/{Worker} (job type {JobType}, domain {Domain}) is still refused claims.",
+									_options.Claimant, _worker, _jobTypeFilter, _domainFilter );
 			}
 			catch( Exception exception )
 			{
-				_logger.LogError( exception, "Worker {Claimant}/{Worker} (job type {JobType}) failed to claim a due job.",
-								_options.Claimant, _worker, _jobTypeFilter );
+				_logger.LogError( exception, "Worker {Claimant}/{Worker} (job type {JobType}, domain {Domain}) failed to claim a due job.",
+								_options.Claimant, _worker, _jobTypeFilter, _domainFilter );
 			}
 
 			if( answered && _fault is not null )
-				_logger.LogInformation( "Worker {Claimant}/{Worker} (job type {JobType}) is no longer refused claims.",
-										_options.Claimant, _worker, _jobTypeFilter );
+				_logger.LogInformation( "Worker {Claimant}/{Worker} (job type {JobType}, domain {Domain}) is no longer refused claims.",
+										_options.Claimant, _worker, _jobTypeFilter, _domainFilter );
 
 			lock( _stateLock )
 			{
@@ -378,8 +382,8 @@ namespace Pug.Scheduling.Worker
 				}
 
 				if( !refused )
-					_logger.LogDebug( "Worker {Claimant}/{Worker} (job type {JobType}) found no due work.",
-									_options.Claimant, _worker, _jobTypeFilter );
+					_logger.LogDebug( "Worker {Claimant}/{Worker} (job type {JobType}, domain {Domain}) found no due work.",
+									_options.Claimant, _worker, _jobTypeFilter, _domainFilter );
 
 				// A refusal concerns the claimant's grants, or a security provider that is failing closed,
 				// and neither recovers in a PollInterval: polling at the slower RefusedPollRetryInterval
@@ -394,8 +398,8 @@ namespace Pug.Scheduling.Worker
 
 		protected override async Task ExecuteAsync( CancellationToken stoppingToken )
 		{
-			_logger.LogInformation( "Worker {Claimant}/{Worker} (job type {JobType}) started.",
-									_options.Claimant, _worker, _jobTypeFilter );
+			_logger.LogInformation( "Worker {Claimant}/{Worker} (job type {JobType}, domain {Domain}) started.",
+									_options.Claimant, _worker, _jobTypeFilter, _domainFilter );
 
 			try
 			{
@@ -403,8 +407,8 @@ namespace Pug.Scheduling.Worker
 			}
 			finally
 			{
-				_logger.LogInformation( "Worker {Claimant}/{Worker} (job type {JobType}) stopping.",
-										_options.Claimant, _worker, _jobTypeFilter );
+				_logger.LogInformation( "Worker {Claimant}/{Worker} (job type {JobType}, domain {Domain}) stopping.",
+										_options.Claimant, _worker, _jobTypeFilter, _domainFilter );
 			}
 		}
 	}

@@ -28,17 +28,21 @@ namespace Pug.Scheduling
 			Identifier = principal.Identifier
 		};
 
-		// A domain's own settings (ISchedulingAdministration), qualified by the domain alone.
+		// A domain's own settings and exclusions (ISchedulingAdministration), qualified by the domain
+		// alone.
 		public static NounQualifier SchedulingDomain( string domain ) => new NounQualifier
 		{
 			Domain = domain,
 			Type = SecurityObjectTypes.SchedulingDomain
 		};
 
-		// Execution is not domain-scoped: a worker serves every domain the scheduler hosts, so
-		// coordinator grants are qualified by the claimant identity being acted as.
-		public static NounQualifier ExecutionCoordinator( string claimant ) => new NounQualifier
+		// Coordinator grants (issue #54): the claimant identity being acted as, in the domain of the
+		// work: a dedicated claim's domain, each domain a shared claim tries, or the run's domain. A
+		// shared worker host holds a grant for every domain, which the security provider expresses
+		// (under Pug.Authorized, the operation granted on no object: SecurityObjectTypes).
+		public static NounQualifier ExecutionCoordinator( string claimant, string domain ) => new NounQualifier
 		{
+			Domain = domain,
 			Type = SecurityObjectTypes.ExecutionCoordinator,
 			Identifier = claimant
 		};

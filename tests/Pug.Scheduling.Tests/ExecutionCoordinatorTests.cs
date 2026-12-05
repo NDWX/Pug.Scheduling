@@ -180,7 +180,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 	private async Task<ClaimedJob> ClaimSingleAsync( string schedule, int worker = 1, ExecutionCoordinator? coordinator = null,
 													string claimant = Claimant, string? jobType = null )
 	{
-		ClaimedJob? job = await ( coordinator ?? _coordinator ).ClaimDueJobAsync( claimant, worker, jobType ?? _jobType );
+		ClaimedJob? job = await ( coordinator ?? _coordinator ).ClaimDueJobAsync( claimant, worker, jobType ?? _jobType, null );
 
 		Assert.NotNull( job );
 		Assert.Equal( schedule, job.Context.Schedule );
@@ -294,7 +294,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 		string schedule = await InsertScheduleAsync( due );
 
-		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ) );
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ) );
 
 		ClaimedJob job = await ClaimSingleAsync( schedule, coordinator: coordinator );
 
@@ -332,7 +332,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		string dueOnlyByTheHostClock = await InsertScheduleAsync( databaseNow.AddHours( 1 ) );
 
 		DateTime before = await _scheduleDatabase.ReadDatabaseClockAsync();
-		ClaimedJob? job = await coordinator.ClaimDueJobAsync( Claimant, 1, _jobType );
+		ClaimedJob? job = await coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null );
 		DateTime after = await _scheduleDatabase.ReadDatabaseClockAsync();
 
 		Assert.Equal( due, job?.Context.Schedule );
@@ -340,7 +340,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		Assert.InRange( Assert.Single( await GetRunsAsync( due ) ).Started, before, after );
 
 		// Another worker finds nothing: the occurrence due only by the host clock is not due.
-		Assert.Null( await coordinator.ClaimDueJobAsync( Claimant, 2, _jobType ) );
+		Assert.Null( await coordinator.ClaimDueJobAsync( Claimant, 2, _jobType, null ) );
 		Assert.Empty( await GetRunsAsync( dueOnlyByTheHostClock ) );
 	}
 
@@ -349,7 +349,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 	{
 		await InsertScheduleAsync( Now.AddHours( 1 ) );
 
-		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ) );
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ) );
 	}
 
 	[Fact]
@@ -361,8 +361,8 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 			CreateCoordinator( "run2", SecurityManagerFactory.CreateAlwaysAuthorized( "worker-b" ) );
 
 		ClaimedJob?[] claims = await Task.WhenAll(
-				_coordinator.ClaimDueJobAsync( "worker-a", 1, _jobType ),
-				second.ClaimDueJobAsync( "worker-b", 1, _jobType ) );
+				_coordinator.ClaimDueJobAsync( "worker-a", 1, _jobType, null ),
+				second.ClaimDueJobAsync( "worker-b", 1, _jobType, null ) );
 
 		Assert.Equal( 1, claims.Count( job => job?.Context.Schedule == schedule ) );
 		Assert.Single( await GetRunsAsync( schedule ) );
@@ -405,7 +405,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 										for( int worker = 1; worker <= scheduleCount + 1; worker++ )
 										{
-											ClaimedJob? job = await coordinator.ClaimDueJobAsync( claimant, worker, _jobType );
+											ClaimedJob? job = await coordinator.ClaimDueJobAsync( claimant, worker, _jobType, null );
 
 											if( job is null )
 												break;
@@ -443,8 +443,8 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		// Same group identity, different worker numbers: the lease is per worker, so only one of
 		// them may hold the occurrence.
 		ClaimedJob?[] claims = await Task.WhenAll(
-				_coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ),
-				_coordinator.ClaimDueJobAsync( Claimant, 2, _jobType ) );
+				_coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ),
+				_coordinator.ClaimDueJobAsync( Claimant, 2, _jobType, null ) );
 
 		ClaimedJob job = Assert.Single( claims.OfType<ClaimedJob>() );
 
@@ -456,7 +456,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		Assert.Equal( $"{Claimant}/{winner}", ( await GetOccurrenceAsync( job.Context.Occurrence ) ).Lease?.ClaimedBy );
 
 		// The loser keeps coming back empty while the winner holds the claim.
-		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 3 - winner, _jobType ) );
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 3 - winner, _jobType, null ) );
 	}
 
 	// A claim passes over an occurrence a live peer holds to the next due one, even when it may
@@ -512,7 +512,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		try
 		{
 			// Off the test's thread: SQLite's BEGIN IMMEDIATE waits for the write lock synchronously.
-			claim = Task.Run( () => _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ) );
+			claim = Task.Run( () => _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ) );
 
 			if( LocksRows )
 				Assert.Equal( next, ( await claim.WaitAsync( NoWaitBound ) )?.Context.Schedule );
@@ -548,7 +548,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		Assert.Equal( _otherJobType, job.Context.JobType );
 
 		// Nothing else of that type is due, even though an occurrence of another type is.
-		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 2, _otherJobType ) );
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 2, _otherJobType, null ) );
 
 		await ClaimSingleAsync( ofThisType, worker: 2 );
 	}
@@ -556,15 +556,15 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 	[Fact]
 	public async Task ClaimWithoutJobTypeTakesAnyType()
 	{
-		// Older than anything other tests of the class leave claimable, so their domain is the one a
-		// claim for any job type chooses.
 		string first = await InsertScheduleAsync( Now.AddDays( -2 ) );
 		string second = await InsertScheduleAsync( Now.AddDays( -1 ), jobType: _otherJobType );
 
 		const string anyType = "any-type-worker";
 
-		ClaimedJob? claimedFirst = await _coordinator.ClaimDueJobAsync( anyType, 1, null );
-		ClaimedJob? claimedSecond = await _coordinator.ClaimDueJobAsync( anyType, 2, null );
+		// Dedicated claims in the test's own domain: a shared claim for any job type would be offered
+		// the domains other tests of the class left work in.
+		ClaimedJob? claimedFirst = await _coordinator.ClaimDueJobAsync( anyType, 1, null, _domain );
+		ClaimedJob? claimedSecond = await _coordinator.ClaimDueJobAsync( anyType, 2, null, _domain );
 
 		Assert.Equal( first, claimedFirst?.Context.Schedule );
 		Assert.Equal( _jobType, claimedFirst?.Context.JobType );
@@ -573,33 +573,23 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		Assert.Equal( _otherJobType, claimedSecond?.Context.JobType );
 	}
 
-	// The claim works one domain at a time: the domain of the oldest claimable work (until issue #54's
-	// rotation).
-	[Fact]
-	public async Task ClaimTakesTheDomainWithTheOldestWork()
-	{
-		string newer = await InsertDueScheduleAsync();
-		string older = await InsertScheduleAsync( Now.AddMinutes( -2 ), domain: $"{_domain}-other" );
-
-		Assert.Equal( $"{_domain}-other", ( await ClaimSingleAsync( older ) ).Context.Domain );
-		Assert.Equal( _domain, ( await ClaimSingleAsync( newer, worker: 2 ) ).Context.Domain );
-	}
-
-	// The chosen domain's only due occurrence is skipped by its misfire policy: the domain yields no
-	// job, so the same claim moves on to the domain with the next oldest work.
+	// The rotation offers the first domain (in ordinal order) first. Its only due occurrence is skipped
+	// by its misfire policy: the domain yields no job, so the same claim moves on to the next domain.
+	// (The rotation itself: DomainPartitionedClaimsTests.)
 	[Fact]
 	public async Task AClaimMovesOnToTheNextDomainWhenOneYieldsNoJob()
 	{
-		string skipped = await InsertScheduleAsync( Now.AddMinutes( -10 ), MisfireHandlings.Skip, domain: $"{_domain}-other" );
-		string due = await InsertDueScheduleAsync();
+		string skipped = await InsertScheduleAsync( Now.AddMinutes( -10 ), MisfireHandlings.Skip, domain: $"{_domain}-a" );
+		string due = await InsertScheduleAsync( Now.AddSeconds( -1 ), domain: $"{_domain}-b" );
 
 		await ClaimSingleAsync( due );
 
 		Assert.Equal( OccurrenceStatuses.Skipped, ( await GetOccurrenceAsync( FirstOccurrence( skipped ) ) ).Status );
 	}
 
-	// D23's isolation across domains: an occurrence whose claim always fails stays the oldest work
-	// of its domain (its unit rolls back), yet another domain's due work is still claimed.
+	// D23's isolation across domains: an occurrence whose claim always fails stays its domain's due
+	// work (its unit rolls back), yet another domain's due work is still claimed. The two polls start
+	// the rotation at each domain in turn, so one of them examines the broken domain first.
 	[Fact]
 	public async Task AFailingCandidateInOneDomainDoesNotBlockAnother()
 	{
@@ -624,7 +614,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 		await _scheduler.PauseAsync( schedule );
 
-		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ) );
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ) );
 
 		await _scheduler.ResumeAsync( schedule );
 
@@ -636,13 +626,13 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 	public async Task CallerIdentityIsValidated()
 	{
 		ArgumentException exception = await Assert.ThrowsAsync<ArgumentException>(
-				() => _coordinator.ClaimDueJobAsync( Claimant, 0, _jobType ) );
+				() => _coordinator.ClaimDueJobAsync( Claimant, 0, _jobType, null ) );
 
 		Assert.Equal( "worker", exception.ParamName );
 
 		// The separator of the composed lease holder is reserved.
 		exception = await Assert.ThrowsAsync<ArgumentException>(
-				() => _coordinator.ClaimDueJobAsync( "group/1", 1, _jobType ) );
+				() => _coordinator.ClaimDueJobAsync( "group/1", 1, _jobType, null ) );
 
 		Assert.Equal( "claimant", exception.ParamName );
 
@@ -710,7 +700,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 	{
 		string broken = await InsertUnclaimableScheduleAsync();
 
-		await Assert.ThrowsAnyAsync<Exception>( () => _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ) );
+		await Assert.ThrowsAnyAsync<Exception>( () => _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ) );
 
 		Assert.Equal( OccurrenceStatuses.Pending, ( await GetOccurrenceAsync( FirstOccurrence( broken ) ) ).Status );
 	}
@@ -746,7 +736,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 		// Another worker of the same group is still excluded; the restarted one renews its new run,
 		// never the interrupted one.
-		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 4, _jobType ) );
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 4, _jobType, null ) );
 		Assert.True( await _coordinator.RenewClaimAsync( retaken.Context.Run, Claimant, 3 ) );
 		Assert.False( await _coordinator.RenewClaimAsync( original.Context.Run, Claimant, 3 ) );
 	}
@@ -761,7 +751,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		ClaimedJob original = await ClaimSingleAsync( schedule, worker: 1 );
 
 		// A live claim is not taken by a peer; a lapsed one is.
-		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 2, _jobType ) );
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 2, _jobType, null ) );
 
 		LapseClaims();
 
@@ -818,7 +808,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		LapseClaims();
 
 		// No attempt left for a put-back: the occurrence fails, and the next one is not yet due.
-		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 3, _jobType ) );
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 3, _jobType, null ) );
 
 		OccurrenceInfo failed = await GetOccurrenceAsync( first.Context.Occurrence );
 
@@ -859,7 +849,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 		await ClaimSingleAsync( schedule );
 
-		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ) );
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ) );
 
 		Assert.Equal( OccurrenceStatuses.Failed, ( await GetOccurrenceAsync( first.Context.Occurrence ) ).Status );
 		Assert.Equal( 2, ( await GetRunsAsync( schedule ) ).Count( run => run.Result == RunResults.Aborted ) );
@@ -947,7 +937,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		Assert.Equal( Now.AddMinutes( 1 ), retrying.DueAt );
 		Assert.Equal( RunResults.Failed, retrying.LastResult );
 
-		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ) );
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ) );
 
 		_clock.Advance( TimeSpan.FromMinutes( 1 ) );
 
@@ -1058,7 +1048,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		string schedule = await InsertScheduleAsync( occurrence, MisfireHandlings.Skip );
 
 		// The only due occurrence was disposed of without execution.
-		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 5, _jobType ) );
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 5, _jobType, null ) );
 
 		ScheduleRun run = Assert.Single( await GetRunsAsync( schedule ) );
 
@@ -1098,7 +1088,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 				$"lease-{Guid.NewGuid():N}", SecurityManagerFactory.CreateWithoutPrincipal(),
 				new ExecutionCoordinatorOptions { LeaseDuration = lease } );
 
-		ClaimedJob? job = await coordinator.ClaimDueJobAsync( Claimant, 1, _jobType );
+		ClaimedJob? job = await coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null );
 
 		Assert.Equal( schedule, job?.Context.Schedule );
 		Assert.Equal( lease, job!.ClaimDuration );
@@ -1335,7 +1325,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		ClaimedJob job = await ClaimSingleAsync( schedule, worker: 1 );
 
 		// A live peer cannot take it before the release.
-		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 2, _jobType ) );
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 2, _jobType, null ) );
 
 		Assert.True( await _coordinator.AbandonClaimAsync( job.Context.Run, Claimant, 1 ) );
 
@@ -1391,7 +1381,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		Assert.False( await _coordinator.AbandonClaimAsync( job.Context.Run, Claimant, 2 ) );
 
 		Assert.Equal( before, await GetOccurrenceAsync( job.Context.Occurrence ) );
-		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 2, _jobType ) );
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 2, _jobType, null ) );
 	}
 
 	[Fact]
@@ -1504,7 +1494,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 		await _scheduler.RunNowAsync( schedule );
 
-		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 2, _jobType ) );
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 2, _jobType, null ) );
 
 		await CompleteAsync( job );
 
@@ -1751,7 +1741,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 		Assert.Equal( _jobType, ( await GetOccurrenceAsync( first.Context.Occurrence ) ).JobType );
 
-		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ) );
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ) );
 
 		ClaimedJob job = await ClaimSingleAsync( schedule, jobType: _otherJobType );
 
@@ -1776,7 +1766,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		await CompleteAsync( await ClaimSingleAsync( schedule ) );
 
 		Assert.Empty( await GetLiveAsync( schedule ) );
-		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ) );
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ) );
 	}
 
 	// == Delete ==
@@ -1884,7 +1874,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 		_clock.Advance( TimeSpan.FromMinutes( 1 ) );
 
-		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ) );
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ) );
 
 		await _scheduler.ResumeAsync( schedule );
 
@@ -1907,7 +1897,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 		LapseClaims();
 
-		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 2, _jobType ) );
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 2, _jobType, null ) );
 
 		Assert.Equal( OccurrenceStatuses.Paused, ( await GetOccurrenceAsync( job.Context.Occurrence ) ).Status );
 		Assert.Equal( RunResults.Aborted, ( await GetRunAsync( job.Context.Run ) ).Result );
@@ -1924,7 +1914,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 		await _scheduler.DisableAsync( schedule );
 
-		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ) );
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ) );
 
 		Assert.Equal( OccurrenceStatuses.Cancelled, ( await GetOccurrenceAsync( job.Context.Occurrence ) ).Status );
 		Assert.Equal( RunResults.Aborted, ( await GetRunAsync( job.Context.Run ) ).Result );
@@ -1969,7 +1959,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 		await _scheduler.ResumeAsync( schedule );
 
-		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ) );
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ) );
 		Assert.Equal( OccurrenceStatuses.Skipped, ( await GetOccurrenceAsync( FirstOccurrence( schedule ) ) ).Status );
 		Assert.Equal( scheduledFor.AddHours( 3 ), Assert.Single( await GetLiveAsync( schedule ) ).ScheduledFor );
 	}
@@ -2049,7 +2039,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 		Assert.False( ( await GetScheduleAsync( schedule ) ).State.Enabled );
 		Assert.Equal( OccurrenceStatuses.Cancelled, ( await GetOccurrenceAsync( FirstOccurrence( schedule ) ) ).Status );
-		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ) );
+		Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ) );
 	}
 
 	// With keep, work already due stays and is claimed while the schedule is disabled; its conclusion
@@ -2219,9 +2209,11 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		ExecutionCoordinator denied = CreateCoordinator(
 				"run-denied", SecurityManagerFactory.CreateAlwaysDenied( "unauthorized-worker" ) );
 
-		await Assert.ThrowsAsync<NotAuthorized>( () => denied.ClaimDueJobAsync( "unauthorized-worker", 1, _jobType ) );
+		// A dedicated claim is refused; a shared one is never refused for missing grants: it gets no job.
+		await Assert.ThrowsAsync<NotAuthorized>( () => denied.ClaimDueJobAsync( "unauthorized-worker", 1, _jobType, _domain ) );
+		Assert.Null( await denied.ClaimDueJobAsync( "unauthorized-worker", 1, _jobType, null ) );
 
-		// The refused claim must not have taken the occurrence from a legitimate worker.
+		// Neither claim may have taken the occurrence from a legitimate worker.
 		ClaimedJob job = await ClaimSingleAsync( schedule );
 
 		await Assert.ThrowsAsync<NotAuthorized>(
@@ -2313,7 +2305,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 					stagger,
 					() => completing.ReportCompletionAsync(
 							run, completer, 1, RunResults.Succeeded, new JobOutcome { Successful = true } ),
-					() => claiming.ClaimDueJobAsync( claimer, 1, _jobType ) );
+					() => claiming.ClaimDueJobAsync( claimer, 1, _jobType, null ) );
 
 			ScheduleRun[] runs = await GetRunsAsync( schedule );
 			ScheduleRun? first = runs.SingleOrDefault( row => row.Identifier == run );
@@ -2334,7 +2326,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 				completionError is ClaimNotHeldException && claimError is null && claimed is null &&
 				runs.Length == 1 && first?.Result == RunResults.Aborted &&
 				occurrence.Status == OccurrenceStatuses.Pending && occurrence.Lease is null &&
-				( await claiming.ClaimDueJobAsync( claimer, 1, _jobType ) )?.Context.Occurrence == occurrence.Identifier;
+				( await claiming.ClaimDueJobAsync( claimer, 1, _jobType, null ) )?.Context.Occurrence == occurrence.Identifier;
 
 			if( !( completionWon || putBackWon || putBackWonClaimSkipped ) )
 				failures.Add(
@@ -2382,7 +2374,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		{
 			await CompleteAsync( job );
 
-			Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 2, _jobType ) );
+			Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 2, _jobType, null ) );
 			Assert.Equal( OccurrenceStatuses.Completed, ( await GetOccurrenceAsync( job.Context.Occurrence ) ).Status );
 
 			return;
@@ -2397,7 +2389,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 			await WaitUntilScheduleRowIsHeldAsync( schedule );
 
-			Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 2, _jobType ).WaitAsync( NoWaitBound ) );
+			Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 2, _jobType, null ).WaitAsync( NoWaitBound ) );
 			Assert.False( completion.IsCompleted, "The completion should wait for the occurrence's row." );
 		}
 		finally
@@ -2617,7 +2609,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		{
 			await _scheduler.PauseAsync( schedule );
 
-			Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ) );
+			Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ) );
 			Assert.Equal( OccurrenceStatuses.Paused, ( await GetOccurrenceAsync( FirstOccurrence( schedule ) ) ).Status );
 
 			return;
@@ -2642,7 +2634,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 			await WaitUntilScheduleRowIsHeldAsync( schedule );
 
-			Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ).WaitAsync( NoWaitBound ) );
+			Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ).WaitAsync( NoWaitBound ) );
 			Assert.False( pause.IsCompleted, "The pause should wait for the future occurrence's row." );
 		}
 		finally
@@ -2676,7 +2668,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 			(Exception? pauseError, Exception? claimError, ClaimedJob? claimed) = await RaceAsync(
 					stagger, () => _scheduler.PauseAsync( schedule ),
-					() => _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ) );
+					() => _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ) );
 
 			OccurrenceInfo occurrence = await GetOccurrenceAsync( FirstOccurrence( schedule ) );
 

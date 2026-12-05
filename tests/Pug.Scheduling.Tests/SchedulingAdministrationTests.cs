@@ -6,8 +6,9 @@ using Pug.Scheduling.Tests.Infrastructure;
 
 namespace Pug.Scheduling.Tests;
 
-// The administration facade's domain settings against a real schedule store of each provider: the
-// defaults of a domain never configured, the upsert, validation and the grant. Each test works in a
+// The administration facade's domain settings and exclusions against a real schedule store of each
+// provider: the defaults of a domain never configured, the upsert, validation and the grant; the
+// exclusions' idempotent add and remove, their oldest due work, and their grants. Each test works in a
 // domain of its own (the database is shared by the class).
 public abstract class SchedulingAdministrationTests<TScheduleDatabase>
 	where TScheduleDatabase : class, IScheduleDatabaseFixture
@@ -106,6 +107,137 @@ public abstract class SchedulingAdministrationTests<TScheduleDatabase>
 				() => denied.SetDomainSettingsAsync( new DomainSettings { Domain = _domain, MaximumInstances = 2 } ) );
 
 		Assert.Null( ( await CreateAdministration().GetDomainSettingsAsync( _domain ) ).LastUpdate );
+	}
+
+	// == Exclusions (issue #54) ==
+
+	// Inserts a PENDING occurrence of the domain directly (no schedule row: the listing reads the
+	// occurrence table alone), due at dueAt.
+	private Task InsertPendingAsync( string jobType, DateTime dueAt ) =>
+		_scheduleDatabase.ApplicationData.WriteAsync(
+				( session, occurrence ) => session.InsertOccurrenceAsync( occurrence ),
+				new OccurrenceInfo
+				{
+					Identifier = $"occurrence-{Guid.NewGuid():N}",
+					Schedule = $"schedule-{Guid.NewGuid():N}",
+					Domain = _domain,
+					JobType = jobType,
+					ScheduledFor = dueAt,
+					DueAt = dueAt,
+					Trigger = RunTriggers.Schedule,
+					Status = OccurrenceStatuses.Pending,
+					Created = dueAt
+				} );
+
+	// Adding is idempotent (the first add's record is kept); an exclusion of every job type and one of a
+	// single job type are separate; removal is by that key, and idempotent too.
+	[Fact]
+	public async Task ExclusionsAreAddedOnceAndRemovedByTheirKey()
+	{
+		SchedulingAdministration administration = CreateAdministration();
+		DateTime firstAdded = _clock.GetUtcNow().UtcDateTime;
+
+		await administration.AddDomainExclusionAsync( _domain, null );
+		await administration.AddDomainExclusionAsync( _domain, "report" );
+
+		_clock.Advance( TimeSpan.FromMinutes( 1 ) );
+
+		await administration.AddDomainExclusionAsync( _domain, null );
+		await administration.AddDomainExclusionAsync( _domain, "report" );
+
+		DomainExclusion[] exclusions = ( await administration.GetDomainExclusionsAsync( _domain ) ).ToArray();
+
+		Assert.Equal( new[] { null, "report" }, exclusions.Select( exclusion => exclusion.JobType ) );
+		Assert.All( exclusions, exclusion => Assert.Equal( _domain, exclusion.Domain ) );
+		Assert.All( exclusions, exclusion => Assert.Equal( Administrator, exclusion.Added.Actor.Identifier ) );
+		Assert.All( exclusions, exclusion => Assert.Equal( firstAdded, exclusion.Added.Timestamp ) );
+
+		await administration.RemoveDomainExclusionAsync( _domain, "report" );
+		await administration.RemoveDomainExclusionAsync( _domain, "report" );
+
+		Assert.Null( Assert.Single( await administration.GetDomainExclusionsAsync( _domain ) ).JobType );
+
+		await administration.RemoveDomainExclusionAsync( _domain, null );
+
+		Assert.Empty( await administration.GetDomainExclusionsAsync( _domain ) );
+	}
+
+	// OldestDue: the oldest due PENDING occurrence each exclusion covers, by its job type (any, for an
+	// exclusion of every job type); work not yet due is not counted.
+	[Fact]
+	public async Task EachExclusionShowsItsOldestDueWork()
+	{
+		SchedulingAdministration administration = CreateAdministration();
+		DateTime now = _clock.GetUtcNow().UtcDateTime;
+
+		await InsertPendingAsync( "report", now.AddMinutes( -5 ) );
+		await InsertPendingAsync( "report", now.AddMinutes( -1 ) );
+		await InsertPendingAsync( "email", now.AddMinutes( -10 ) );
+		await InsertPendingAsync( "export", now.AddMinutes( 10 ) );
+
+		foreach( string? jobType in new[] { null, "report", "export", "archive" } )
+			await administration.AddDomainExclusionAsync( _domain, jobType! );
+
+		Dictionary<string, DateTime?> oldestDue = ( await administration.GetDomainExclusionsAsync( _domain ) )
+			.ToDictionary( exclusion => exclusion.JobType ?? "(every)", exclusion => exclusion.OldestDue );
+
+		Assert.Equal( now.AddMinutes( -10 ), oldestDue["(every)"] );
+		Assert.Equal( now.AddMinutes( -5 ), oldestDue["report"] );
+		Assert.Null( oldestDue["export"] );
+		Assert.Null( oldestDue["archive"] );
+		Assert.Equal( DateTimeKind.Utc, oldestDue["(every)"]!.Value.Kind );
+	}
+
+	// Without a domain, the listing holds the exclusions of the domains the caller is granted, and none
+	// of the others; with one, the grant is required. Adding and removing need their own grants, and
+	// change nothing without them.
+	[Fact]
+	public async Task ExclusionsNeedTheirGrants()
+	{
+		string other = $"{_domain}-other";
+
+		await CreateAdministration().AddDomainExclusionAsync( _domain, null );
+		await CreateAdministration().AddDomainExclusionAsync( other, "report" );
+
+		SchedulingAdministration listingOwnDomain = CreateAdministration(
+				SecurityManagerFactory.CreateContextual(
+						() => Administrator,
+						( _, operation, resource ) => operation == AdministrationSecurityOperations.GetDomainExclusions &&
+													resource.Type == SecurityObjectTypes.SchedulingDomain &&
+													resource.Domain == _domain ) );
+
+		DomainExclusion[] listed = ( await listingOwnDomain.GetDomainExclusionsAsync() ).ToArray();
+
+		Assert.Contains( listed, exclusion => exclusion.Domain == _domain );
+		Assert.DoesNotContain( listed, exclusion => exclusion.Domain == other );
+
+		await Assert.ThrowsAsync<NotAuthorized>( () => listingOwnDomain.GetDomainExclusionsAsync( other ) );
+		await Assert.ThrowsAsync<NotAuthorized>( () => listingOwnDomain.AddDomainExclusionAsync( _domain, "email" ) );
+		await Assert.ThrowsAsync<NotAuthorized>( () => listingOwnDomain.RemoveDomainExclusionAsync( _domain, null ) );
+
+		Assert.Null( Assert.Single( await CreateAdministration().GetDomainExclusionsAsync( _domain ) ).JobType );
+	}
+
+	[Fact]
+	public async Task ABlankDomainOrJobTypeIsRefused()
+	{
+		SchedulingAdministration administration = CreateAdministration();
+
+		Assert.Equal(
+				"domain",
+				( await Assert.ThrowsAsync<ArgumentException>( () => administration.AddDomainExclusionAsync( " ", null ) ) )
+				.ParamName );
+		Assert.Equal(
+				"jobType",
+				( await Assert.ThrowsAsync<ArgumentException>( () => administration.AddDomainExclusionAsync( _domain, " " ) ) )
+				.ParamName );
+		Assert.Equal(
+				"jobType",
+				( await Assert.ThrowsAsync<ArgumentException>( () => administration.RemoveDomainExclusionAsync( _domain, "" ) ) )
+				.ParamName );
+		await Assert.ThrowsAsync<ArgumentException>( () => administration.GetDomainExclusionsAsync( " " ) );
+
+		Assert.Empty( await administration.GetDomainExclusionsAsync( _domain ) );
 	}
 }
 

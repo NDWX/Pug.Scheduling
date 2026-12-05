@@ -98,43 +98,62 @@ namespace Pug.Scheduling.Data.Abstractions
 		// GetOccurrencesAsync.
 		Task<DateTime?> GetLatestScheduledForAsync( string schedule, IReadOnlyCollection<string> triggers );
 
-		// The domain, other than excludedDomains, of the oldest work a claim by holder (of jobType,
-		// when not null) may find at now: a running occurrence (OccurrenceStatuses.Running) that holder
-		// holds comes first; otherwise the oldest of a running occurrence whose lease lapsed (by its
-		// expiry) and a due PENDING occurrence (by its due time). Null when there is none. A plain
-		// read; issue #54 replaces this choice with a rotation over the domains.
+		// The domains of the running occurrences (OccurrenceStatuses.Running) that holder holds or whose
+		// lease lapsed at now (of jobType, when not null), each once, with whether holder holds one there
+		// (ClaimDomain.OwnHeld). With applyExclusions (a shared claim), a lapsed occurrence a
+		// DomainExclusion covers is left out; one holder holds never is. A plain read of the running
+		// statuses' small index, the first read of a shared claim: its own held work comes first, and
+		// another worker's lapsed claim is put back by whichever claim reaches its domain.
 		//
-		// The claim's queries (this one and the two candidate reads below) are a pre-filter mirroring
-		// ClaimRules.Decide in Pug.Scheduling, for index use only. They read the occurrence table, never
-		// the schedule's flags: whether an occurrence may be claimed is its status, which every
-		// management action keeps in step with those flags. A PENDING occurrence is considered only while
-		// fewer occurrences of its schedule are running than its instance limit: one when it does not
-		// allow multiple instances; when it does, its domain's stored DomainSettings.MaximumInstances, or
-		// defaultMaximumInstances when the domain stored none. The store holds no default of its own, so
-		// the caller passes DomainSettings.DefaultMaximumInstances. The reads may return an occurrence
-		// that no longer qualifies by the time it is locked; the caller decides on the locked rows.
+		// The claim's queries (this one, GetDueClaimDomainsAsync and the two candidate reads below) are a
+		// pre-filter mirroring ClaimRules.Decide in Pug.Scheduling, for index use only. They read the
+		// occurrence table, never the schedule's flags: whether an occurrence may be claimed is its status,
+		// which every management action keeps in step with those flags. A PENDING occurrence is considered
+		// only while fewer occurrences of its schedule are running than its instance limit: one when it does
+		// not allow multiple instances; when it does, its domain's stored DomainSettings.MaximumInstances, or
+		// defaultMaximumInstances when the domain stored none. The store holds no default of its own, so the
+		// caller passes DomainSettings.DefaultMaximumInstances. An exclusion covers an occurrence of its
+		// domain whose job type (the occurrence's copy) is the exclusion's, or any when the exclusion's is
+		// null. The reads may return an occurrence that no longer qualifies by the time it is locked; the
+		// caller decides on the locked rows.
 		//
-		// Their ordering is the claim's priority rule, which lives here rather than in C# because it
-		// decides which row is read and locked: the claiming worker's own claim first; then the older
-		// of a lapsed lease (by its expiry) and a due PENDING occurrence (by its due time) when choosing
-		// a domain; within a domain, the held candidates before the due ones, and due ones by due time.
-		Task<string?> GetClaimDomainAsync( DateTime now, string holder, string? jobType, int defaultMaximumInstances,
-											IReadOnlyCollection<string> excludedDomains );
+		// The candidate reads' ordering is the claim's priority rule within a domain, which lives here
+		// rather than in C# because it decides which row is read and locked: the held candidates before
+		// the due ones; among the held, the claiming worker's own claim first, then the oldest lapse (by
+		// its expiry); due ones by due time.
+		Task<IEnumerable<ClaimDomain>> GetHeldClaimDomainsAsync( DateTime now, string holder, string? jobType,
+																bool applyExclusions );
+
+		// A window of a shared claim's rotation: up to limit domains that have a PENDING occurrence (of
+		// jobType, when not null) due at now and below its instance limit, none a DomainExclusion covers when
+		// applyExclusions is set (see GetHeldClaimDomainsAsync for the pre-filter). First the domains after
+		// after (from the first domain when null), in the store's collation and in that order; then, with
+		// wrap and after not null, when those end before the limit, the domains from the first domain on,
+		// in the same order, each with FromFirst set (they may reach after and the domains after it again).
+		// Fewer than limit rows means the scan reached the last domain (again, after wrapping). A plain read
+		// that visits the domains with PENDING work one at a time and stops at the limit-th that qualifies;
+		// the caller reads the next window from the last domain returned.
+		Task<IEnumerable<(string Domain, bool FromFirst)>> GetDueClaimDomainsAsync(
+			DateTime now, string? jobType, int defaultMaximumInstances, bool applyExclusions, string? after, bool wrap,
+			int limit );
 
 		// One running occurrence (IN_PROGRESS, PAUSING or CANCELLING) of the domain (of jobType, when
 		// not null) that holder holds or whose lease lapsed at now, the held one first, then the oldest
-		// expiry; none of excluded.
+		// expiry; none of excluded. With applyExclusions, a lapsed one a DomainExclusion covers is left
+		// out (see GetHeldClaimDomainsAsync); one holder holds never is.
 		// Null when there is none - or when every such row is held by another unit, with
 		// RowLock.SkipLocked. rowLock holds the returned row's lock until the unit ends.
 		Task<OccurrenceInfo?> GetHeldClaimCandidateAsync( string domain, DateTime now, string holder, string? jobType,
-														IReadOnlyCollection<string> excluded, RowLock rowLock );
+														bool applyExclusions, IReadOnlyCollection<string> excluded,
+														RowLock rowLock );
 
 		// One PENDING occurrence of the domain (of jobType, when not null) due at now, below its instance
-		// limit (see GetClaimDomainAsync, defaultMaximumInstances included), the oldest due time first;
-		// none of excluded. Null, and rowLock, as for GetHeldClaimCandidateAsync.
+		// limit (see GetHeldClaimDomainsAsync, defaultMaximumInstances included), the oldest due time first;
+		// none of excluded and, with applyExclusions, none a DomainExclusion covers. Null, and rowLock, as
+		// for GetHeldClaimCandidateAsync.
 		Task<OccurrenceInfo?> GetDueClaimCandidateAsync( string domain, DateTime now, string? jobType,
-														int defaultMaximumInstances, IReadOnlyCollection<string> excluded,
-														RowLock rowLock );
+														int defaultMaximumInstances, bool applyExclusions,
+														IReadOnlyCollection<string> excluded, RowLock rowLock );
 
 		// Writes the occurrence's changeable columns as given: status, due time, attempt, run, lease
 		// (holder and expiry), claim time, last report (result and outcome) and end time.
@@ -189,5 +208,27 @@ namespace Pug.Scheduling.Data.Abstractions
 		// Stores the domain's settings as given (settings.Domain names the domain), inserting the row or
 		// replacing it.
 		Task SetDomainSettingsAsync( DomainSettings settings );
+
+		// == Domain exclusions ==
+
+		// The exclusions of the domain, or of every domain when domain is null, in domain order and, within
+		// a domain, the exclusion of every job type (a null JobType) first. A plain read, never locked: a
+		// claim reads its domain's exclusions in its unit without waiting for an administrator's write.
+		// With dueBy, each exclusion's OldestDue is the due time of the oldest PENDING occurrence it covers
+		// that is due at dueBy (null when none is); without, OldestDue is null and the occurrences are not
+		// read. That subquery is the store's second query mirroring a rule, beside the claim's reads: it
+		// states the exclusion's coverage (its domain, and its job type or every one, against the
+		// occurrence's copy of the job type), which ClaimRules.Decide in Pug.Scheduling decides for the
+		// claim. It decides nothing itself: the value is shown to an administrator.
+		Task<IEnumerable<DomainExclusion>> GetDomainExclusionsAsync( string? domain, DateTime? dueBy );
+
+		// Stores the exclusion (its Domain, JobType and Added) unless the domain already has one for the
+		// same job type (or for every job type, when JobType is null), in which case nothing changes.
+		Task InsertDomainExclusionAsync( DomainExclusion exclusion );
+
+		// Removes the domain's exclusion of jobType (of every job type when jobType is null), if there
+		// is one. An exclusion of every job type and one of a single job type are different exclusions:
+		// removing one leaves the other.
+		Task DeleteDomainExclusionAsync( string domain, string? jobType );
 	}
 }

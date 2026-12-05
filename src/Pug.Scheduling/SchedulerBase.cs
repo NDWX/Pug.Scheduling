@@ -36,22 +36,20 @@ namespace Pug.Scheduling
 				Timestamp = timestamp
 			};
 
+		protected Task<bool> IsAuthorizedAsync( string operation, NounQualifier domainObject, string purpose = "",
+												IDictionary<string, string> context = null ) =>
+			SecurityManager.CurrentPrincipal.IsAuthorizedAsync(
+					context ?? new Dictionary<string, string>( 0 ),
+					operation,
+					domainObject,
+					purpose
+				);
+
 		protected async Task CheckAuthorizationAsync( string operation, NounQualifier domainObject,
 													string purpose = "",
 													IDictionary<string, string> context = null )
 		{
-			if( context == null )
-				context = new Dictionary<string, string>( 0 );
-
-			bool isAuthorized = await SecurityManager.CurrentPrincipal.IsAuthorizedAsync(
-														context,
-														operation,
-														domainObject,
-														purpose
-													)
-													.ConfigureAwait( false );
-
-			if( !isAuthorized )
+			if( !await IsAuthorizedAsync( operation, domainObject, purpose, context ).ConfigureAwait( false ) )
 				throw new NotAuthorized();
 		}
 

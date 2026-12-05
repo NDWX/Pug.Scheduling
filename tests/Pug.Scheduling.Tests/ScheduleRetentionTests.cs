@@ -169,7 +169,7 @@ public abstract class ScheduleRetentionTests<TScheduleDatabase>
 
 	private async Task<ClaimedJob> ClaimAsync( string schedule )
 	{
-		ClaimedJob? job = await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType );
+		ClaimedJob? job = await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null );
 
 		Assert.NotNull( job );
 		Assert.Equal( schedule, job.Context.Schedule );
@@ -255,8 +255,8 @@ public abstract class ScheduleRetentionTests<TScheduleDatabase>
 				new ExecutionCoordinatorOptions { LeaseDuration = TimeSpan.FromDays( 30 ) },
 				new TimeProviderClock( _clock ), NullLogger<ExecutionCoordinator>.Instance );
 
-		ClaimedJob early = ( await coordinator.ClaimDueJobAsync( Claimant, 1, _jobType ) )!;
-		ClaimedJob late = ( await coordinator.ClaimDueJobAsync( Claimant, 2, _jobType ) )!;
+		ClaimedJob early = ( await coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ) )!;
+		ClaimedJob late = ( await coordinator.ClaimDueJobAsync( Claimant, 2, _jobType, null ) )!;
 
 		Assert.Equal( new[] { first, second }, new[] { early.Context.ScheduledFor, late.Context.ScheduledFor } );
 

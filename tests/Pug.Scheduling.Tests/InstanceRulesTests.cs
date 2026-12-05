@@ -16,7 +16,8 @@ public class InstanceRulesTests
 
 	private static ClaimDecision Decide( OccurrenceInfo candidate, ScheduleInfo schedule, IEnumerable<OccurrenceInfo> others,
 										int maximumInstances = DomainSettings.DefaultMaximumInstances ) =>
-		ClaimRules.Decide( candidate, schedule, others.Append( candidate ).ToList(), null, Holder, maximumInstances, Now );
+		ClaimRules.Decide( candidate, schedule, others.Append( candidate ).ToList(), null, Holder, maximumInstances,
+							Array.Empty<DomainExclusion>(), Now );
 
 	// == HoldsChain ==
 

@@ -88,7 +88,7 @@ public class ApiConfigurationTests
 							HttpStatusCode.NotFound, ( await client.GetAsync( $"/schedules/{identifier}" ) ).StatusCode );
 
 					// No grant: 403 proves the coordinator route is mapped there (an unmapped one is 404).
-					JobRunClaimRequest claim = new() { Claimant = "nobody", Worker = 1 };
+					JobRunClaimRequest claim = new() { Claimant = "nobody", Worker = 1, Domain = SchedulingApiFixture.Domain };
 
 					Assert.Equal(
 							HttpStatusCode.Forbidden,
@@ -115,7 +115,7 @@ public class ApiConfigurationTests
 
 					foreach( string operation in new[] { CoordinatorSecurityOperations.ClaimJobs, CoordinatorSecurityOperations.ReportCompletion } )
 						fixture.Authorizations.Grant(
-								worker, operation, SecurityObjectTypes.ExecutionCoordinator, identifier: worker );
+								worker, operation, SecurityObjectTypes.ExecutionCoordinator, SchedulingApiFixture.Domain, identifier: worker );
 
 					// Slashes around the client's base path are ignored, as they are on the server.
 					IScheduler scheduler = new SchedulerClient( fixture.CreateApiClient( User ), "/api/v1/schedules/" );
@@ -128,7 +128,7 @@ public class ApiConfigurationTests
 
 					await scheduler.RunNowAsync( identifier );
 
-					ClaimedJob? job = await coordinator.ClaimDueJobAsync( worker, 1, null );
+					ClaimedJob? job = await coordinator.ClaimDueJobAsync( worker, 1, null, null );
 
 					Assert.NotNull( job );
 					Assert.Equal( identifier, job.Context.Schedule );
@@ -300,7 +300,8 @@ public class ApiConfigurationTests
 	private static void GrantEverything( SchedulingApiFixture fixture, string user )
 	{
 		foreach( string operation in new[] { CoordinatorSecurityOperations.ClaimJobs, CoordinatorSecurityOperations.ReportCompletion } )
-			fixture.Authorizations.Grant( user, operation, SecurityObjectTypes.ExecutionCoordinator, identifier: Claimant );
+			fixture.Authorizations.Grant(
+					user, operation, SecurityObjectTypes.ExecutionCoordinator, SchedulingApiFixture.Domain, identifier: Claimant );
 
 		foreach( string operation in new[] { WorkerSecurityOperations.GetInfo, WorkerSecurityOperations.Pause } )
 			fixture.Authorizations.Grant(

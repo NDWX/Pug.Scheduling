@@ -48,6 +48,19 @@ namespace Pug.Scheduling.Models
 #endif
 		}
 
+		// The only domain the worker claims in (a dedicated worker group); null when it makes shared
+		// claims, in every domain the coordinator's rotation offers it.
+		[DataMember]
+		public string Domain
+		{
+			get;
+#if NET5_0_OR_GREATER
+			init;
+#else
+			set;
+#endif
+		}
+
 		// Whether an operator paused the worker's claiming. A worker never pauses itself.
 		[Required, DataMember( IsRequired = true )]
 		public bool Paused

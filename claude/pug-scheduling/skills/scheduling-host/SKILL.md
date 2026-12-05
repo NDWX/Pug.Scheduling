@@ -84,7 +84,7 @@ app.UseAuthorization();
 
 app.MapSchedulingEndpoints();             // schedules/…
 app.MapExecutionCoordinatorEndpoints();   // executionCoordinator/…, only for workers in other processes
-app.MapSchedulingAdministrationEndpoints();   // schedulingDomains/settings?domain=…
+app.MapSchedulingAdministrationEndpoints();   // schedulingDomains/settings?domain=…, schedulingDomains/exclusions?domain=&jobType=
 
 app.Run();
 
@@ -198,11 +198,15 @@ What is checked (constants in `Pug.Scheduling.Abstractions`: `SecurityOperations
 | List a domain's schedules | `LIST` | `{ Domain, Type = "SCHEDULE" }` | the `owner` filter is the caller as `USER` (`{ Type = "USER", Identifier = caller }`) |
 | Read, update, delete, pause, resume, enable, disable, run-now, read runs | `GET_INFO`, `SET_DEFINITION`, `DELETE`, `PAUSE`, `RESUME`, `ENABLE`, `DISABLE`, `RUN_NOW`, `GET_RUN_HISTORY` | `{ Domain, Type = "SCHEDULE", Identifier = schedule }` | the caller owns it (**owner rule**: `Owner.Type == "USER"` and `Owner.Identifier` is the caller's) |
 | Register for another owner | `CREATE_ON_BEHALF` | `{ Domain = definition's, Type = owner.Type, Identifier = owner.Identifier }` | the owner is omitted or is the caller. There is no `CREATE` operation: registering for oneself needs no grant |
-| Claim, renew, abandon, complete | `CLAIM_JOBS`, `RENEW_CLAIM`, `ABANDON_CLAIM`, `REPORT_COMPLETION` | `{ Type = "EXECUTION_COORDINATOR", Identifier = claimant }`, no domain | `CurrentPrincipal` is null |
+| Claim, renew, abandon, complete | `CLAIM_JOBS`, `RENEW_CLAIM`, `ABANDON_CLAIM`, `REPORT_COMPLETION` | `{ Domain, Type = "EXECUTION_COORDINATOR", Identifier = claimant }`: a dedicated claim's domain, each domain a shared claim tries, or the run's domain | `CurrentPrincipal` is null; a renewal, release or report of a run that does not exist (no domain to check in: answered as not held or unknown) |
 | Worker management | `GET_INFO`, `PAUSE`, `RESUME` | `{ Type = "SCHEDULER_WORKER", Identifier = claimant }`, no domain | never; no owner rule |
 | Read or set a domain's settings | `GET_DOMAIN_SETTINGS`, `SET_DOMAIN_SETTINGS` (`AdministrationSecurityOperations`) | `{ Domain, Type = "SCHEDULING_DOMAIN" }` | never; no owner rule |
+| List, add or remove a domain's exclusions from shared claims | `GET_DOMAIN_EXCLUSIONS`, `ADD_DOMAIN_EXCLUSION`, `REMOVE_DOMAIN_EXCLUSION` | `{ Domain, Type = "SCHEDULING_DOMAIN" }`; a listing without a domain checks each domain it read and drops those not granted | never; no owner rule |
 
-- **Coordinator grants are qualified by the claimant** being acted as, so one worker group's credentials cannot claim or complete runs as another's. Grant each remote worker host's service principal the four operations on its own claimant(s) (`scheduling-workers`).
+- **Coordinator grants are qualified by the claimant** being acted as **and by the domain** of the work (DECISIONS D33), so one worker group's credentials cannot claim or complete runs as another's, and a tenant's own worker host cannot touch another tenant's work. Grant each remote worker host's service principal the four operations on its own claimant(s) (`scheduling-workers`):
+  - **a dedicated host** (its groups set `WorkerOptions.Domain`): in its domain, on the full qualifier (domain, `EXECUTION_COORDINATOR`, its claimant);
+  - **a shared host:** in every domain it should serve. How "any domain" is expressed is your provider's. Pug.Authorized looks a grant up from the exact object (domain, `EXECUTION_COORDINATOR`, claimant), to the type in the domain (domain, `EXECUTION_COORDINATOR`), to the operation in the domain on no type (domain), both of which let a host act as **every claimant in that domain**, to the operation on no object, which covers **every domain and every claimant**. **Under Pug.Authorized a shared host's grant is the operation on no object**, so give it only to a shared host's service principal, which may then act as any claimant.
+  - A shared claim skips a domain its claimant lacks `CLAIM_JOBS` in (logged at Error once per claimant and domain, for at most 10,000 such pairs) and is never refused for missing grants: it answers no job, so a shared claimant granted nowhere shows only through those Errors, never as `WorkerInfo.Fault` = `CLAIM_REFUSED`.
 - **Decide on `( resource.Type, operation )`, never on the operation alone.** `GET_INFO`, `PAUSE` and `RESUME` exist for both `SCHEDULE` and `SCHEDULER_WORKER`, and `CREATE_ON_BEHALF` arrives with the owner's type (`USER`, …) as its resource type.
 - **Tenancy is yours:** `Domain` is on every schedule qualifier. Your provider decides which domains a principal may act in.
 - **Payloads are not secret:** anyone holding `LIST` or `GET_INFO` on a schedule reads its `Payload`. Keep credentials out of it; store a reference the handler resolves.
@@ -241,7 +245,9 @@ Routes, relative to each base path. An unauthenticated caller gets **401**; an a
 | `GET schedules/{identifier}/runs?from=&to=` | 200 `ScheduleRun[]` | 404 |
 | `GET schedulingDomains/settings?domain=` | 200 `DomainSettings` (nulls: the defaults) | 400 (`domain` missing); 403 |
 | `PUT schedulingDomains/settings?domain=` (body `DomainSettingsRequest { MaximumInstances, MaximumResumeOccurrences }`) | 200 | 400 (`domain` or body missing, or out of bounds); 403 |
-| `POST executionCoordinator/JobRunClaims` (body `JobRunClaimRequest { Claimant, Worker, JobType }`) | 200 `ClaimedJob`; 204 nothing due | 400 |
+| `GET schedulingDomains/exclusions?domain=` (domain optional) | 200 `DomainExclusion[]` (each with `OldestDue`) | 400 (`domain` blank); 403 |
+| `PUT` · `DELETE schedulingDomains/exclusions?domain=&jobType=` (no `jobType`: every job type) | 200 (idempotent) | 400 (`domain` missing or empty, `jobType` empty or blank); 403 |
+| `POST executionCoordinator/JobRunClaims` (body `JobRunClaimRequest { Claimant, Worker, JobType, Domain }`; no `Domain`: a shared claim) | 200 `ClaimedJob`; 204 nothing due | 400 |
 | `POST executionCoordinator/JobRuns/{run}/leaseRenewal?claimant=&worker=` | 200 `bool` (false: claim lost) | 400 |
 | `POST executionCoordinator/JobRuns/{run}/abandonment?claimant=&worker=` | 200 `bool` (false: not held) | 400 |
 | `POST executionCoordinator/JobRuns/{run}/completion?claimant=&worker=` (body `JobRunCompletion { Result, Outcome }`) | 200 | 400; 404 unknown run; 409 claim not held |

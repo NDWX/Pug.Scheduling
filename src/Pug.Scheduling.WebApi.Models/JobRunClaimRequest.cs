@@ -46,5 +46,18 @@ namespace Pug.Scheduling.WebApi.Models
 			set;
 #endif
 		}
+
+		// The domain a dedicated claim takes work from; null (or empty) for a shared claim, which the
+		// coordinator's rotation offers every domain with claimable work.
+		[DataMember]
+		public string Domain
+		{
+			get;
+#if NET5_0_OR_GREATER
+			init;
+#else
+			set;
+#endif
+		}
 	}
 }
