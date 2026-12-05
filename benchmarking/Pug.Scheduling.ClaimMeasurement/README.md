@@ -2,13 +2,7 @@
 
 This console program measures the execution coordinator's claim under many simultaneous claims. It repeats the method of issue #14 (pull request #25). It produced the measurement of issue #54 (`docs/DECISIONS.md`, D33), which is posted on issue #26.
 
-It lives in its own solution, `Pug.Scheduling.Benchmarking.slnx` in the root of the repository, outside `Pug.Scheduling.slnx`. The build gate therefore does not compile it, and an API change can leave it broken until it is next built:
-
-```sh
-dotnet build Pug.Scheduling.Benchmarking.slnx -m:1
-```
-
-It is neither packed nor run by the tests.
+It is part of `Pug.Scheduling.slnx`, so the build gate keeps it compiling against the current API. It is neither packed nor run by the tests.
 
 ## What it does
 
