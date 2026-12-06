@@ -49,6 +49,17 @@ public abstract class DomainPartitionedClaimsTests<TScheduleDatabase>
 
 	private DateTime Now => _clock.GetUtcNow().UtcDateTime;
 
+	// True when the store locks single rows (Postgres); false when a write unit holds the whole
+	// database's write lock instead (SQLite's BEGIN IMMEDIATE), so no two units contend for a row.
+	protected abstract bool LocksRows { get; }
+
+	// Bounds a claim that must not wait for a held row: it only turns a wait into a failure instead of a
+	// hang, since the holder is released only after it.
+	private static readonly TimeSpan NoWaitBound = TimeSpan.FromSeconds( 5 );
+
+	// How long a claim that must wait (on SQLite) is observed still waiting before its holder is released.
+	private static readonly TimeSpan ObservedWait = TimeSpan.FromMilliseconds( 300 );
+
 	// The test's domain with the given suffix; suffixes order the domains ordinally (-a before -b).
 	private string Domain( string suffix ) => $"{_domains}-{suffix}";
 
@@ -82,8 +93,10 @@ public abstract class DomainPartitionedClaimsTests<TScheduleDatabase>
 				} );
 
 	// Inserts an hourly schedule in the domain and its first occurrence, PENDING and due at scheduledFor,
-	// never claimed. Returns the schedule's identifier.
-	private async Task<string> InsertScheduleAsync( string domain, DateTime scheduledFor, string? jobType = null )
+	// never claimed, followed by dueOccurrences - 1 more like it, one minute apart (as a RUN_ALL resume
+	// inserts the times a pause missed). Returns the schedule's identifier.
+	private async Task<string> InsertScheduleAsync( string domain, DateTime scheduledFor, string? jobType = null,
+													int dueOccurrences = 1 )
 	{
 		ScheduleInfo schedule = new()
 		{
@@ -106,17 +119,24 @@ public abstract class DomainPartitionedClaimsTests<TScheduleDatabase>
 			}
 		};
 
-		OccurrenceInfo occurrence = OccurrenceRules.New(
-				schedule.Identifier, schedule.Definition, $"{schedule.Identifier}-first", scheduledFor, RunTriggers.Schedule,
-				OccurrenceStatuses.Pending, Now );
+		OccurrenceInfo[] occurrences =
+			Enumerable.Range( 0, dueOccurrences )
+					.Select(
+							index => OccurrenceRules.New(
+									schedule.Identifier, schedule.Definition,
+									index == 0 ? $"{schedule.Identifier}-first" : $"{schedule.Identifier}-{index}",
+									scheduledFor.AddMinutes( index ), RunTriggers.Schedule, OccurrenceStatuses.Pending, Now ) )
+					.ToArray();
 
 		await _scheduleDatabase.ApplicationData.WriteAsync(
 				async ( session, context ) =>
 				{
 					await session.InsertAsync( context.schedule );
-					await session.InsertOccurrenceAsync( context.occurrence );
+
+					foreach( OccurrenceInfo occurrence in context.occurrences )
+						await session.InsertOccurrenceAsync( occurrence );
 				},
-				new { schedule, occurrence } );
+				new { schedule, occurrences } );
 
 		return schedule.Identifier;
 	}
@@ -236,6 +256,55 @@ public abstract class DomainPartitionedClaimsTests<TScheduleDatabase>
 
 		Assert.All( jobs, Assert.NotNull );
 		Assert.Equal( Domains, jobs.Select( job => job!.Context.Domain ).Distinct().Count() );
+	}
+
+	// #26: a held schedule is passed over whole by a shared claim too, which then reaches the next
+	// domain. Domain a's due work is one schedule with more due occurrences than the claim may examine
+	// (ClaimCandidates = 2), and another unit holds that schedule's row. On Postgres the shared claim,
+	// offered a first, passes over the schedule at its first occurrence, finds nothing else in a, and
+	// claims b's work, where it used to spend both of its candidate examinations in a and return no job.
+	// On SQLite the claim waits for the holder's unit, then claims a's oldest occurrence.
+	[Fact]
+	public async Task ASharedClaimReachesTheNextDomainPastAHeldScheduleFillingTheFirst()
+	{
+		ExecutionCoordinator coordinator = CreateCoordinator( options: new ExecutionCoordinatorOptions { ClaimCandidates = 2 } );
+
+		string held = await InsertScheduleAsync( Domain( "a" ), Now.AddMinutes( -10 ), dueOccurrences: 3 );
+		string next = await InsertScheduleAsync( Domain( "b" ), Now.AddMinutes( -1 ) );
+
+		(Task unit, TaskCompletionSource release) = await RowHolder.HoldAsync(
+				_scheduleDatabase.ApplicationData, session => session.GetScheduleAsync( held, RowLock.Wait ), NoWaitBound );
+
+		Task<ClaimedJob?> claim;
+
+		try
+		{
+			// Off the test's thread: SQLite's BEGIN IMMEDIATE waits for the write lock synchronously.
+			claim = Task.Run( () => coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ) );
+
+			if( LocksRows )
+				Assert.Equal( next, ( await claim.WaitAsync( NoWaitBound ) )?.Context.Schedule );
+			else
+			{
+				await Task.Delay( ObservedWait );
+
+				Assert.False( claim.IsCompleted, "On SQLite the claim should wait for the holder's unit." );
+			}
+		}
+		finally
+		{
+			release.TrySetResult();
+		}
+
+		await unit;
+
+		// Released, the held schedule's oldest occurrence is claimable (on Postgres by the domain's
+		// dedicated claim; on SQLite the waiting claim gets it).
+		if( LocksRows )
+			Assert.Equal(
+					$"{held}-first", ( await coordinator.ClaimDueJobAsync( Claimant, 2, _jobType, Domain( "a" ) ) )?.Context.Occurrence );
+		else
+			Assert.Equal( $"{held}-first", ( await claim.WaitAsync( NoWaitBound ) )?.Context.Occurrence );
 	}
 
 	// == Exclusions ==
@@ -486,6 +555,8 @@ public sealed class SqliteDomainPartitionedClaimsTests
 	public SqliteDomainPartitionedClaimsTests( SqliteScheduleDatabaseFixture scheduleDatabase ) : base( scheduleDatabase )
 	{
 	}
+
+	protected override bool LocksRows => false;
 }
 
 [Trait( "Category", "Postgres" )]
@@ -495,4 +566,6 @@ public sealed class PostgresDomainPartitionedClaimsTests
 	public PostgresDomainPartitionedClaimsTests( PostgresScheduleDatabaseFixture scheduleDatabase ) : base( scheduleDatabase )
 	{
 	}
+
+	protected override bool LocksRows => true;
 }

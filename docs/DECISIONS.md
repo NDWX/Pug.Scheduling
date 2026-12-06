@@ -699,6 +699,8 @@ row and a separate lease. And no deciding read shared a transaction with its wri
   active so the claim is the only locking read, each coordinator claiming back to back, median of
   3): no gain at 1–4 coordinators; at 8, 312 → 480 claims/s; at 16, 215 → 315 claims/s, p95 claim
   latency 66 → 39 ms; the share of busy backends waiting on a lock fell from 47–55 % to 0.
+  Since #26 (D34), a claim that finds a candidate's schedule row held leaves the whole schedule out
+  of its later candidate reads, and the bound on empty claims is stated there.
 - **Clocks (amended in #12):** `ExecutionCoordinator` and `Scheduler` take an `ISchedulingClock`
   (`Pug.Scheduling`), not a `TimeProvider`. Every coordination decision and every time they write —
   due-ness (the candidate read included), misfire classification, lease expiry on claim, adoption,
@@ -1469,6 +1471,7 @@ missing-grant log, and the refusal of empty exclusion query values (marked "revi
   failed attempt, and every window read after the first use one, so a claim that finds no work it may
   take (a caller granted nowhere, or a long run of refused domains) reads a bounded number of windows
   and calls the security provider for a bounded number of domains.
+  Since #26 (D34), a schedule whose row another unit holds uses one attempt for all its occurrences.
 - **The missing-grant log** (plan decision): a shared claim that skips a domain for a missing
   `CLAIM_JOBS` logs an Error once per (claimant, domain), naming both and the grant, then Debug while it
   stays missing, and Information when a claim finds it granted again. The pairs are kept in a
@@ -1615,6 +1618,104 @@ missing-grant log, and the refusal of empty exclusion query values (marked "revi
   configure. Tests that relied on a shared claim being refused, or on an unknown run being checked, now
   use a dedicated claim or a real run.
 
+## D34 — A held schedule is passed over whole; the bound on empty claims (#26)
+
+Issue #26 asked whether a claim still returns no job while work is due, now that occurrences are rows
+(D30) and claims are partitioned by domain (D33). It asked for a measurement under many simultaneous
+claims, and for a deterministic test in which every candidate a claim may examine is taken while due
+work remains beyond it. Planning found one remaining cause, which this decision fixes, and the
+measurement states the bound that is left.
+
+- **The cause.** Within a domain, a claim examines one candidate occurrence per attempt, oldest due
+  first, up to `ClaimCandidates` (10) attempts per claim; each attempt locks the occurrence and then
+  its schedule's row, both with `skip locked` (D23). The claim chooses occurrence by occurrence, but
+  it contends schedule by schedule: while another unit holds schedule S's row (a peer's claim of S, a
+  report of S, a management write), none of S's occurrences can be claimed. A claim nevertheless read
+  S's due occurrences one by one and failed on each, one attempt each. S can have many adjacent due
+  occurrences, after a RUN_ALL resume or when it allows several instances. With ten or more of them
+  ahead of other work, the claim used every attempt on S and returned no job; a shared claim then did
+  not reach the next domain either, since the attempts are counted per claim.
+- **The decision** (user decision): a held schedule is one unit. When the claim's schedule read with
+  `RowLock.SkipLocked` returns null (the row is held by another unit, or the schedule was removed), the
+  claim leaves every occurrence of that schedule out of its later candidate reads, so the schedule
+  uses one attempt. `IDataSession.GetHeldClaimCandidateAsync` and `GetDueClaimCandidateAsync` take
+  `excludedSchedules` beside `excluded`, a filter by identifier written once in
+  `DapperDataSessionBase`. Every other outcome still leaves out the occurrence alone: a pass-over by
+  `ClaimRules.Decide` can concern one occurrence only (a live peer's lease on one occurrence of a
+  multi-instance schedule), and a put-back occurrence is left in, as before. The skip itself stays: the
+  claim never waits (D23), and it locks the occurrence before the schedule, so waiting for the
+  schedule could deadlock with a management write that holds the schedule and then updates the
+  occurrence.
+- **No retry within the claim** (user decision). A review pointed out that the old behaviour retried a
+  held schedule by accident: the next attempt read S's next occurrence a few milliseconds later, often
+  after the peer had committed. Now a domain whose only due work is a held schedule answers no job at
+  once, and the worker claims again after its `PollInterval` (10 s by default). The consequence, which
+  the README and the host and workers skills state: an occurrence can start about one `PollInterval`
+  late, so a schedule's misfire threshold, and therefore `SchedulerOptions.MinimumMisfireThreshold`
+  (15 s by default), must stay larger than the workers' `PollInterval`. A host that raises
+  `PollInterval` must raise the minimum with it, or such late claims become misfires.
+- **The bound.** A claim returns no job while claimable work remains only when either:
+  1. every remaining claimable occurrence's row, or the row of every schedule that still has work, is
+     held by another unit at that instant: at most N − 1 schedules for N claimers, all of them claims
+     in progress that will commit; or
+  2. its `ClaimCandidates` attempts each met a different schedule held by another unit. That needs
+     more than `ClaimCandidates` other units holding schedules of the same domain at once: more than
+     about 11 claimers contending in one domain whose oldest work is clustered on a few schedules. A
+     host that runs more claimers per domain than that raises `ClaimCandidates` with them.
+
+  Case 1 accounts for every empty claim measured below except one row; that row is case 2.
+- **Measurement** (the method of #14 and D33, now with the harness kept in the repository,
+  `benchmarking/Pug.Scheduling.ClaimMeasurement`): Postgres 17 in Testcontainers with the database
+  clock, N coordinator instances claiming back to back, each claim as a worker number of its own,
+  runs left active, median of 3 runs. The harness now records, at each empty claim made while
+  claimable work remained, how many occurrences and how many schedules still had unclaimed work, and
+  when in the run the first one came; it counts the coordinator's pass-overs by their Debug message
+  (a held schedule row; "no longer qualifies"). Workloads: `plain`, `excluded` and `ungranted` as in
+  D33 (20 domains); `single` (one domain, 2,000 schedules with one due occurrence each, shared claims)
+  and `single-dedicated` (the same through dedicated claims); `clustered` (one domain, 100 schedules
+  allowing several instances, 20 adjacent due occurrences each, the domain's `maximumInstances` 20).
+  "Before" is `develop` at 06f1f25, "after" this change.
+
+  | workload | N | claims/s before → after | p95 ms before → after | empty while work remained, before → after | most schedules with work at an empty claim (bound N − 1), before → after | first empty claim, % of the run, before → after | held-schedule pass-overs, before → after |
+  |---|---|---|---|---|---|---|---|
+  | `clustered` | 4 | 252 → 295 | 29.7 → 17.3 | 18 → 6 | 79 → 1 (3) | 20.4 → 99.2 | 1,854 → 660 |
+  | `clustered` | 8 | 189 → 329 | 71.3 → 35.7 | 222 → 27 | 100 → 3 (7) | 0.8 → 96.9 | 7,770 → 1,990 |
+  | `clustered` | 16 | 132 → 296 | 139.2 → 88.8 | 815 → 65 | 100 → 4 (15) | 0.9 → 96.1 | 15,122 → 3,710 |
+  | `clustered` | 32 | 101 → 241 | 294.4 → 239.6 | 1,456 → 114 | 100 → 59 (31) | 1.3 → 42.1 | 21,312 → 5,817 |
+
+  The held-schedule pass-overs count differently on the two builds: before, one per occurrence
+  examined; after, one per schedule left out. At N = 32 the 31 peers can hold more schedules than a
+  claim has attempts, which is case 2 of the bound; a re-run with `ClaimCandidates` = 40 gave at most
+  6 schedules with work at an empty claim (bound 31), the first empty claim at 94 % of the run, and
+  234 claims/s. The other workloads measured the same on both builds, within the run-to-run spread:
+
+  | workload | N = 1 / 4 / 8 / 16 / 32: claims/s (after) | empty while work remained (after) | most occurrences unclaimed at an empty claim, after (bound N − 1) |
+  |---|---|---|---|
+  | `plain` | 107 / 345 / 457 / 480 / 455 | 0 / 0 / 1 / 3 / 14 | 0 / 0 / 1 / 5 / 9 (0 / 3 / 7 / 15 / 31) |
+  | `excluded` | 97 / 333 / 439 / 467 / 440 | 0 / 0 / 2 / 4 / 8 | 0 / 0 / 2 / 4 / 6 |
+  | `ungranted` | 104 / 340 / 451 / 473 / 443 | 0 / 0 / 1 / 4 / 9 | 0 / 0 / 2 / 3 / 5 |
+  | `single` | 108 / 349 / 461 / 478 / 475 | 0 / 0 / 0 / 3 / 16 | 0 / 0 / 0 / 4 / 9 |
+  | `single-dedicated` | 230 / 763 / 961 / 1,027 / 926 | 0 / 0 / 2 / 6 / 29 | 0 / 0 / 4 / 8 / 9 |
+
+  In these five workloads every empty claim while work remained came after 99 % of the run, with no
+  more occurrences unclaimed than N − 1: the tail, where the last rows are held by peers' claims that
+  commit a moment later. No "no longer qualifies" pass-over was counted in any workload, before or
+  after: a claimed occurrence leaves the candidate reads (D30), so the failed checks #14 measured (429
+  to 764 per 200 claims) are gone. The figures at an empty claim are read when it returns, and claims
+  committed but not yet counted inflate them by up to N − 1, so they are approximate within about
+  N − 1 either way (the harness README).
+- **Tests** (both providers): a claim gets due work beyond more taken occurrences than it may examine,
+  claimed by peers (`AClaimGetsDueWorkBeyondMoreOccurrencesThanItMayExamineThatPeersClaimed`) or with
+  their rows held by an open unit (`AClaimPassesOverMoreHeldOccurrenceRowsThanItMayExamine`); a
+  dedicated claim passes over a held schedule with more due occurrences than it may examine
+  (`ADedicatedClaimPassesOverAHeldScheduleWithMoreDueOccurrencesThanItMayExamine`, which failed on
+  Postgres before the change) and a shared claim reaches the next domain past one
+  (`ASharedClaimReachesTheNextDomainPastAHeldScheduleFillingTheFirst`); a pass-over by the rule leaves
+  the schedule's later occurrence claimable in the same claim
+  (`AClaimSkipsAScheduleEarlierLateOccurrenceAndClaimsItsLaterOne`); the candidate reads leave out every
+  occurrence of an excluded schedule (`TheCandidateReadsLeaveOutEveryOccurrenceOfAnExcludedSchedule`).
+  On SQLite nothing is skipped: a held row means the database's write lock, which the claim waits for.
+
 ## Verification conventions
 
 Completion gate: `dotnet build Pug.Scheduling.slnx -warnaserror -m:1` clean **and**
@@ -1677,6 +1778,10 @@ Docker run `--filter "Category!=Postgres"`. The HTTP/API suites stay on SQLite.
   filter (`RotationRules`, own-held domains first), exclusions (`domainExclusion`, managed through
   `ISchedulingAdministration`, with `OldestDue`), coordinator grants qualified by domain, the domain on
   `WorkerOptions`, `WorkerInfo` and the claim route, and the measurement (D33) — **implemented,
+  awaiting review**.
+- **Claims that return no job while work is due (#26)** — a schedule whose row another unit holds is
+  passed over whole for the rest of the claim, the bound on empty claims stated and measured, the
+  deterministic tests on both providers, and the measurement harness extended (D34) — **implemented,
   awaiting review**.
 - **Phase 1 COMPLETE.** Carry-over: webhook dispatch (D14, superseded by D19: a webhook is now a
   handler) still deferred.

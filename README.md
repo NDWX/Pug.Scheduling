@@ -222,10 +222,17 @@ least 1 s; a `Timeout` of zero means "omitted" and takes `DefaultTimeout`; a tim
 least 5 s and at most `TimerBounds.Maximum`; a backoff is not negative. A `MisfirePolicy.Threshold`
 must be at least `SchedulerOptions.MinimumMisfireThreshold` (default 15 s, whole seconds, not
 negative): a threshold shorter than a claim takes to arrive would turn every claim into a misfire
-and, under `SKIP`, skip nearly every occurrence. The `Scheduler` constructor validates the options
-and throws `ArgumentException` for a sub-second or negative minimum, a `DefaultMisfirePolicy`
-threshold that is below the minimum or not whole seconds, a `DefaultRetryPolicy` backoff that is not
-whole seconds, or a `DefaultTimeout` that is not whole seconds or is under 5 s.
+and, under `SKIP`, skip nearly every occurrence. A claim can also come back empty while work is due:
+at that instant, every remaining occurrence, or the row of every schedule with work left, is taken by
+other workers' claims, and the coordinator does not wait for them. The worker then claims again only
+after its `PollInterval` (10 s by default), so an occurrence can start about one `PollInterval` late.
+A schedule's misfire threshold, and therefore `SchedulerOptions.MinimumMisfireThreshold`, must stay
+larger than the workers' `PollInterval`. A host that raises `PollInterval` must raise the minimum
+with it; otherwise such late claims become misfires, which `SKIP` skips. The `Scheduler` constructor
+validates the options and throws `ArgumentException` for a sub-second or negative minimum, a
+`DefaultMisfirePolicy` threshold that is below the minimum or not whole seconds, a
+`DefaultRetryPolicy` backoff that is not whole seconds, or a `DefaultTimeout` that is not whole
+seconds or is under 5 s.
 
 **Status codes.** The facades' exceptions map to the endpoints' responses, and the clients map them
 back:

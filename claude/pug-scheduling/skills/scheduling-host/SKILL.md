@@ -112,11 +112,13 @@ It needs `IApplicationData<IDataSession>`, `ISecurityManager` and logging alread
 |---|---|---|
 | `DefaultMisfirePolicy` | `FIRE_ONCE`, threshold 5 min | Used when `Definition.MisfirePolicy` is null |
 | `DefaultRetryPolicy` | `MaximumAttempts = 3`, `Backoff = 1 min` | Used when `Definition.RetryPolicy` is null |
-| `MinimumMisfireThreshold` | 15 s | The floor for every `MisfirePolicy.Threshold`, including the default's. Whole seconds, not negative. Stops a too-small threshold from turning every claim into a misfire (under `SKIP`, skipping nearly every occurrence) |
+| `MinimumMisfireThreshold` | 15 s | The floor for every `MisfirePolicy.Threshold`, including the default's. Whole seconds, not negative. Stops a too-small threshold from turning every claim into a misfire (under `SKIP`, skipping nearly every occurrence). Keep it larger than the workers' `PollInterval` (10 s by default; see below) |
 | `LongPauseThreshold` | 7 days | A `RUN_ALL` schedule resumed after a longer pause runs only as many missed occurrences as the caller says (`ResumeAsync`'s `occurrences`). Positive |
 | `DefaultTimeout` | 10 min | Used when `Definition.Timeout` is zero (a negative timeout is refused). At least 5 s; above `TimerBounds.Maximum` (2^32−2 ms, about 49.7 days) the `Scheduler` constructor throws `ArgumentException` |
 
 The limits that every host sharing a store must agree on are not host options but **per-domain settings** stored in it (`DomainSettings`, managed through `ISchedulingAdministration`; see `scheduling-api`): how many instances of a multi-instance schedule run at once (default 3) and the most missed occurrences a `RUN_ALL` resume runs (default 1,000).
+
+**Keep the misfire minimum above the workers' poll interval.** A claim can come back empty while work is due: at that instant, every remaining occurrence, or the row of every schedule with work left, is taken by other workers' claims, and the coordinator does not wait for them (issue #26). The worker then claims again only after its `WorkerOptions.PollInterval` (10 s by default), so an occurrence can start about one `PollInterval` late. A schedule's misfire threshold, and therefore `MinimumMisfireThreshold`, must stay larger than the workers' `PollInterval`. A host that raises `PollInterval` must raise `MinimumMisfireThreshold` with it; otherwise such late claims become misfires, which `SKIP` skips.
 
 These defaults are copied into each definition and stored with it. Every schedule duration must be **whole seconds**; the `Scheduler` constructor throws `ArgumentException` for a default that is not, for a `DefaultMisfirePolicy` threshold below `MinimumMisfireThreshold`, or for a `DefaultTimeout` under 5 s. Definitions need an interval of at least 1 s and, when specified, a timeout of at least 5 s.
 

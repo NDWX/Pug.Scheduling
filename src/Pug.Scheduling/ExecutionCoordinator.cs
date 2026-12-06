@@ -21,8 +21,10 @@ namespace Pug.Scheduling
 	// Lock order: a transition that waits for locks takes the schedule's row before any of its
 	// occurrences' rows (release and report), or only an occurrence's row (renewal). The claim waits
 	// for nothing: it locks its candidate occurrence and then the schedule with 'skip locked', and
-	// passes the candidate over when either is held. So no two transitions can wait on each other in
-	// a cycle. Every status change and every occurrence insert holds the schedule's lock, which is
+	// passes the candidate over when either is held. So no two transitions can wait on each other in a
+	// cycle. When the schedule's row is the one held, the claim passes over the whole schedule for the
+	// rest of the claim, since none of its occurrences can be claimed while another unit holds that row
+	// (issue #26). Every status change and every occurrence insert holds the schedule's lock, which is
 	// what makes a decision on the schedule's other occurrences (the instance limit, the chain's one
 	// head) safe without locking them. The domain's settings (the instance limit) are a plain read.
 	//
@@ -307,10 +309,30 @@ namespace Pug.Scheduling
 
 		// == Claim ==
 
+		// What the later attempts of one claim (its ClaimCandidates attempts, each examining one candidate
+		// occurrence) must leave out after an attempt: nothing, the candidate occurrence alone, or every
+		// occurrence of the candidate's schedule.
+		private enum CandidateExclusion
+		{
+			// Nothing: the candidate was put back, PENDING and due again, or no candidate was read.
+			None,
+
+			// The candidate occurrence alone: claimed, passed over by ClaimRules.Decide, settled, or failed. A
+			// pass-over by ClaimRules.Decide may concern this occurrence only (a live peer's lease on one
+			// occurrence of a multi-instance schedule, say), so the schedule's other occurrences stay candidates.
+			Occurrence,
+
+			// Every occurrence of the candidate's schedule: another unit holds the schedule's row (or the
+			// schedule was removed), so this claim can claim none of them (issue #26).
+			Schedule
+		}
+
 		// What one attempt of a claim came to. Candidate is the occurrence it examined, null when the
-		// domain had none left (or the attempt failed before reading one). Exclude: later attempts of
-		// the same claim must not read the candidate again.
-		private readonly record struct CandidateOutcome( string Candidate, ClaimedJob Job, bool Exclude, Exception Failure );
+		// domain had none left (or the attempt failed before reading one); CandidateSchedule is that
+		// occurrence's schedule, null when no candidate was read or the attempt failed. Exclude says what
+		// the later attempts of the same claim must not read again.
+		private readonly record struct CandidateOutcome( string Candidate, string CandidateSchedule, ClaimedJob Job,
+														CandidateExclusion Exclude, Exception Failure );
 
 		// Both a claim and a re-take hand out a fresh lease of LeaseDuration, which is the
 		// ClaimDuration the worker times its claim by; a renewal restarts the same duration.
@@ -373,11 +395,13 @@ namespace Pug.Scheduling
 
 		// One attempt of a claim, in one write unit: lock a candidate occurrence of the domain and its
 		// schedule, decide (ClaimRules.Decide), and write. applyExclusions is true for a shared claim,
-		// which leaves work a DomainExclusion covers to the domain's dedicated claims. examining receives
-		// the candidate's identifier as soon as it is read, so a caller whose unit then fails still knows
-		// which one failed.
+		// which leaves work a DomainExclusion covers to the domain's dedicated claims. excluded and
+		// excludedSchedules are the occurrences and the schedules that the claim's earlier attempts left
+		// out. examining receives the candidate's identifier as soon as it is read, so a caller whose unit
+		// then fails still knows which one failed.
 		private async Task<CandidateOutcome> ClaimCandidateAsync( IDataSession session, string domain, string jobType,
 																bool applyExclusions, IReadOnlyCollection<string> excluded,
+																IReadOnlyCollection<string> excludedSchedules,
 																Caller caller, Action<string> examining )
 		{
 			// The candidate reads are a pre-filter, so their time needs no lock; the decision below is
@@ -395,30 +419,41 @@ namespace Pug.Scheduling
 			// write unit holds the database's write lock, so a peer's whole unit is waited for instead.
 			OccurrenceInfo candidate =
 				await session.GetHeldClaimCandidateAsync(
-								domain, due, caller.Holder, jobType, applyExclusions, excluded, RowLock.SkipLocked )
+								domain, due, caller.Holder, jobType, applyExclusions, excluded, excludedSchedules,
+								RowLock.SkipLocked )
 							.ConfigureAwait( false ) ??
 				await session.GetDueClaimCandidateAsync(
 								domain, due, jobType, DomainSettings.DefaultMaximumInstances, applyExclusions, excluded,
-								RowLock.SkipLocked )
+								excludedSchedules, RowLock.SkipLocked )
 							.ConfigureAwait( false );
 
 			if( candidate is null )
-				return new CandidateOutcome( null, null, false, null );
+				return new CandidateOutcome( null, null, null, CandidateExclusion.None, null );
 
 			examining( candidate.Identifier );
 
 			ScheduleInfo schedule =
 				await session.GetScheduleAsync( candidate.Schedule, RowLock.SkipLocked ).ConfigureAwait( false );
 
+			// The schedule's row is held by another unit, or the schedule was removed: either way no
+			// occurrence of it can be claimed now. So the claim's later attempts leave out the whole
+			// schedule, rather than reading its other due occurrences one by one, each failing the same way
+			// and using an attempt (issue #26). On SQLite nothing is skipped, so null means removed only.
+			//
+			// The claim does not come back to the schedule once its holder's unit ends (user decision,
+			// #26): a domain whose only due work is a schedule whose row another unit holds therefore
+			// answers no job at once, and the worker claims again after its PollInterval. That delay is why
+			// a schedule's misfire threshold must exceed the workers' PollInterval
+			// (SchedulerOptions.MinimumMisfireThreshold).
 			if( schedule is null )
 			{
 				_logger.LogDebug(
-						"Occurrence {Occurrence} of schedule {Schedule} passed over by claimant {Claimant} worker {Worker}: " +
-						"another unit holds the schedule's row (a peer claiming or reporting, or a management write), " +
-						"or the schedule was removed for good.",
-						candidate.Identifier, candidate.Schedule, caller.Claimant, caller.Worker );
+						"Schedule {Schedule} and all its occurrences passed over for the rest of this claim by claimant " +
+						"{Claimant} worker {Worker} (found at occurrence {Occurrence}): another unit holds the schedule's " +
+						"row (a peer claiming or reporting, or a management write), or the schedule was removed for good.",
+						candidate.Schedule, caller.Claimant, caller.Worker, candidate.Identifier );
 
-				return new CandidateOutcome( candidate.Identifier, null, true, null );
+				return new CandidateOutcome( candidate.Identifier, candidate.Schedule, null, CandidateExclusion.Schedule, null );
 			}
 
 			// After the locks: the decision is made on the rows as locked, at the time they were locked.
@@ -464,7 +499,7 @@ namespace Pug.Scheduling
 								schedule.Identifier, candidate.Identifier, next );
 					}
 
-					return new CandidateOutcome( candidate.Identifier, job, true, null );
+					return new CandidateOutcome( candidate.Identifier, schedule.Identifier, job, CandidateExclusion.Occurrence, null );
 				}
 
 				case ClaimAction.Retake:
@@ -476,10 +511,10 @@ namespace Pug.Scheduling
 							caller.Claimant, caller.Worker, candidate.Identifier, schedule.Identifier, candidate.Run );
 
 					return new CandidateOutcome(
-							candidate.Identifier,
+							candidate.Identifier, schedule.Identifier,
 							await StartRunAsync( session, schedule, candidate, decision.RunTrigger, caller, now )
 								.ConfigureAwait( false ),
-							true, null );
+							CandidateExclusion.Occurrence, null );
 
 				case ClaimAction.PutBack:
 					await AbortRunAsync( session, candidate, now ).ConfigureAwait( false );
@@ -495,7 +530,7 @@ namespace Pug.Scheduling
 							candidate.Lease?.ClaimedBy, candidate.Lease?.Expiry, candidate.Run );
 
 					// Not excluded: now PENDING and due, it may be claimed by the next attempt.
-					return new CandidateOutcome( candidate.Identifier, null, false, null );
+					return new CandidateOutcome( candidate.Identifier, schedule.Identifier, null, CandidateExclusion.None, null );
 
 				case ClaimAction.Exhaust:
 				{
@@ -511,7 +546,7 @@ namespace Pug.Scheduling
 							"(its worker crashed or released it); next occurrence {NextOccurrence}.",
 							candidate.Identifier, schedule.Identifier, candidate.Attempt, next );
 
-					return new CandidateOutcome( candidate.Identifier, null, true, null );
+					return new CandidateOutcome( candidate.Identifier, schedule.Identifier, null, CandidateExclusion.Occurrence, null );
 				}
 
 				case ClaimAction.Skip:
@@ -538,7 +573,7 @@ namespace Pug.Scheduling
 							"next occurrence {NextOccurrence}.",
 							candidate.Identifier, candidate.ScheduledFor, schedule.Identifier, next );
 
-					return new CandidateOutcome( candidate.Identifier, null, true, null );
+					return new CandidateOutcome( candidate.Identifier, schedule.Identifier, null, CandidateExclusion.Occurrence, null );
 				}
 
 				case ClaimAction.Finish:
@@ -561,7 +596,7 @@ namespace Pug.Scheduling
 							candidate.Identifier, schedule.Identifier, status, candidate.Run, candidate.Lease?.ClaimedBy,
 							candidate.Status );
 
-					return new CandidateOutcome( candidate.Identifier, null, true, null );
+					return new CandidateOutcome( candidate.Identifier, schedule.Identifier, null, CandidateExclusion.Occurrence, null );
 				}
 
 				case ClaimAction.Inconsistent:
@@ -571,7 +606,7 @@ namespace Pug.Scheduling
 							candidate.Identifier, schedule.Identifier,
 							schedule.State.Deleted is not null ? "deleted" : "paused" );
 
-					return new CandidateOutcome( candidate.Identifier, null, true, null );
+					return new CandidateOutcome( candidate.Identifier, schedule.Identifier, null, CandidateExclusion.Occurrence, null );
 
 				default:
 					_logger.LogDebug(
@@ -580,15 +615,16 @@ namespace Pug.Scheduling
 							"schedule's instance limit reached, or excluded from shared claims.",
 							candidate.Identifier, schedule.Identifier, caller.Claimant, caller.Worker );
 
-					return new CandidateOutcome( candidate.Identifier, null, true, null );
+					return new CandidateOutcome( candidate.Identifier, schedule.Identifier, null, CandidateExclusion.Occurrence, null );
 			}
 		}
 
 		// A candidate that fails to claim is logged and passed over: one broken occurrence must not
 		// keep the rest of the domain's work from being claimed. Its unit rolled back, so it stays as
-		// it was.
+		// it was. Only the occurrence is left out: the failure says nothing about its schedule's others.
 		private async Task<CandidateOutcome> TryClaimCandidateAsync( string domain, string jobType, bool applyExclusions,
-																	IReadOnlyCollection<string> excluded, Caller caller )
+																	IReadOnlyCollection<string> excluded,
+																	IReadOnlyCollection<string> excludedSchedules, Caller caller )
 		{
 			string candidate = null;
 
@@ -596,7 +632,7 @@ namespace Pug.Scheduling
 			{
 				return await InUnitAsync(
 								session => ClaimCandidateAsync(
-										session, domain, jobType, applyExclusions, excluded, caller,
+										session, domain, jobType, applyExclusions, excluded, excludedSchedules, caller,
 										identifier => candidate = identifier ) )
 							.ConfigureAwait( false );
 			}
@@ -608,7 +644,7 @@ namespace Pug.Scheduling
 						"moving to the next candidate.",
 						caller.Claimant, caller.Worker, candidate ?? "(none read)", domain );
 
-				return new CandidateOutcome( candidate, null, true, exception );
+				return new CandidateOutcome( candidate, null, null, CandidateExclusion.Occurrence, exception );
 			}
 		}
 
@@ -624,6 +660,11 @@ namespace Pug.Scheduling
 			// The occurrences later attempts must not read again: claimed, passed over or failed.
 			public readonly List<string> Excluded = new();
 
+			// The schedules whose every occurrence later attempts must not read: their row was found held by
+			// another unit (or the schedule was removed) at an attempt of this claim. Kept across the domains
+			// of a shared claim, as Excluded is.
+			public readonly List<string> ExcludedSchedules = new();
+
 			// The last candidate's failure, rethrown when nothing was handled (see ClaimDueJobAsync).
 			public Exception LastFailure;
 
@@ -633,7 +674,9 @@ namespace Pug.Scheduling
 
 		// Claims in one domain: each attempt is a unit of its own that examines one candidate of the
 		// domain, so a candidate passed over, skipped, put back or failed moves the claim on to the next
-		// instead of returning nothing while other work is due. Returns null once the domain has no
+		// instead of returning nothing while other work is due. A candidate whose schedule's row another
+		// unit holds leaves out its whole schedule, so a schedule with many due occurrences uses one attempt
+		// while it is held, not one per occurrence (issue #26). Returns null once the domain has no
 		// candidate left, or once the claim used its ClaimCandidates attempts; each attempt either
 		// examines a candidate (counted) or finds none (and ends the loop), so it ends.
 		private async Task<ClaimedJob> ClaimInDomainAsync( string domain, string jobType, bool applyExclusions,
@@ -642,7 +685,8 @@ namespace Pug.Scheduling
 			while( progress.Attempts < _options.ClaimCandidates )
 			{
 				CandidateOutcome outcome =
-					await TryClaimCandidateAsync( domain, jobType, applyExclusions, progress.Excluded, caller )
+					await TryClaimCandidateAsync(
+							domain, jobType, applyExclusions, progress.Excluded, progress.ExcludedSchedules, caller )
 						.ConfigureAwait( false );
 
 				if( outcome.Job is not null )
@@ -660,8 +704,10 @@ namespace Pug.Scheduling
 				if( outcome.Candidate is null )
 					return null;
 
-				if( outcome.Exclude )
+				if( outcome.Exclude == CandidateExclusion.Occurrence )
 					progress.Excluded.Add( outcome.Candidate );
+				else if( outcome.Exclude == CandidateExclusion.Schedule )
+					progress.ExcludedSchedules.Add( outcome.CandidateSchedule );
 			}
 
 			return null;

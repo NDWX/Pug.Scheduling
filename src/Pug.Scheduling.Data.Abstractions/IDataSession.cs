@@ -139,21 +139,25 @@ namespace Pug.Scheduling.Data.Abstractions
 
 		// One running occurrence (IN_PROGRESS, PAUSING or CANCELLING) of the domain (of jobType, when
 		// not null) that holder holds or whose lease lapsed at now, the held one first, then the oldest
-		// expiry; none of excluded. With applyExclusions, a lapsed one a DomainExclusion covers is left
-		// out (see GetHeldClaimDomainsAsync); one holder holds never is.
+		// expiry; none of the occurrences in excluded, and no occurrence of the schedules in
+		// excludedSchedules (both lists of identifiers, either may be empty). With applyExclusions, a
+		// lapsed one a DomainExclusion covers is left out (see GetHeldClaimDomainsAsync); one holder holds
+		// never is.
 		// Null when there is none - or when every such row is held by another unit, with
 		// RowLock.SkipLocked. rowLock holds the returned row's lock until the unit ends.
 		Task<OccurrenceInfo?> GetHeldClaimCandidateAsync( string domain, DateTime now, string holder, string? jobType,
 														bool applyExclusions, IReadOnlyCollection<string> excluded,
-														RowLock rowLock );
+														IReadOnlyCollection<string> excludedSchedules, RowLock rowLock );
 
 		// One PENDING occurrence of the domain (of jobType, when not null) due at now, below its instance
 		// limit (see GetHeldClaimDomainsAsync, defaultMaximumInstances included), the oldest due time first;
-		// none of excluded and, with applyExclusions, none a DomainExclusion covers. Null, and rowLock, as
-		// for GetHeldClaimCandidateAsync.
+		// none of the occurrences in excluded, no occurrence of the schedules in excludedSchedules and,
+		// with applyExclusions, none a DomainExclusion covers. Null, and rowLock, as for
+		// GetHeldClaimCandidateAsync.
 		Task<OccurrenceInfo?> GetDueClaimCandidateAsync( string domain, DateTime now, string? jobType,
 														int defaultMaximumInstances, bool applyExclusions,
-														IReadOnlyCollection<string> excluded, RowLock rowLock );
+														IReadOnlyCollection<string> excluded,
+														IReadOnlyCollection<string> excludedSchedules, RowLock rowLock );
 
 		// Writes the occurrence's changeable columns as given: status, due time, attempt, run, lease
 		// (holder and expiry), claim time, last report (result and outcome) and end time.

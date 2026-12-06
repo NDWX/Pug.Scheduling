@@ -28,7 +28,9 @@ namespace Pug.Scheduling.Abstractions
 		// before it reports that no work is due. A candidate is passed over when a peer holds its
 		// schedule, when it no longer qualifies once locked, when it is skipped by its misfire policy,
 		// put back after a lapsed lease, or fails to claim; the claim then moves on to the next
-		// instead of coming back empty while other work is due.
+		// instead of coming back empty while other work is due. When a peer holds the candidate's
+		// schedule, the claim passes over every occurrence of that schedule at once, so a held schedule
+		// uses one of these examinations however many due occurrences it has (issue #26).
 		public int ClaimCandidates { get; init; } = 10;
 	}
 }
