@@ -182,7 +182,7 @@ They follow the same rules as due schedules: a dedicated claim takes them only f
 
 ## 13. Related work
 
-- **Issue #26** (claims return no job while due schedules remain): this design covers contention between tenants and the "try the next domain" fallback. Issue #26 keeps the `for update skip locked` read of the candidates within a domain.
+- **Issue #26** (claims return no job while due schedules remain): this design covers contention between tenants and the "try the next domain" fallback. Issue #26 keeps the `for update skip locked` read of the candidates within a domain. (Amended by issue #26, `docs/DECISIONS.md` D34: the skipping candidate read joins the occurrence to its schedule and locks both rows, `for update of o, s skip locked`, leaving out a candidate when either is held; a domain's last resort is one read that waits for the schedule's row alone, `for update of s`.)
 - **The occurrence design** (`docs/design/occurrences.md`, issue #53): occurrences become rows, so the claim reads the `occurrence` table, and the domain filter, exclusions, grants and rotation apply to it, with an index on `(domain, status, dueAt)`. That work comes first, and this design (issue #54) builds on it.
 - **Issue #52** (keeping owed work across a disable): independent of this design.
 

@@ -65,9 +65,9 @@ Console.WriteLine(
 		"| version | variant | N | claims/s | p50 / p95 claim ms | empty claims before the last | empties at all | " +
 		"largest unclaimed at an empty claim / bound N − 1 | " +
 		"largest schedules with unclaimed work at an empty claim / bound N − 1 | first empty claim at % of the run | " +
-		"held-schedule pass-overs | no-longer-qualifies pass-overs | last small domain first served at claim | " +
-		"claims of the left-out domain |" );
-Console.WriteLine( "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|" );
+		"held-schedule pass-overs | last-resort reads | no-longer-qualifies pass-overs | claim errors (deadlocks) | " +
+		"last small domain first served at claim | claims of the left-out domain |" );
+Console.WriteLine( "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|" );
 
 foreach( string variant in variants )
 	foreach( int n in coordinatorCounts )
@@ -87,7 +87,8 @@ foreach( string variant in variants )
 				$"| {version} | {variant} | {n} | {median.ClaimsPerSecond:F0} | {median.P50:F1} / {median.P95:F1} | " +
 				$"{median.EmptyBeforeLast} | {median.EmptyTotal} | {median.LargestUnclaimedAtEmpty} / {n - 1} | " +
 				$"{median.LargestSchedulesAtEmpty} / {n - 1} | " +
-				$"{Shown( median.FirstEmptyPercent, "F1" )} | {median.HeldSchedulePassOvers} | {median.NoLongerQualifies} | " +
+				$"{Shown( median.FirstEmptyPercent, "F1" )} | {median.HeldSchedulePassOvers} | {median.LastResortReads} | " +
+				$"{median.NoLongerQualifies} | {median.ClaimErrors} ({median.Deadlocks}) | " +
 				$"{Shown( median.LastSmallFirstServed, "F0" )} | {Shown( median.LeftOutClaims, "F0" )} |" );
 	}
 
@@ -236,8 +237,9 @@ static async Task<Result> RunAsync( PostgreSqlContainer container, string varian
 	// Of the empty claims that returned while claimable work remained: the most occurrences still
 	// unclaimed when one returned, the most schedules with an unclaimed occurrence then, and when the
 	// first one returned (ticks of the elapsed stopwatch; long.MaxValue while there was none). A claim
-	// passes over a whole schedule whose row a peer holds (issue #26), so with several occurrences per
-	// schedule (clustered) the schedules, not the occurrences, are what N - 1 peers can hold at once.
+	// skips every occurrence of a schedule whose row a peer holds (issue #26), so with several
+	// occurrences per schedule (clustered) the schedules, not the occurrences, are what N - 1 peers can
+	// hold at once.
 	int largestUnclaimedAtEmpty = 0;
 	int largestSchedulesAtEmpty = 0;
 	long firstEmptyTicks = long.MaxValue;
@@ -269,7 +271,21 @@ static async Task<Result> RunAsync( PostgreSqlContainer container, string varian
 						{
 							int number = Interlocked.Increment( ref worker );
 							long before = Stopwatch.GetTimestamp();
-							ClaimedJob job = await coordinator.ClaimDueJobAsync( "measure", number, null, claimDomain );
+							ClaimedJob job;
+
+							// A claim that throws (every candidate it examined failed) is taken as empty, so the
+							// run goes on. It is not counted here: the coordinator logged each of those failures
+							// at Error with its exception, which the logger counted (a deadlock among them fails
+							// the run below).
+							try
+							{
+								job = await coordinator.ClaimDueJobAsync( "measure", number, null, claimDomain );
+							}
+							catch( Exception )
+							{
+								job = null;
+							}
+
 							latencies.Add( Stopwatch.GetElapsedTime( before ).TotalMilliseconds );
 
 							if( job is null )
@@ -380,14 +396,20 @@ static async Task<Result> RunAsync( PostgreSqlContainer container, string varian
 	if( claimed != total )
 		Console.Error.WriteLine( $"!! {variant} N={n}: claimed {claimed} of {total}" );
 
+	// Every unit locks the schedule's row before an occurrence's (issue #26), so a deadlock is a defect.
+	if( logger.Deadlocks > 0 )
+		Console.Error.WriteLine( $"!! {variant} N={n}: {logger.Deadlocks} deadlock(s) (40P01): the run FAILS" );
+
 	return new Result(
 			claimed / seconds, Percentile( sorted, 0.50 ), Percentile( sorted, 0.95 ), emptyBeforeLast, emptyTotal,
-			largestUnclaimedAtEmpty, largestSchedulesAtEmpty, firstEmptyPercent, logger.HeldSchedulePassOvers, logger.NoLongerQualifies,
+			largestUnclaimedAtEmpty, largestSchedulesAtEmpty, firstEmptyPercent, logger.HeldSchedulePassOvers,
+			logger.LastResortReads, logger.NoLongerQualifies, logger.ClaimErrors, logger.Deadlocks,
 			lastSmallFirstServed, singleDomain ? -1 : leftOutClaims );
 }
 
-// CLAIM_CANDIDATES overrides ExecutionCoordinatorOptions.ClaimCandidates, the most candidate
-// occurrences one claim examines (10 by default).
+// CLAIM_CANDIDATES overrides ExecutionCoordinatorOptions.ClaimCandidates (10 by default): the most
+// tries one claim makes (failed or inconsistent candidates, and windows of domains read after the
+// first) before it answers no job, and the size of a shared claim's window of domains.
 static int ClaimCandidates() =>
 	Environment.GetEnvironmentVariable( "CLAIM_CANDIDATES" ) is { } value ? int.Parse( value ) : new ExecutionCoordinatorOptions().ClaimCandidates;
 
@@ -468,32 +490,69 @@ sealed class Ids( string prefix ) : IdentifierGenerator
 	public string GetNext() => $"{prefix}-{Interlocked.Increment( ref _next ):D7}-{Guid.NewGuid():N}";
 }
 
-// Counts the coordinator's pass-overs by their message template ({OriginalFormat}), without formatting
-// any entry. A template is matched by a phrase it contains, which the templates of develop 06f1f25 and
-// of issue #26's change share, so the harness counts the same events on both:
-// - held-schedule pass-overs: a candidate whose schedule's row another unit held (or whose schedule was
-//   removed), "another unit holds the schedule's row";
+// Counts the coordinator's log entries by their message template ({OriginalFormat}), without
+// formatting any entry. A template is matched by a phrase it contains, so the harness counts the same
+// events on develop 06f1f25, on #60's first version (3e6e3d1) and on the current branch:
+// - held-schedule pass-overs: a candidate whose schedule's row another unit held, "another unit holds
+//   the schedule's row". Since issue #26's rework the candidate reads skip such a schedule before it
+//   becomes a candidate, so the current branch never logs this and the column reads 0 by construction;
+//   it stays for the comparison with the earlier builds.
+// - last-resort reads: a claim's one waiting read in a domain, "last resort in domain" (current branch
+//   only). It waits only if a schedule row it reaches is held.
 // - no-longer-qualifies pass-overs: a candidate ClaimRules.Decide passed over, "no longer qualifies".
+// - claim errors: entries at Error or above that carry an exception (a candidate that failed to claim;
+//   a claim that throws has logged each of its failures so); deadlocks: those whose exception is, or
+//   wraps, a Postgres deadlock (40P01).
 // Every coordinator of a run logs to one instance from many threads, hence the interlocked counts.
 sealed class CountingLogger : ILogger<ExecutionCoordinator>
 {
 	private const string HeldSchedulePhrase = "another unit holds the schedule's row";
+	private const string LastResortPhrase = "last resort in domain";
 	private const string NoLongerQualifiesPhrase = "no longer qualifies";
 
 	private int _heldSchedulePassOvers;
+	private int _lastResortReads;
 	private int _noLongerQualifies;
+	private int _claimErrors;
+	private int _deadlocks;
 
 	public int HeldSchedulePassOvers => Volatile.Read( ref _heldSchedulePassOvers );
+	public int LastResortReads => Volatile.Read( ref _lastResortReads );
 	public int NoLongerQualifies => Volatile.Read( ref _noLongerQualifies );
+	public int ClaimErrors => Volatile.Read( ref _claimErrors );
+	public int Deadlocks => Volatile.Read( ref _deadlocks );
 
 	public IDisposable BeginScope<TState>( TState state ) where TState : notnull => null;
 
 	// Every level, so the Debug pass-overs reach Log.
 	public bool IsEnabled( LogLevel logLevel ) => true;
 
+	// A claim failure: an Error entry's exception.
+	private void CountFailure( Exception exception )
+	{
+		Interlocked.Increment( ref _claimErrors );
+
+		for( Exception cause = exception; cause is not null; cause = cause.InnerException )
+			if( cause is PostgresException { SqlState: PostgresErrorCodes.DeadlockDetected } )
+			{
+				Interlocked.Increment( ref _deadlocks );
+
+				return;
+			}
+	}
+
 	public void Log<TState>( LogLevel logLevel, EventId eventId, TState state, Exception exception,
 							Func<TState, Exception, string> formatter )
 	{
+		// A candidate that failed to claim is logged at Error with its exception; the Errors without one
+		// (a missing grant in the ungranted variant) are no claim failures.
+		if( logLevel >= LogLevel.Error && exception is not null )
+		{
+			CountFailure( exception );
+
+			return;
+		}
+
 		if( state is not IReadOnlyList<KeyValuePair<string, object>> values )
 			return;
 
@@ -504,6 +563,8 @@ sealed class CountingLogger : ILogger<ExecutionCoordinator>
 
 			if( template.Contains( HeldSchedulePhrase, StringComparison.Ordinal ) )
 				Interlocked.Increment( ref _heldSchedulePassOvers );
+			else if( template.Contains( LastResortPhrase, StringComparison.Ordinal ) )
+				Interlocked.Increment( ref _lastResortReads );
 			else if( template.Contains( NoLongerQualifiesPhrase, StringComparison.Ordinal ) )
 				Interlocked.Increment( ref _noLongerQualifies );
 
@@ -515,7 +576,8 @@ sealed class CountingLogger : ILogger<ExecutionCoordinator>
 // One run's figures. A negative FirstEmptyPercent, LastSmallFirstServed or LeftOutClaims means "not
 // applicable" (see RunAsync).
 sealed record Result( double ClaimsPerSecond, double P50, double P95, int EmptyBeforeLast, int EmptyTotal,
-					int LargestUnclaimedAtEmpty, int LargestSchedulesAtEmpty, double FirstEmptyPercent, int HeldSchedulePassOvers, int NoLongerQualifies,
+					int LargestUnclaimedAtEmpty, int LargestSchedulesAtEmpty, double FirstEmptyPercent, int HeldSchedulePassOvers,
+					int LastResortReads, int NoLongerQualifies, int ClaimErrors, int Deadlocks,
 					int LastSmallFirstServed, int LeftOutClaims )
 {
 	public static Result Median( List<Result> results )
@@ -526,7 +588,8 @@ sealed record Result( double ClaimsPerSecond, double P50, double P95, int EmptyB
 				Middle( r => r.ClaimsPerSecond ), Middle( r => r.P50 ), Middle( r => r.P95 ), Middle( r => r.EmptyBeforeLast ),
 				Middle( r => r.EmptyTotal ), Middle( r => r.LargestUnclaimedAtEmpty ), Middle( r => r.LargestSchedulesAtEmpty ),
 				Middle( r => r.FirstEmptyPercent ),
-				Middle( r => r.HeldSchedulePassOvers ), Middle( r => r.NoLongerQualifies ), Middle( r => r.LastSmallFirstServed ),
+				Middle( r => r.HeldSchedulePassOvers ), Middle( r => r.LastResortReads ), Middle( r => r.NoLongerQualifies ),
+				Middle( r => r.ClaimErrors ), Middle( r => r.Deadlocks ), Middle( r => r.LastSmallFirstServed ),
 				Middle( r => r.LeftOutClaims ) );
 	}
 }

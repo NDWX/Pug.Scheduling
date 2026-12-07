@@ -26,6 +26,14 @@ public interface IScheduleDatabaseFixture
 	Task<int> ExecuteSqlAsync( string sql, object? parameters = null );
 
 	/// <summary>
+	/// Waits until some unit of work on this database is waiting for a row lock, which proves that a
+	/// transition under test waits rather than merely runs slowly. Returns true once seen; throws when
+	/// <paramref name="bound"/> passes first. Only a store with row locks can show it: on SQLite, whose
+	/// write unit holds the whole database's write lock instead, it returns false at once.
+	/// </summary>
+	Task<bool> WaitUntilAUnitWaitsForALockAsync( TimeSpan bound );
+
+	/// <summary>
 	/// The database's current UTC time as the store's own clock reads it: a
 	/// <see cref="DatabaseClock"/> in a read unit of work.
 	/// </summary>

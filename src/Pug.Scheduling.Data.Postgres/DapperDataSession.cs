@@ -17,12 +17,15 @@ namespace Pug.Scheduling.Data.Postgres
 		// cannot be overtaken by a concurrent writer under READ COMMITTED. 'for update' waits for a
 		// concurrent holder and then reads the row as it committed; 'skip locked' returns no row
 		// instead of waiting, so a held row reads like a missing one.
-		protected override string LockingReadClause( RowLock rowLock ) =>
+		// With of, only the named tables' rows of a join are locked ('for update of o, s'); a locked row
+		// that changed after the statement began is read again as committed (and the statement's conditions
+		// checked again), while the other tables' rows stay as first read.
+		protected override string LockingReadClause( RowLock rowLock, string? of = null ) =>
 			rowLock switch
 			{
 				RowLock.None => string.Empty,
-				RowLock.Wait => "for update",
-				RowLock.SkipLocked => "for update skip locked",
+				RowLock.Wait => of is null ? "for update" : $"for update of {of}",
+				RowLock.SkipLocked => of is null ? "for update skip locked" : $"for update of {of} skip locked",
 				_ => throw new ArgumentOutOfRangeException( nameof(rowLock), rowLock, null )
 			};
 

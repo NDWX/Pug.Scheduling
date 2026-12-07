@@ -185,6 +185,17 @@ give each script group its own `RunGroupOrder` to keep that order. The schema is
 occurrences became rows (#53); a database created by the earlier scripts must be dropped and
 recreated.
 
+**Claim limits.** `ExecutionCoordinatorOptions` (passed to `AddScheduling`) bounds each claim.
+`ClaimCandidates` (10) is the most tries a claim makes before it answers no job: candidates whose
+unit failed or that showed a defect (a PENDING occurrence of a paused or deleted schedule), plus
+windows of domains a shared claim reads after its first; contention (a candidate a
+peer took, a domain that came up empty, the claim's one waiting read per domain) costs no try. It is
+also the size of a shared claim's window of domains. `MaximumMisfireSkipsPerSchedule` (5) and
+`MaximumMisfireSkipsPerClaim` (15) bound the misfire SKIPs one claim makes, for one schedule and in
+all: at either limit the claim leaves the next late occurrence for a later claim and ends its turn in
+the domain, so a shared claim goes on to its next domain and a dedicated claim answers no job. Each is
+at least 1, or the coordinator throws `ArgumentException` when first resolved.
+
 **Clock.** `AddScheduling` registers `DatabaseClock` as `ISchedulingClock`: every time the facades
 decide on or record (due-ness, lease expiry, run and audit timestamps) is the database's
 (`clock_timestamp()` on Postgres; on SQLite, the host's own clock, so a SQLite store is single-host).
@@ -223,9 +234,10 @@ least 5 s and at most `TimerBounds.Maximum`; a backoff is not negative. A `Misfi
 must be at least `SchedulerOptions.MinimumMisfireThreshold` (default 15 s, whole seconds, not
 negative): a threshold shorter than a claim takes to arrive would turn every claim into a misfire
 and, under `SKIP`, skip nearly every occurrence. A claim can also come back empty while work is due:
-at that instant, every remaining occurrence, or the row of every schedule with work left, is taken by
-other workers' claims, and the coordinator does not wait for them. The worker then claims again only
-after its `PollInterval` (10 s by default), so an occurrence can start about one `PollInterval` late.
+at that instant, the row of every schedule with work left is held by other workers' claims, so the
+claim passes those schedules over, waits once for one of them, and finds its occurrence taken. The
+worker then claims again only after its `PollInterval` (10 s by default), so an occurrence can start
+about one `PollInterval` late.
 A schedule's misfire threshold, and therefore `SchedulerOptions.MinimumMisfireThreshold`, must stay
 larger than the workers' `PollInterval`. A host that raises `PollInterval` must raise the minimum
 with it; otherwise such late claims become misfires, which `SKIP` skips. The `Scheduler` constructor

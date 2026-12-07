@@ -18,15 +18,28 @@ namespace Pug.Scheduling
 	// The execution lease lives on the occurrence row (its current run, holder and expiry), so the
 	// occurrence's lock is what makes a claim exclusive. The store decides nothing.
 	//
-	// Lock order: a transition that waits for locks takes the schedule's row before any of its
-	// occurrences' rows (release and report), or only an occurrence's row (renewal). The claim waits
-	// for nothing: it locks its candidate occurrence and then the schedule with 'skip locked', and
-	// passes the candidate over when either is held. So no two transitions can wait on each other in a
-	// cycle. When the schedule's row is the one held, the claim passes over the whole schedule for the
-	// rest of the claim, since none of its occurrences can be claimed while another unit holds that row
-	// (issue #26). Every status change and every occurrence insert holds the schedule's lock, which is
-	// what makes a decision on the schedule's other occurrences (the instance limit, the chain's one
-	// head) safe without locking them. The domain's settings (the instance limit) are a plain read.
+	// Lock order (issue #26). Every unit that WAITS for a row lock takes the schedule's row before any of
+	// its occurrences' rows (release, report, the Scheduler's management actions, retention, the claim's
+	// last resort), or waits only for an occurrence's row while holding no schedule row (renewal). So no
+	// unit holds an occurrence's row while it waits for a schedule's row. The claim's two kinds of
+	// candidate read keep to that:
+	// - The skipping read (its pick) locks the candidate occurrence's row and its schedule's row, both
+	//   with 'skip locked', and leaves out a candidate when another unit holds either; so concurrent
+	//   claims land on different schedules rather than queuing behind the oldest candidate's holder (the
+	//   convoy of issue #14, D23). It never waits, and nothing the claim's unit does afterwards waits
+	//   either (it locks again only the two rows it already holds, then writes), so the unit cannot be
+	//   part of a cycle, whatever order the database takes the two locks in. It can keep the locks it
+	//   took on both rows of a candidate it then left out (its occurrence and its schedule: a peer's
+	//   commit can make a row it had locked fail the read's conditions) until the unit ends; since the
+	//   unit never waits afterwards, that only delays other units wanting those rows, and makes no cycle.
+	// - The waiting read (its last resort in a domain, ClaimInDomainAsync) runs in a unit of its own
+	//   that holds nothing yet, locks and waits for the schedule's row only, then locks the occurrence.
+	//   That last lock can wait only for a unit holding the occurrence without its schedule: a renewal,
+	//   or a skipping read's leftover lock, neither of which waits for anything.
+	// So no two units can wait on each other in a cycle. Every status change and every occurrence
+	// insert holds the schedule's lock, which is what makes a decision on the schedule's other
+	// occurrences (the instance limit, the chain's one head) safe without locking them. The domain's
+	// settings (the instance limit) are a plain read.
 	//
 	// Every transition reads "now" from the ISchedulingClock inside its unit, after the row lock
 	// is held: a wait for a peer's lock must not leave it stale. With the default DatabaseClock all
@@ -133,6 +146,9 @@ namespace Pug.Scheduling
 
 			if( _options.ClaimCandidates < 1 )
 				throw new ArgumentException( "At least one claim candidate is required.", nameof(options) );
+
+			if( _options.MaximumMisfireSkipsPerSchedule < 1 || _options.MaximumMisfireSkipsPerClaim < 1 )
+				throw new ArgumentException( "The misfire SKIP limits must each be at least 1.", nameof(options) );
 
 			// Every claim hands this to its worker as ClaimDuration, which the worker times its claim by
 			// and waits on, so it must be long enough to renew within and short enough for a timer.
@@ -309,30 +325,17 @@ namespace Pug.Scheduling
 
 		// == Claim ==
 
-		// What the later attempts of one claim (its ClaimCandidates attempts, each examining one candidate
-		// occurrence) must leave out after an attempt: nothing, the candidate occurrence alone, or every
-		// occurrence of the candidate's schedule.
-		private enum CandidateExclusion
-		{
-			// Nothing: the candidate was put back, PENDING and due again, or no candidate was read.
-			None,
-
-			// The candidate occurrence alone: claimed, passed over by ClaimRules.Decide, settled, or failed. A
-			// pass-over by ClaimRules.Decide may concern this occurrence only (a live peer's lease on one
-			// occurrence of a multi-instance schedule, say), so the schedule's other occurrences stay candidates.
-			Occurrence,
-
-			// Every occurrence of the candidate's schedule: another unit holds the schedule's row (or the
-			// schedule was removed), so this claim can claim none of them (issue #26).
-			Schedule
-		}
-
-		// What one attempt of a claim came to. Candidate is the occurrence it examined, null when the
-		// domain had none left (or the attempt failed before reading one); CandidateSchedule is that
-		// occurrence's schedule, null when no candidate was read or the attempt failed. Exclude says what
-		// the later attempts of the same claim must not read again.
-		private readonly record struct CandidateOutcome( string Candidate, string CandidateSchedule, ClaimedJob Job,
-														CandidateExclusion Exclude, Exception Failure );
+		// What one unit of a claim (a candidate read, and what the claim then did with the candidate) came
+		// to. Candidate is the occurrence it examined, null when the domain had none left (or the unit
+		// failed before reading one). Exclude: the claim's later reads must not return the candidate again.
+		// CountsAsTry: the candidate showed a defect (a PENDING occurrence of a paused or deleted schedule,
+		// ClaimAction.Inconsistent), which uses one of the claim's tries like a failure. SkippedSchedule:
+		// the schedule whose occurrence the unit skipped as a misfire (a SKIPPED run inserted), null
+		// otherwise. SkipLimitReached: the candidate was to be skipped, but the claim had reached one of its
+		// SKIP limits, so the unit wrote nothing and the claim's turn in the domain ends.
+		private readonly record struct CandidateOutcome( string Candidate, ClaimedJob Job, bool Exclude, Exception Failure,
+														string SkippedSchedule = null, bool SkipLimitReached = false,
+														bool CountsAsTry = false );
 
 		// Both a claim and a re-take hand out a fresh lease of LeaseDuration, which is the
 		// ClaimDuration the worker times its claim by; a renewal restarts the same duration.
@@ -393,68 +396,121 @@ namespace Pug.Scheduling
 			return ToClaimedJob( schedule, claimed, trigger );
 		}
 
-		// One attempt of a claim, in one write unit: lock a candidate occurrence of the domain and its
-		// schedule, decide (ClaimRules.Decide), and write. applyExclusions is true for a shared claim,
-		// which leaves work a DomainExclusion covers to the domain's dedicated claims. excluded and
-		// excludedSchedules are the occurrences and the schedules that the claim's earlier attempts left
-		// out. examining receives the candidate's identifier as soon as it is read, so a caller whose unit
-		// then fails still knows which one failed.
+		// What a claim's units came to so far, across the domains it tried. One instance per claim, used
+		// by one claim's sequential steps only; the units read it, never change it.
+		private sealed class ClaimProgress
+		{
+			// The claim's tries, at most ClaimCandidates: candidates whose unit failed, candidates that showed
+			// a defect (ClaimAction.Inconsistent), and, for a shared claim, windows of domains read after the
+			// first (user decision, #26). Contention is not counted (a skipping read that found nothing, the
+			// last-resort read, a candidate ClaimRules.Decide passed over), nor are settles (an occurrence
+			// exhausted, finished or put back), nor misfire SKIPs, which their own limits bound (Skips). The
+			// data bounds those (see ClaimInDomainAsync); the tries bound faults.
+			public int Tries;
+
+			// The occurrences the claim's later reads must not return again: claimed, passed over or failed.
+			public readonly List<string> Excluded = new();
+
+			// The misfire SKIPs this claim made (SKIPPED runs inserted), in all and per schedule, against
+			// ExecutionCoordinatorOptions.MaximumMisfireSkipsPerClaim and MaximumMisfireSkipsPerSchedule.
+			public int Skips;
+			public readonly Dictionary<string, int> SkipsBySchedule = new();
+
+			// The last candidate's failure, rethrown when nothing was handled (see ClaimDueJobAsync).
+			public Exception LastFailure;
+
+			// Whether any examined candidate was handled (passed over, put back, skipped…) rather than failed.
+			public bool AnyCandidateHandled;
+		}
+
+		// One unit of a claim, a write unit: read and lock a candidate of the domain, decide
+		// (ClaimRules.Decide), and write. applyExclusions is true for a shared claim, which leaves work a
+		// DomainExclusion covers to the domain's dedicated claims. progress is read only: the occurrences
+		// the claim's earlier units left out, and the claim's misfire SKIPs so far, against its SKIP limits.
+		// candidateLock is how the candidate read locks rows: RowLock.SkipLocked for the claim's pick (the
+		// occurrence's row and its schedule's row, leaving out a candidate when either is held),
+		// RowLock.Wait for its last resort in the domain (the schedule's row only, waiting for it; see
+		// ClaimInDomainAsync). examining receives the candidate's identifier as soon as it is read, so a
+		// caller whose unit then fails still knows which one failed.
 		private async Task<CandidateOutcome> ClaimCandidateAsync( IDataSession session, string domain, string jobType,
-																bool applyExclusions, IReadOnlyCollection<string> excluded,
-																IReadOnlyCollection<string> excludedSchedules,
-																Caller caller, Action<string> examining )
+																bool applyExclusions, ClaimProgress progress,
+																RowLock candidateLock, Caller caller,
+																Action<string> examining )
 		{
 			// The candidate reads are a pre-filter, so their time needs no lock; the decision below is
 			// made at a time read again after the locks.
 			DateTime due = await _clock.GetUtcNowAsync( session ).ConfigureAwait( false );
 
-			// The two locking reads that skip instead of waiting (#14, #26), like the schedule's lock
-			// below; every other transition waits. Concurrent claims run the same reads, so each one
-			// skips the rows a peer has locked and lands on a different occurrence. Passing over a held
-			// row is safe for a claim alone: nothing is decided on it, and an occurrence still due after
-			// its holder commits is claimed at a later attempt or poll. Within the domain the held
-			// candidates are read first: the worker's own claim is re-taken at once, and a lapsed one is
-			// put back, due now, so it is then claimed in due-time order like any PENDING occurrence
-			// (behind work due before it; user decision). SQLite skips nothing: its
-			// write unit holds the database's write lock, so a peer's whole unit is waited for instead.
+			// The candidate reads lock rows as candidateLock says (see the class comment). With
+			// RowLock.SkipLocked (#14, #26, D23) they lock the candidate occurrence and its schedule, and leave
+			// out every occurrence whose own row or schedule row another unit holds (a peer's claim, renewal or
+			// report, a management write, retention), so concurrent claims land on different schedules
+			// instead of queuing, and a held schedule costs the claim no try however many due occurrences it
+			// has. Passing over a held row is safe for a claim alone: nothing is decided on it, and an
+			// occurrence still due after its holder commits is claimed by a later read or poll. With
+			// RowLock.Wait (the last resort) they lock and wait for the schedule's row only. Within the
+			// domain the held candidates are read first: the worker's own claim is re-taken at once, and a
+			// lapsed one is put back, due now, so it is then claimed in due-time order like any PENDING
+			// occurrence (behind work due before it; user decision). SQLite takes no row lock: its write unit
+			// holds the database's write lock, so a peer's whole unit is waited for instead.
 			OccurrenceInfo candidate =
 				await session.GetHeldClaimCandidateAsync(
-								domain, due, caller.Holder, jobType, applyExclusions, excluded, excludedSchedules,
-								RowLock.SkipLocked )
+								domain, due, caller.Holder, jobType, applyExclusions, progress.Excluded, candidateLock )
 							.ConfigureAwait( false ) ??
 				await session.GetDueClaimCandidateAsync(
-								domain, due, jobType, DomainSettings.DefaultMaximumInstances, applyExclusions, excluded,
-								excludedSchedules, RowLock.SkipLocked )
+								domain, due, jobType, DomainSettings.DefaultMaximumInstances, applyExclusions,
+								progress.Excluded, candidateLock )
 							.ConfigureAwait( false );
 
 			if( candidate is null )
-				return new CandidateOutcome( null, null, null, CandidateExclusion.None, null );
+				return new CandidateOutcome( null, null, false, null );
 
 			examining( candidate.Identifier );
 
+			// The unit already holds the schedule's row (the candidate read locked it), so this returns at
+			// once. After a skipping read the occurrence is used as the read returned it: the read locked it
+			// too, and Postgres returns a locked row as committed (rechecked against the read's conditions);
+			// on SQLite the write unit has held the database's write lock since before the read. After the
+			// waiting read (the last resort) the candidate was returned as first read, before the wait, and
+			// may be stale: a peer may have claimed it meanwhile. So only then is it read again, under its own
+			// lock, which can wait only for a unit holding the occurrence without its schedule (a renewal, or
+			// a skipping read's leftover lock), which waits for nothing, so the wait cannot be part of a cycle.
+			// The decision below is made on a current row either way.
 			ScheduleInfo schedule =
-				await session.GetScheduleAsync( candidate.Schedule, RowLock.SkipLocked ).ConfigureAwait( false );
+				await session.GetScheduleAsync( candidate.Schedule, RowLock.Wait ).ConfigureAwait( false );
+			OccurrenceInfo locked =
+				schedule is null ? null
+				: candidateLock == RowLock.Wait
+					? await session.GetOccurrenceAsync( candidate.Identifier, RowLock.Wait ).ConfigureAwait( false )
+					: candidate;
 
-			// The schedule's row is held by another unit, or the schedule was removed: either way no
-			// occurrence of it can be claimed now. So the claim's later attempts leave out the whole
-			// schedule, rather than reading its other due occurrences one by one, each failing the same way
-			// and using an attempt (issue #26). On SQLite nothing is skipped, so null means removed only.
-			//
-			// The claim does not come back to the schedule once its holder's unit ends (user decision,
-			// #26): a domain whose only due work is a schedule whose row another unit holds therefore
-			// answers no job at once, and the worker claims again after its PollInterval. That delay is why
-			// a schedule's misfire threshold must exceed the workers' PollInterval
-			// (SchedulerOptions.MinimumMisfireThreshold).
+			// The schedule cannot be missing: the candidate read joined it and locked it, and a schedule
+			// removed for good (retention) is removed while its row is held, so a read that waited for that
+			// row finds it gone and returns another candidate, or none. Passed over, as a defect, if it is.
 			if( schedule is null )
 			{
-				_logger.LogDebug(
-						"Schedule {Schedule} and all its occurrences passed over for the rest of this claim by claimant " +
-						"{Claimant} worker {Worker} (found at occurrence {Occurrence}): another unit holds the schedule's " +
-						"row (a peer claiming or reporting, or a management write), or the schedule was removed for good.",
-						candidate.Schedule, caller.Claimant, caller.Worker, candidate.Identifier );
+				_logger.LogWarning(
+						"Occurrence {Occurrence} passed over by claimant {Claimant} worker {Worker}: its schedule " +
+						"{Schedule} was missing once locked.",
+						candidate.Identifier, caller.Claimant, caller.Worker, candidate.Schedule );
 
-				return new CandidateOutcome( candidate.Identifier, candidate.Schedule, null, CandidateExclusion.Schedule, null );
+				return new CandidateOutcome( candidate.Identifier, null, true, null );
 			}
+
+			// The occurrence can be missing after the waiting read only: a recurrence change (or retention)
+			// deleted it while the claim waited for its schedule's row, and the waiting read returned it as
+			// first read. That is a normal race, so it is logged at Debug, and passed over.
+			if( locked is null )
+			{
+				_logger.LogDebug(
+						"Occurrence {Occurrence} of schedule {Schedule} passed over by claimant {Claimant} worker {Worker}: " +
+						"it was deleted while the claim waited for the schedule's row.",
+						candidate.Identifier, candidate.Schedule, caller.Claimant, caller.Worker );
+
+				return new CandidateOutcome( candidate.Identifier, null, true, null );
+			}
+
+			candidate = locked;
 
 			// After the locks: the decision is made on the rows as locked, at the time they were locked.
 			DateTime now = await _clock.GetUtcNowAsync( session ).ConfigureAwait( false );
@@ -499,7 +555,7 @@ namespace Pug.Scheduling
 								schedule.Identifier, candidate.Identifier, next );
 					}
 
-					return new CandidateOutcome( candidate.Identifier, schedule.Identifier, job, CandidateExclusion.Occurrence, null );
+					return new CandidateOutcome( candidate.Identifier, job, true, null );
 				}
 
 				case ClaimAction.Retake:
@@ -511,10 +567,10 @@ namespace Pug.Scheduling
 							caller.Claimant, caller.Worker, candidate.Identifier, schedule.Identifier, candidate.Run );
 
 					return new CandidateOutcome(
-							candidate.Identifier, schedule.Identifier,
+							candidate.Identifier,
 							await StartRunAsync( session, schedule, candidate, decision.RunTrigger, caller, now )
 								.ConfigureAwait( false ),
-							CandidateExclusion.Occurrence, null );
+							true, null );
 
 				case ClaimAction.PutBack:
 					await AbortRunAsync( session, candidate, now ).ConfigureAwait( false );
@@ -529,8 +585,8 @@ namespace Pug.Scheduling
 							candidate.Identifier, schedule.Identifier, caller.Claimant, caller.Worker,
 							candidate.Lease?.ClaimedBy, candidate.Lease?.Expiry, candidate.Run );
 
-					// Not excluded: now PENDING and due, it may be claimed by the next attempt.
-					return new CandidateOutcome( candidate.Identifier, schedule.Identifier, null, CandidateExclusion.None, null );
+					// Not excluded: now PENDING and due, it may be claimed by the claim's next read.
+					return new CandidateOutcome( candidate.Identifier, null, false, null );
 
 				case ClaimAction.Exhaust:
 				{
@@ -546,11 +602,31 @@ namespace Pug.Scheduling
 							"(its worker crashed or released it); next occurrence {NextOccurrence}.",
 							candidate.Identifier, schedule.Identifier, candidate.Attempt, next );
 
-					return new CandidateOutcome( candidate.Identifier, schedule.Identifier, null, CandidateExclusion.Occurrence, null );
+					return new CandidateOutcome( candidate.Identifier, null, true, null );
 				}
 
 				case ClaimAction.Skip:
 				{
+					// The claim's SKIP limits (issue #26): a claim inserts at most MaximumMisfireSkipsPerSchedule
+					// SKIPPED runs for one schedule, and MaximumMisfireSkipsPerClaim in all, whatever misfire
+					// handling produced them. They are a budget of the claim, not a rule about the occurrence,
+					// so they are checked here rather than in ClaimRules. At either limit the unit writes nothing
+					// (nothing was written before this point), the occurrence stays as it is for a later claim,
+					// and the claim's turn in the domain ends (ClaimInDomainAsync).
+					int schedulesSkips = progress.SkipsBySchedule.GetValueOrDefault( schedule.Identifier );
+
+					if( schedulesSkips >= _options.MaximumMisfireSkipsPerSchedule ||
+						progress.Skips >= _options.MaximumMisfireSkipsPerClaim )
+					{
+						_logger.LogDebug(
+								"SKIP limit reached in domain {Domain} (schedule {Schedule}: {PerSchedule} of " +
+								"{MaximumPerSchedule}; claim: {PerClaim} of {MaximumPerClaim}); the domain's turn ends.",
+								domain, schedule.Identifier, schedulesSkips, _options.MaximumMisfireSkipsPerSchedule,
+								progress.Skips, _options.MaximumMisfireSkipsPerClaim );
+
+						return new CandidateOutcome( candidate.Identifier, null, false, null, SkipLimitReached: true );
+					}
+
 					// Misfire SKIP disposes of the late occurrence without running it: a SKIPPED run for
 					// the audit trail, no claim (attempt 0), and the next occurrence.
 					ScheduleRun skipped = NewRun( candidate, 0, RunTriggers.Misfire, caller, now ) with
@@ -573,7 +649,7 @@ namespace Pug.Scheduling
 							"next occurrence {NextOccurrence}.",
 							candidate.Identifier, candidate.ScheduledFor, schedule.Identifier, next );
 
-					return new CandidateOutcome( candidate.Identifier, schedule.Identifier, null, CandidateExclusion.Occurrence, null );
+					return new CandidateOutcome( candidate.Identifier, null, true, null, SkippedSchedule: schedule.Identifier );
 				}
 
 				case ClaimAction.Finish:
@@ -596,7 +672,7 @@ namespace Pug.Scheduling
 							candidate.Identifier, schedule.Identifier, status, candidate.Run, candidate.Lease?.ClaimedBy,
 							candidate.Status );
 
-					return new CandidateOutcome( candidate.Identifier, schedule.Identifier, null, CandidateExclusion.Occurrence, null );
+					return new CandidateOutcome( candidate.Identifier, null, true, null );
 				}
 
 				case ClaimAction.Inconsistent:
@@ -606,7 +682,8 @@ namespace Pug.Scheduling
 							candidate.Identifier, schedule.Identifier,
 							schedule.State.Deleted is not null ? "deleted" : "paused" );
 
-					return new CandidateOutcome( candidate.Identifier, schedule.Identifier, null, CandidateExclusion.Occurrence, null );
+					// A defect, not contention: it uses one of the claim's tries, like a failure (#26).
+					return new CandidateOutcome( candidate.Identifier, null, true, null, CountsAsTry: true );
 
 				default:
 					_logger.LogDebug(
@@ -615,16 +692,15 @@ namespace Pug.Scheduling
 							"schedule's instance limit reached, or excluded from shared claims.",
 							candidate.Identifier, schedule.Identifier, caller.Claimant, caller.Worker );
 
-					return new CandidateOutcome( candidate.Identifier, schedule.Identifier, null, CandidateExclusion.Occurrence, null );
+					return new CandidateOutcome( candidate.Identifier, null, true, null );
 			}
 		}
 
 		// A candidate that fails to claim is logged and passed over: one broken occurrence must not
 		// keep the rest of the domain's work from being claimed. Its unit rolled back, so it stays as
-		// it was. Only the occurrence is left out: the failure says nothing about its schedule's others.
+		// it was.
 		private async Task<CandidateOutcome> TryClaimCandidateAsync( string domain, string jobType, bool applyExclusions,
-																	IReadOnlyCollection<string> excluded,
-																	IReadOnlyCollection<string> excludedSchedules, Caller caller )
+																	ClaimProgress progress, RowLock candidateLock, Caller caller )
 		{
 			string candidate = null;
 
@@ -632,7 +708,7 @@ namespace Pug.Scheduling
 			{
 				return await InUnitAsync(
 								session => ClaimCandidateAsync(
-										session, domain, jobType, applyExclusions, excluded, excludedSchedules, caller,
+										session, domain, jobType, applyExclusions, progress, candidateLock, caller,
 										identifier => candidate = identifier ) )
 							.ConfigureAwait( false );
 			}
@@ -644,70 +720,115 @@ namespace Pug.Scheduling
 						"moving to the next candidate.",
 						caller.Claimant, caller.Worker, candidate ?? "(none read)", domain );
 
-				return new CandidateOutcome( candidate, null, null, CandidateExclusion.Occurrence, exception );
+				return new CandidateOutcome( candidate, null, true, exception );
 			}
 		}
 
-		// What a claim's attempts came to so far, across the domains it tried. One instance per claim,
-		// used by one claim's sequential steps only.
-		private sealed class ClaimProgress
-		{
-			// Candidates examined (each in a unit of its own) and, for a shared claim, windows of domains read
-			// after the first: at most ClaimCandidates together. A candidate read that found nothing uses
-			// none: the domains offered bound the claim instead.
-			public int Attempts;
-
-			// The occurrences later attempts must not read again: claimed, passed over or failed.
-			public readonly List<string> Excluded = new();
-
-			// The schedules whose every occurrence later attempts must not read: their row was found held by
-			// another unit (or the schedule was removed) at an attempt of this claim. Kept across the domains
-			// of a shared claim, as Excluded is.
-			public readonly List<string> ExcludedSchedules = new();
-
-			// The last candidate's failure, rethrown when nothing was handled (see ClaimDueJobAsync).
-			public Exception LastFailure;
-
-			// Whether any examined candidate was handled (passed over, put back, skipped…) rather than failed.
-			public bool AnyCandidateHandled;
-		}
-
-		// Claims in one domain: each attempt is a unit of its own that examines one candidate of the
-		// domain, so a candidate passed over, skipped, put back or failed moves the claim on to the next
-		// instead of returning nothing while other work is due. A candidate whose schedule's row another
-		// unit holds leaves out its whole schedule, so a schedule with many due occurrences uses one attempt
-		// while it is held, not one per occurrence (issue #26). Returns null once the domain has no
-		// candidate left, or once the claim used its ClaimCandidates attempts; each attempt either
-		// examines a candidate (counted) or finds none (and ends the loop), so it ends.
+		// Claims in one domain: each candidate is examined in a unit of its own, so a candidate passed
+		// over, skipped, put back or failed moves the claim on to the domain's next candidate in due order,
+		// whatever its schedule, instead of returning nothing while other work is due. The skipping
+		// candidate reads leave out every occurrence whose own row or schedule row another unit holds, so a
+		// held schedule costs no try (issue #26); only the last-resort read, which waits for such a row,
+		// examines one.
+		//
+		// What counts as a try of the claim (progress.Tries, at most ClaimCandidates with the shared claim's
+		// extra windows; user decision, #26): a candidate whose unit failed, and a candidate that showed a
+		// defect (ClaimAction.Inconsistent: PENDING although its schedule is paused or deleted). Contention
+		// is not counted: a skipping read that found nothing, the last-resort read, a candidate
+		// ClaimRules.Decide passed over (a peer's claim seen after the last resort's wait, say; the rule
+		// cannot tell such a pass-over from a defect such as a job-type copy out of step, so neither is
+		// counted). Nor are settles (exhausted, finished, put back). Misfire SKIPs have limits of their own:
+		// when the claim has reached one, the unit writes nothing (SkipLimitReached) and the claim's turn
+		// in the domain ends; a shared claim goes on to its next domain, a dedicated claim answers no job.
+		//
+		// The last resort, once per domain: when a skipping read finds no candidate, the domain's due work
+		// (if any is left) all belongs to rows other units hold right now. Rather than answer no job while
+		// that work may still be claimable, the claim reads once more, waiting for the first such schedule
+		// row (RowLock.Wait). The wait lasts the holder's unit (usually a peer's claim or report,
+		// milliseconds; at worst a management write such as a RUN_ALL resume, or a retention batch), plus
+		// the units of any earlier waiters for the same row, which take it first: at the end of a busy
+		// domain, claims queue there. No lock_timeout bounds it (user decision, #26). Its candidate is
+		// decided as usual (a peer's claim of it, now committed, makes it a pass-over), and the claim then
+		// goes back to skipping reads.
+		//
+		// The waiting read runs in a unit of its own, never in the unit of the skipping read before it: a
+		// skipping read over the join can keep the locks it took on both rows of a candidate it then left
+		// out (its occurrence and its schedule). A waiting read in the same unit would hold that occurrence
+		// while waiting for a schedule, possibly that occurrence's own schedule, whose holder (a management
+		// write) may be waiting for the occurrence: a deadlock. In a unit of its own it holds nothing while
+		// it waits (see the class comment).
+		//
+		// What bounds it. The loop ends at a job; at a read that finds no candidate after the last resort,
+		// or that fails before reading one; at a SKIP limit; or once ClaimCandidates tries are used. Every
+		// other unit leaves its candidate out of the claim's later reads, except a put-back one. New
+		// candidates can still appear, but only a bounded number: a put-back makes its occurrence PENDING
+		// and due once (its next examination starts it, passes it over or skips it, none of which puts it
+		// back again); a skip can create its schedule's next occurrence, already due when the schedule is far
+		// behind, but the SKIP limits bound the skips; an exhaust can too, but that occurrence is new, so it
+		// has attempts left and is never exhausted in turn. Work that peers add meanwhile extends this claim
+		// as it would any other.
 		private async Task<ClaimedJob> ClaimInDomainAsync( string domain, string jobType, bool applyExclusions,
 															Caller caller, ClaimProgress progress )
 		{
-			while( progress.Attempts < _options.ClaimCandidates )
+			// Whether the domain's last resort (its one waiting read) has run.
+			bool lastResortUsed = false;
+			RowLock candidateLock = RowLock.SkipLocked;
+
+			while( progress.Tries < _options.ClaimCandidates )
 			{
+				bool lastResort = candidateLock == RowLock.Wait;
+
 				CandidateOutcome outcome =
-					await TryClaimCandidateAsync(
-							domain, jobType, applyExclusions, progress.Excluded, progress.ExcludedSchedules, caller )
+					await TryClaimCandidateAsync( domain, jobType, applyExclusions, progress, candidateLock, caller )
 						.ConfigureAwait( false );
+
+				if( lastResort )
+					_logger.LogDebug(
+							"Claimant {Claimant} worker {Worker} read once more, waiting for any held schedule row (last " +
+							"resort in domain {Domain}); it read candidate {Occurrence}.",
+							caller.Claimant, caller.Worker, domain, outcome.Candidate ?? "(none)" );
 
 				if( outcome.Job is not null )
 					return outcome.Job;
 
-				if( outcome.Candidate is not null || outcome.Failure is not null )
-					progress.Attempts++;
+				// Only a failure or a defect is a try (see above).
+				if( outcome.Failure is not null || outcome.CountsAsTry )
+					progress.Tries++;
 
 				if( outcome.Failure is not null )
 					progress.LastFailure = outcome.Failure;
 				else if( outcome.Candidate is not null )
 					progress.AnyCandidateHandled = true;
 
-				// No candidate read: the domain has nothing left (or the read itself failed).
-				if( outcome.Candidate is null )
+				// Counted once the unit committed, so a skip that rolled back is not counted.
+				if( outcome.SkippedSchedule is not null )
+				{
+					progress.Skips++;
+					progress.SkipsBySchedule[outcome.SkippedSchedule] =
+						progress.SkipsBySchedule.GetValueOrDefault( outcome.SkippedSchedule ) + 1;
+				}
+
+				if( outcome.SkipLimitReached )
 					return null;
 
-				if( outcome.Exclude == CandidateExclusion.Occurrence )
+				// No candidate read. A skipping read's turns to the last resort, unless the domain used it
+				// already; the last resort's, or a read that failed, means the domain has nothing left for
+				// this claim.
+				if( outcome.Candidate is null )
+				{
+					if( lastResort || lastResortUsed || outcome.Failure is not null )
+						return null;
+
+					lastResortUsed = true;
+					candidateLock = RowLock.Wait;
+
+					continue;
+				}
+
+				if( outcome.Exclude )
 					progress.Excluded.Add( outcome.Candidate );
-				else if( outcome.Exclude == CandidateExclusion.Schedule )
-					progress.ExcludedSchedules.Add( outcome.CandidateSchedule );
+
+				candidateLock = RowLock.SkipLocked;
 			}
 
 			return null;
@@ -767,17 +888,23 @@ namespace Pug.Scheduling
 		// A shared claim. It reads, in one read unit at the clock's "now", the domains of the running
 		// occurrences the caller holds or whose lease lapsed (GetHeldClaimDomainsAsync, a small index), and
 		// the first window of the domains with due work: at most ClaimCandidates of them, from the rotation's
-		// cursor on, wrapping round to the first domain if the end comes first (GetDueClaimDomainsAsync). It then tries the domains it knows in the order
-		// RotationRules.Next gives (its own held work first, then the rotation from the cursor). When every
-		// known domain was tried, it reads the next window from where the last one ended, wrapping round to
-		// the first domain when it reaches the end, until it has gone round once. So a claim never reads
-		// every tenant at once, yet does not return nothing while a domain further on has work it may claim,
-		// unless its attempts ran out.
+		// cursor on, wrapping round to the first domain if the end comes first (GetDueClaimDomainsAsync).
+		// It then tries the domains it knows in the order RotationRules.Next gives (its own held work first,
+		// then the rotation from the cursor). When every known domain was tried, it reads the next window
+		// from where the last one ended, wrapping round to the first domain when it reaches the end, until
+		// it has gone round once. So a claim never reads every tenant at once, yet does not return nothing
+		// while a domain further on has work it may claim, unless its tries ran out. A domain whose turn
+		// ended at a SKIP limit (ClaimInDomainAsync) is left for the next one, like a domain with no job.
 		//
-		// What bounds it: ClaimCandidates attempts. A candidate examined uses one, and so does every window
-		// read after the first, so a claim that finds no work it may take (a caller granted nowhere, or a run
-		// of refused domains) still reads a bounded number of windows. A domain the caller lacks CLAIM_JOBS in
-		// is skipped (it misses its turn, uses no attempt, and is logged by LogMissingGrant). A shared claim
+		// What bounds it: the round, which ends once the scan has gone round the domains once, and the
+		// claim's tries, ClaimCandidates: every window read after the first uses one, and so does each
+		// candidate whose unit failed (ClaimInDomainAsync; contention and settles use none). So a claim that
+		// finds no work it may take (a caller granted nowhere, or a run of refused domains) still reads a
+		// bounded number of windows. A domain's last resort waits for a held schedule row (the holder's
+		// unit, plus earlier waiters for the same row), and that wait delays the claim's turns in the
+		// domains after it: a shared claim whose first domains are all held reaches a later domain's work
+		// only after each of their waits. A domain the caller lacks CLAIM_JOBS in
+		// is skipped (it misses its turn, uses no try, and is logged by LogMissingGrant). A shared claim
 		// is never refused for missing grants (user decision): it answers no job, and a claimant granted
 		// nowhere shows only through those Errors.
 		private async Task<ClaimedJob> ClaimSharedAsync( string jobType, Caller caller, ClaimProgress progress )
@@ -859,7 +986,7 @@ namespace Pug.Scheduling
 
 			HashSet<string> tried = new();
 
-			while( progress.Attempts < _options.ClaimCandidates )
+			while( progress.Tries < _options.ClaimCandidates )
 			{
 				ClaimDomain next;
 
@@ -880,8 +1007,8 @@ namespace Pug.Scheduling
 					if( scanned )
 						break;
 
-					// Every known domain was tried without a job: the next window, which uses an attempt.
-					progress.Attempts++;
+					// Every known domain was tried without a job: the next window, which uses a try.
+					progress.Tries++;
 
 					Advance(
 						await _applicationDataProvider.ReadAsync(
@@ -947,8 +1074,10 @@ namespace Pug.Scheduling
 				return job;
 
 			// Every candidate examined, in every domain, failed: that is a fault, not an idle poll, so
-			// it is not reported as "no work" — the worker sees the failure. A candidate passed over
-			// because a peer holds its schedule is handled, not failed.
+			// it is not reported as "no work" — the worker sees the failure. A candidate passed over by
+			// ClaimRules.Decide, found inconsistent, or left as it was at a SKIP limit, is handled, not
+			// failed; one whose row or schedule row another unit holds is not examined by a skipping read
+			// (only a last-resort read, which waits for it, examines one).
 			if( progress.LastFailure is not null && !progress.AnyCandidateHandled )
 				ExceptionDispatchInfo.Capture( progress.LastFailure ).Throw();
 

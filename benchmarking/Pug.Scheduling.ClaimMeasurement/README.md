@@ -23,7 +23,7 @@ The variants:
 | `single-dedicated` | as `single` | dedicated claims of `tenant-00` |
 | `clustered` | `tenant-00` alone, with 100 schedules that allow multiple instances, each with 20 occurrences due at adjacent times 2 hours earlier; the domain's `maximumInstances` is set to 20, so all 20 occurrences of a schedule may run at once | shared |
 
-The `clustered` workload reproduces the case of issue #26: concurrent claims reach the occurrences of one schedule together, so a claim often finds that schedule's row held by a peer's claim.
+The `clustered` workload reproduces the case of issue #26: concurrent claims reach the occurrences of one schedule together, so a claim often finds that schedule's row held by a peer's claim. Since issue #26's rework, the claim's skipping candidate read locks the occurrence's row and its schedule's row and skips a candidate when either is held, so a held schedule costs the claim none of its examinations; when skipping finds nothing in a domain, the claim reads once more, waiting for the schedule's row only (its last resort there).
 
 ## Output columns
 
@@ -34,10 +34,12 @@ The `clustered` workload reproduces the case of issue #26: concurrent claims rea
 | empty claims before the last | claims that returned no job while claimable work remained |
 | empties at all | every claim that returned no job |
 | largest unclaimed at an empty claim / bound N − 1 | the most occurrences still unclaimed when an empty claim returned, set against N − 1, the number of peers. A value at most N − 1 is consistent with every remaining occurrence being claimed by a peer at that moment. The figure has two kinds of slack (see below the table) |
-| largest schedules with unclaimed work at an empty claim / bound N − 1 | the most schedules with an unclaimed occurrence when an empty claim returned, set against N − 1. A claim passes over a whole schedule whose row another unit holds (issue #26), so where a schedule has several occurrences (`clustered`) this, not the occurrence count, is the figure N − 1 peers bound: an empty claim is expected once every schedule with work left is held by a peer, or when the claim met a held schedule at every one of its `ClaimCandidates` examinations (D34). Where each schedule has one occurrence, it equals the previous column. The same two kinds of slack apply |
+| largest schedules with unclaimed work at an empty claim / bound N − 1 | the most schedules with an unclaimed occurrence when an empty claim returned, set against N − 1. A claim skips every occurrence of a schedule whose row another unit holds (issue #26), so where a schedule has several occurrences (`clustered`) this, not the occurrence count, is the figure N − 1 peers bound: an empty claim while work remains is expected only when every schedule with work left was held by a peer's claim, and the claim's last-resort wait in the domain then found its candidate taken. Where each schedule has one occurrence, it equals the previous column. The same two kinds of slack apply |
 | first empty claim at % of the run | when the first empty claim made while work remained returned, as a percentage of the run (up to its last claim); `-` when there was none |
-| held-schedule pass-overs | candidates passed over because another unit held their schedule's row, counted from the coordinator's log by message template |
+| held-schedule pass-overs | candidates passed over because another unit held their schedule's row, counted from the coordinator's log by message template. Only `develop` 06f1f25 and #60's first version (3e6e3d1) log these; on the current branch the candidate reads skip a held schedule before it becomes a candidate, so the column reads 0 by construction. It stays for the comparison |
+| last-resort reads | the claims' waiting reads, one per domain at most, run when a skipping read found no candidate there ("last resort in domain"). Such a read waits only when a schedule row it reaches is held; the count includes those that found nothing to wait for. 0 on the earlier builds, which have none |
 | no-longer-qualifies pass-overs | candidates `ClaimRules.Decide` passed over ("no longer qualifies"), counted likewise |
+| claim errors (deadlocks) | candidates that failed to claim, as the coordinator logs them (at Error with an exception; a claim that throws has logged each of its failures so and is counted as empty, not again); in parentheses, those caused by a Postgres deadlock (40P01). Every unit that waits for a lock takes a schedule's row before an occurrence's, so any deadlock is a defect: the harness reports it on standard error and the run fails |
 | last small domain first served at claim | the claim number at which the last of the 19 small domains got its first claim; `-` in the single-domain variants |
 | claims of the left-out domain | claims of `tenant-07`, which must be 0 in the `excluded` and `ungranted` variants; `-` in the single-domain variants |
 
@@ -45,9 +47,9 @@ The `clustered` workload reproduces the case of issue #26: concurrent claims rea
 - They can read high. Claims that peers committed but that the harness has not counted yet still count as unclaimed, which adds up to N − 1.
 - They can read low. A figure is read when the empty claim returns, not when its candidate reads ran, and peers may have claimed more in between.
 
-So a value up to about 2(N − 1) is inconclusive rather than a failure; only a value well above that shows a claim returning no job while work it could take remained. For `clustered`, judge the bound on the schedules column, not the occurrences column: a claim passes over a whole schedule whose row another unit holds (issue #26), so the occurrences of the few schedules peers are claiming can far exceed N − 1 while the claim behaves as designed.
+So a value up to about 2(N − 1) is inconclusive rather than a failure; only a value well above that shows a claim returning no job while work it could take remained. For `clustered`, judge the bound on the schedules column, not the occurrences column: a claim skips every occurrence of a schedule whose row another unit holds (issue #26), so the occurrences of the few schedules peers are claiming can far exceed N − 1 while the claim behaves as designed.
 
-The two pass-over columns come from a logger that counts entries by their message template (`{OriginalFormat}`) and never formats one, so counting costs the claim almost nothing. A template is recognised by a phrase that the templates of `develop` 06f1f25 and of issue #26's change share, so the counts compare across both.
+The pass-over, last-resort and error columns come from a logger that counts entries by their message template (`{OriginalFormat}`) and never formats one, so counting costs the claim almost nothing. A template is recognised by a phrase it contains, chosen so that the counts compare across `develop` 06f1f25, #60's first version (3e6e3d1) and the current branch.
 
 ## Running it
 
@@ -61,7 +63,7 @@ sg docker -c "dotnet run -c Release --project benchmarking/Pug.Scheduling.ClaimM
 - The second argument is a comma-separated list of coordinator counts (`1,4,8,16,32` by default).
 - `RUNS` sets the number of runs per row (3 by default).
 - `LABEL` names the build being measured in the output (`current` by default).
-- `CLAIM_CANDIDATES` sets `ExecutionCoordinatorOptions.ClaimCandidates`, the most candidate occurrences one claim examines (10 by default). With more claimers in one domain than this, a claim can meet a held schedule at every one of its examinations (D34), which shows in the schedules column of `clustered` at 32 coordinators.
+- `CLAIM_CANDIDATES` sets `ExecutionCoordinatorOptions.ClaimCandidates` (10 by default). On the current branch it is the most tries one claim makes before it answers no job: candidates whose unit failed, candidates found inconsistent (PENDING on a paused or deleted schedule), and windows of domains read after the first; it is also the size of a shared claim's window of domains. A held schedule, a candidate `ClaimRules.Decide` passes over and the last-resort reads use no try (D34). On `develop` and #60's first version (3e6e3d1) it was the most candidates one claim examined, whatever happened to them; on 3e6e3d1, with more claimers in one domain than this, a claim could meet a held schedule at every one of its examinations, which showed in the schedules column of `clustered` at 32 coordinators. Misfire SKIPs are bounded by their own limits, `MaximumMisfireSkipsPerSchedule` and `MaximumMisfireSkipsPerClaim`.
 - `PGSS=1` prints the six most expensive statements of each run from `pg_stat_statements` to standard error.
 
 For example, to measure the plain workload at 1, 8 and 32 coordinators:

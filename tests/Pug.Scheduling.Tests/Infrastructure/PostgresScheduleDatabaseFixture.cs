@@ -42,6 +42,23 @@ public sealed class PostgresScheduleDatabaseFixture : IScheduleDatabaseFixture, 
 		return await connection.ExecuteAsync( sql, parameters );
 	}
 
+	// Polls pg_stat_activity for a backend of this database waiting on a lock (a row lock shows as a
+	// wait on a transaction or a tuple, of type 'Lock'). The database belongs to one test class, whose
+	// tests run one at a time, so a waiter is the test's own. The loop ends at the first waiter seen, or
+	// when bound passes (the delay then throws).
+	public async Task<bool> WaitUntilAUnitWaitsForALockAsync( TimeSpan bound )
+	{
+		using CancellationTokenSource timeout = new( bound );
+		await using NpgsqlConnection connection = new( _connectionString );
+
+		while( await connection.ExecuteScalarAsync<long>(
+						"select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock';" ) ==
+				0 )
+			await Task.Delay( TimeSpan.FromMilliseconds( 10 ), timeout.Token );
+
+		return true;
+	}
+
 	public async Task DisposeAsync()
 	{
 		if( _connectionString is not null )

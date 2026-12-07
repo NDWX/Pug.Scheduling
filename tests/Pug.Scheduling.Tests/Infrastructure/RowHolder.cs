@@ -1,5 +1,6 @@
 using Pug.Application.Data;
 using Pug.Scheduling.Data.Abstractions;
+using Pug.Scheduling.Models;
 
 namespace Pug.Scheduling.Tests.Infrastructure;
 
@@ -41,5 +42,27 @@ internal static class RowHolder
 			await unit;
 
 		return ( unit, release );
+	}
+
+	/// <summary>
+	/// Starts the occurrence as a peer's claim would, inside a held unit: IN_PROGRESS, its first attempt,
+	/// claimed at <paramref name="now"/> under a lease of the holder "peer/1" lasting
+	/// <paramref name="leaseDuration"/>. The unit must already hold the schedule's row, as a claim does.
+	/// </summary>
+	internal static async Task StartAsPeerAsync( IDataSession session, string occurrence, DateTime now,
+												TimeSpan leaseDuration )
+	{
+		OccurrenceInfo pending = ( await session.GetOccurrenceAsync( occurrence, RowLock.Wait ) )!;
+		string run = $"{occurrence}-peer-run";
+
+		await session.UpdateOccurrenceAsync(
+				pending with
+				{
+					Status = OccurrenceStatuses.InProgress,
+					Attempt = 1,
+					Run = run,
+					Lease = new ExecutionLease { Run = run, ClaimedBy = "peer/1", Expiry = now + leaseDuration },
+					ClaimedAt = now
+				} );
 	}
 }
