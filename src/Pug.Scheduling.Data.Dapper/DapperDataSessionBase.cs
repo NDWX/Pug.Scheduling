@@ -35,8 +35,10 @@ namespace Pug.Scheduling.Data.Dapper
 
 		// Appended to a row read to lock the row in the given mode (see RowLock) until the unit
 		// ends: empty for RowLock.None, and empty in every mode when the provider's write unit
-		// already serializes writers (SQLite's BEGIN IMMEDIATE).
-		protected abstract string LockingReadClause( RowLock rowLock );
+		// already serializes writers (SQLite's BEGIN IMMEDIATE). of, when not null, names the aliases of
+		// the tables of a join whose rows are locked, separated by commas (Postgres 'for update of o, s');
+		// the other tables' rows are read without a lock.
+		protected abstract string LockingReadClause( RowLock rowLock, string? of = null );
 
 		// A predicate true when expression equals an element of the list parameter (a collection of
 		// strings). Dapper hands a list to Npgsql as one array parameter, which Postgres matches with
@@ -67,9 +69,9 @@ namespace Pug.Scheduling.Data.Dapper
 					Finished = ReadTimestamp( run.Finished )
 				};
 
-		private string LockClause( RowLock rowLock )
+		private string LockClause( RowLock rowLock, string? of = null )
 		{
-			string clause = LockingReadClause( rowLock );
+			string clause = LockingReadClause( rowLock, of );
 
 			return string.IsNullOrEmpty( clause ) ? string.Empty : " " + clause;
 		}
@@ -579,6 +581,21 @@ namespace Pug.Scheduling.Data.Dapper
 			( jobType is null ? string.Empty : " and o.jobType = @jobType" ) +
 			( excluded.Count == 0 ? string.Empty : $" and not {InList( "o.identifier", "@excluded" )}" );
 
+		// The claim's candidate reads (IDataSession) select an occurrence joined to its schedule. The join
+		// adds one primary-key lookup of the schedule per occurrence the read visits.
+		private const string CandidateFrom = "occurrence o join schedule s on s.identifier = o.schedule";
+
+		// The rows a candidate read locks (IDataSession):
+		// - skipping (RowLock.SkipLocked): the occurrence's and the schedule's ('of o, s'). It never waits,
+		//   so the order in which the database takes the two locks cannot make a cycle. Locking the
+		//   occurrence too means a row a peer changed meanwhile (claimed it) is read again as committed and
+		//   checked against the read's conditions inside the same statement, which then moves on to the
+		//   next row instead of returning a stale candidate.
+		// - waiting (RowLock.Wait): the schedule's alone ('of s'), so the unit never holds an occurrence while
+		//   it waits for a schedule (the lock order of every unit: schedule, then occurrence).
+		private string CandidateLockClause( RowLock rowLock ) =>
+			LockClause( rowLock, rowLock == RowLock.SkipLocked ? "o, s" : "s" );
+
 		// The shape of a row of GetHeldClaimDomainsAsync: ownHeld is 1 or 0, which both providers return
 		// as an integer.
 		private sealed class ClaimDomainRow
@@ -675,10 +692,10 @@ namespace Pug.Scheduling.Data.Dapper
 		{
 			// The priority rule (IDataSession): the caller's own claim first, then the oldest lapse.
 			OccurrenceRow? row = await Connection.QueryFirstOrDefaultAsync<OccurrenceRow?>(
-										$@"select {OccurrenceColumns} from occurrence o
+										$@"select {OccurrenceColumns} from {CandidateFrom}
 											where o.domain = @domain and {HeldCandidates( applyExclusions )}{Filters( jobType, excluded )}
 											order by case when o.holder = @holder then 0 else 1 end, o.leaseExpiry
-											limit 1{LockClause( rowLock )};",
+											limit 1{CandidateLockClause( rowLock )};",
 										new { domain, now, holder, jobType, excluded }
 									).ConfigureAwait( false );
 
@@ -692,10 +709,10 @@ namespace Pug.Scheduling.Data.Dapper
 			// The priority rule (IDataSession): oldest due time first; a MANUAL occurrence has no
 			// priority of its own.
 			OccurrenceRow? row = await Connection.QueryFirstOrDefaultAsync<OccurrenceRow?>(
-										$@"select {OccurrenceColumns} from occurrence o
+										$@"select {OccurrenceColumns} from {CandidateFrom}
 											where o.domain = @domain and {DueCandidates( applyExclusions )}{Filters( jobType, excluded )}
 											order by o.dueAt
-											limit 1{LockClause( rowLock )};",
+											limit 1{CandidateLockClause( rowLock )};",
 										new { domain, now, jobType, defaultMaximumInstances, excluded }
 									).ConfigureAwait( false );
 

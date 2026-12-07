@@ -24,11 +24,27 @@ namespace Pug.Scheduling.Abstractions
 		// LeaseDuration.
 		public TimeSpan LeaseDuration { get; init; } = TimeSpan.FromMinutes( 2 );
 
-		// Number of candidate occurrences one claim examines, each in a unit of work of its own,
-		// before it reports that no work is due. A candidate is passed over when a peer holds its
-		// schedule, when it no longer qualifies once locked, when it is skipped by its misfire policy,
-		// put back after a lapsed lease, or fails to claim; the claim then moves on to the next
-		// instead of coming back empty while other work is due.
+		// The most tries one claim makes before it gives up and answers no job. A try is a candidate whose
+		// unit of work failed (a broken occurrence), a candidate that showed a defect (a PENDING occurrence
+		// of a paused or deleted schedule), or, for a shared claim, a window of domains read after the
+		// first. Contention does not count (a candidate a peer took or that no longer qualifies once
+		// locked, a domain that came up empty, the claim's one waiting read per domain), nor do settles (an
+		// occurrence exhausted, finished or put back after a lapsed lease): each examined candidate is left
+		// out of the claim's later reads, so the data bounds those. Misfire SKIPs have limits of their own
+		// (MaximumMisfireSkipsPerSchedule, MaximumMisfireSkipsPerClaim). An occurrence whose row or
+		// schedule row another unit holds costs no try: the claim's skipping reads leave it out, and only
+		// its one waiting read per domain examines one (issue #26). Also the size of a shared claim's
+		// window of domains. At least 1.
 		public int ClaimCandidates { get; init; } = 10;
+
+		// The most misfire SKIPs (SKIPPED runs, whatever misfire handling produced them) one claim makes
+		// for a single schedule. At the limit, the claim leaves that schedule's next late occurrence as it
+		// is and ends its turn in the domain (issue #26). At least 1.
+		public int MaximumMisfireSkipsPerSchedule { get; init; } = 5;
+
+		// The most misfire SKIPs one claim makes in all, across its domains, dedicated or shared. At the
+		// limit, the claim leaves the next late occurrence as it is and ends its turn in the domain: a
+		// shared claim goes on to its next domain, a dedicated claim answers no job (issue #26). At least 1.
+		public int MaximumMisfireSkipsPerClaim { get; init; } = 15;
 	}
 }

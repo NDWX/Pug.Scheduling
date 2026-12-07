@@ -699,6 +699,8 @@ row and a separate lease. And no deciding read shared a transaction with its wri
   active so the claim is the only locking read, each coordinator claiming back to back, median of
   3): no gain at 1–4 coordinators; at 8, 312 → 480 claims/s; at 16, 215 → 315 claims/s, p95 claim
   latency 66 → 39 ms; the share of busy backends waiting on a lock fell from 47–55 % to 0.
+  Since #26 (D34), the claim locks the schedule first like every other unit: its skipping candidate
+  read locks the occurrence and its schedule, and a waiting read is each domain's last resort.
 - **Clocks (amended in #12):** `ExecutionCoordinator` and `Scheduler` take an `ISchedulingClock`
   (`Pug.Scheduling`), not a `TimeProvider`. Every coordination decision and every time they write —
   due-ness (the candidate read included), misfire classification, lease expiry on claim, adoption,
@@ -728,7 +730,8 @@ row and a separate lease. And no deciding read shared a transaction with its wri
 
 **Amended (#53, D30):** the execution state moved from the schedule row to occurrence rows. Lock order is
 schedule row, then occurrence row. The claim reads one candidate occurrence with `for update skip
-locked` and then locks its schedule with `RowLock.SkipLocked`, so it never waits; renewal locks only
+locked` and then locks its schedule with `RowLock.SkipLocked`, so it never waits (amended by D34: the claim
+locks the schedule first, and waits once per domain as its last resort); renewal locks only
 the occurrence; release and report lock the schedule, then the occurrence. `GetScheduleByActiveRunAsync`,
 `GetDueCandidatesAsync`, `SetExecutionAsync`, `SetOccurrenceStateAsync`, `SetRunRequestedAsync`,
 `SetRunClaimantAsync`, `OccurrenceState`, `CompletionRules` and `RepairExecutionAsync` are gone.
@@ -1469,6 +1472,8 @@ missing-grant log, and the refusal of empty exclusion query values (marked "revi
   failed attempt, and every window read after the first use one, so a claim that finds no work it may
   take (a caller granted nowhere, or a long run of refused domains) reads a bounded number of windows
   and calls the security provider for a bounded number of domains.
+  Since #26 (D34), only failed candidates and windows after the first count against `ClaimCandidates`,
+  and misfire skips have limits of their own.
 - **The missing-grant log** (plan decision): a shared claim that skips a domain for a missing
   `CLAIM_JOBS` logs an Error once per (claimant, domain), naming both and the grant, then Debug while it
   stays missing, and Information when a claim finds it granted again. The pairs are kept in a
@@ -1615,6 +1620,165 @@ missing-grant log, and the refusal of empty exclusion query values (marked "revi
   configure. Tests that relied on a shared claim being refused, or on an unknown run being checked, now
   use a dedicated claim or a real run.
 
+## D34 — One lock order; the claim skips, then waits once; what its tries count (#26)
+
+Issue #26 asked whether a claim still returns no job while work is due, now that occurrences are rows
+(D30) and claims are partitioned by domain (D33). It asked for a measurement under many simultaneous
+claims, and for a deterministic test in which every candidate a claim may examine is taken while due
+work remains beyond it. Draft pull request #60 went through three designs; this decision records the
+last, with the user's decisions marked.
+
+- **The cause found first.** Within a domain, a claim examined one candidate occurrence per try, oldest
+  due first, up to `ClaimCandidates` (10) tries, locking the occurrence and then its schedule's row,
+  both with `skip locked` (D23). The claim chooses occurrence by occurrence but contends schedule by
+  schedule: while another unit held schedule S's row (a peer's claim of S, a report of S, a management
+  write), each of S's due occurrences the claim read failed the same way, one try each. With ten or
+  more adjacent due occurrences of S (after a RUN_ALL resume, or with several instances allowed) ahead
+  of other work, the claim used every try on S and returned no job. #60's first version left a held
+  schedule out of the claim's later reads (`excludedSchedules`); this decision replaces it.
+- **One lock order** (user decision). Every unit locks rows schedule first: the management actions
+  (`Scheduler.InLockedUnitAsync`), report, release on shutdown and retention lock the schedule, then
+  its occurrences; renewal locks the occurrence alone; registration only inserts. The claim was the one
+  exception (occurrence, then schedule), and that exception was why it had to skip: waiting could
+  deadlock with a management write holding the schedule and updating the occurrence. The schema has no
+  foreign keys or triggers, so no unit takes locks it does not name. Now the claim's candidate reads
+  (`IDataSession.GetHeldClaimCandidateAsync`, `GetDueClaimCandidateAsync`) join the candidate's
+  schedule and lock it in the read itself:
+  - **The skipping read** (`RowLock.SkipLocked`, Postgres `for update of o, s skip locked`) locks the
+    occurrence's row and its schedule's row, and passes over a candidate when either is held. It never
+    waits, so it cannot be part of a cycle in whatever order Postgres takes the two locks. Locking the
+    occurrence matters: Postgres re-checks a row it had to follow to a newer version only for the
+    locked relations, so a candidate a peer has just claimed fails the PENDING filter inside the read,
+    and the read moves on to the domain's next candidate. A first version of this design locked only
+    the schedule; stale candidates then cost a try each (161 to 1,297 "no longer qualifies" pass-overs
+    per measured run, throughput down by up to a third). The occurrence the skipping read returns is
+    current, so the claim decides on it directly.
+  - **The waiting read** (`RowLock.Wait`, `for update of s`) locks only the schedule's row and waits
+    for it, then the claim reads the occurrence again with `RowLock.Wait`: the joined occurrence may be
+    stale after the wait. It runs in a unit of its own that holds nothing yet: a skipping read over a
+    join can keep the locks it took on both rows of a candidate it then skipped (verified on Postgres
+    17: a peer's commit made the candidate fail the filter after it was locked), and waiting for a
+    schedule while holding such an occurrence could deadlock with that schedule's management write.
+    The skipping unit itself never waits after its read, so its leftover locks close no cycle.
+  The pick still skips (#14, D23): every claim's read starts at the same oldest candidate, so waiting
+  there would queue every coordinator behind one holder. Checked by hand on Postgres 17 with a peer
+  committing between the read's snapshot and its lock: a candidate that no longer qualifies is skipped
+  inside the read, and one that still qualifies is returned in its newer committed version, so deciding
+  on the skipping read's occurrence without reading it again is safe; on SQLite the write unit holds
+  the database's write lock from before the read.
+- **The last resort** (user decision, superseding an earlier "no retry within the claim"). After a
+  candidate is claimed by a peer or no longer qualifies, the claim moves on to the domain's next
+  candidate in due order; nothing walks one schedule's occurrences. When a skipping read finds no
+  candidate, everything left in the domain is held right now, and the claim makes one waiting read,
+  once per domain, for dedicated and shared claims alike. What it reads is decided as usual (a peer's
+  claim, now committed, makes it a pass-over), and the claim goes back to skipping reads; when the
+  waiting read finds nothing, the domain's turn is over. The wait lasts the holder's unit plus those of
+  earlier waiters for the same row (claims queue at the end of a busy domain); for a shared claim it
+  delays its turns in later domains. No `lock_timeout` bounds it (the measured p95 latency stayed within
+  about 10 % of `develop`'s).
+- **What a claim's tries count** (user decision). `ClaimCandidates` now counts only a candidate whose
+  unit failed, each candidate `ClaimRules.Decide` finds inconsistent (PENDING on a paused or deleted
+  schedule), and each window of domains read after the first: the symptoms of a defect (a broken row,
+  a management action that left a status out of step) or of a misconfiguration (a claimant granted in
+  few of many domains), which the count keeps cheap. A defect the rule cannot tell from contention (an
+  occurrence's job-type copy out of step with its schedule, which no transition leaves) stays
+  uncounted, bounded by the data like any pass-over.
+  Contention is not counted (a skipping read that finds nothing, the waiting read, a candidate a peer
+  claimed or that no longer qualifies), nor are settles (exhausted, finished, put back): the data bounds
+  them, since each examined candidate is left out of the claim's later reads, a put-back one at most
+  once, and there is one waiting read per domain and one round of domains. Counted this way, a shared
+  claim no longer runs out of tries on small domains being emptied: the second version of this design
+  counted the waiting read and its pass-over, and shared claims at 16 and 32 coordinators returned no
+  job while about 2,000 occurrences were unclaimed. No time limit on a claim (user decision).
+  `ClaimCandidates` keeps its other role, the size of a window of domains.
+- **Limits on misfire skips** (user decision). A late SKIP head is cheap to dispose of, but a worker
+  outage longer than the misfire threshold leaves one in front of every SKIP schedule of a domain, and
+  one claim would dispose of all of them before returning. `ExecutionCoordinatorOptions`
+  `MaximumMisfireSkipsPerSchedule` (5) and `MaximumMisfireSkipsPerClaim` (15, for dedicated and shared
+  claims alike), set on the coordinator host and at least 1, bound the SKIPPED runs one claim inserts,
+  whatever misfire handling produced them. When `ClaimRules.Decide` returns Skip and either limit is
+  reached, the unit writes nothing, the occurrence stays for a later claim, and the domain's turn ends:
+  a shared claim moves on to its next domain (where a job can still be claimed, and a further Skip ends
+  that domain's turn too), a dedicated claim answers no job. The budget is the coordinator's, not a
+  rule: `ClaimRules` is unchanged.
+- **The bound.** A claim returns no job while claimable work remains only when, in every domain it
+  tried, every remaining schedule with work was held by another unit at its last skipping read, after
+  its one wait in that domain (the schedules held by the other N − 1 claimers and by any report or
+  management write in progress, each of which commits without waiting on the claim); or when a SKIP
+  limit or `ClaimCandidates` ended it. A remote worker whose HTTP request times out while its claim
+  waits may leave a claimed occurrence it never received; its next claim re-takes it (its own held
+  work comes first), using one more of the occurrence's attempts. Accepted: the wait lasts units, not
+  polls. The README and
+  the host and workers skills keep the consequence: an occurrence can start about one worker
+  `PollInterval` late, so a schedule's misfire threshold, and `SchedulerOptions.MinimumMisfireThreshold`,
+  must stay larger than the workers' `PollInterval`.
+- **Measurement** (the method of #14 and D33, with the harness kept in the repository,
+  `benchmarking/Pug.Scheduling.ClaimMeasurement`): Postgres 17 in Testcontainers with the database
+  clock, N coordinator instances claiming back to back, each claim as a worker number of its own,
+  runs left active, median of 3 runs. At each empty claim made while claimable work remained, the
+  harness records how many occurrences and schedules still had work and when in the run it came; it
+  counts the coordinator's pass-overs, last-resort reads and claim errors (deadlocks separately) by
+  their log entries. Workloads: `plain`, `excluded` and `ungranted` as in D33 (20 domains); `single`
+  (one domain, 2,000 schedules with one due occurrence each, shared claims) and `single-dedicated` (the
+  same through dedicated claims); `clustered` (one domain, 100 schedules allowing several instances, 20
+  adjacent due occurrences each, the domain's `maximumInstances` 20). Each cell is `develop` 06f1f25 /
+  #60's first version 3e6e3d1 / this design.
+
+  | workload | N | claims/s | p95 ms | empty claims while work remained | most schedules with work at such a claim (bound N − 1) |
+  |---|---|---|---|---|---|
+  | `plain` | 1 | 109 / 107 / 104 | 10.3 / 10.6 / 10.8 | 0 / 0 / 0 | 0 / 0 / 0 (0) |
+  | `plain` | 4 | 346 / 345 / 323 | 12.9 / 12.8 / 14.0 | 1 / 0 / 0 | 1 / 0 / 0 (3) |
+  | `plain` | 8 | 456 / 457 / 432 | 21.2 / 21.1 / 21.7 | 2 / 1 / 0 | 2 / 1 / 0 (7) |
+  | `plain` | 16 | 482 / 480 / 435 | 44.5 / 45.1 / 46.4 | 4 / 3 / 0 | 5 / 5 / 0 (15) |
+  | `plain` | 32 | 449 / 455 / 407 | 109.4 / 110.6 / 116.6 | 12 / 14 / 0 | 7 / 9 / 0 (31) |
+  | `excluded` | 16 | 465 / 467 / 431 | 45.9 / 45.4 / 49.1 | 3 / 4 / 0 | 3 / 4 / 0 (15) |
+  | `excluded` | 32 | 433 / 440 / 391 | 121.8 / 112.2 / 122.2 | 10 / 8 / 0 | 3 / 6 / 0 (31) |
+  | `ungranted` | 16 | 468 / 473 / 439 | 46.5 / 45.1 / 47.3 | 6 / 4 / 0 | 3 / 3 / 0 (15) |
+  | `ungranted` | 32 | 446 / 443 / 395 | 112.0 / 115.5 / 125.7 | 12 / 9 / 0 | 10 / 5 / 0 (31) |
+  | `single` | 1 | 109 / 108 / 100 | 10.3 / 10.3 / 11.9 | 0 / 0 / 0 | 0 / 0 / 0 (0) |
+  | `single` | 16 | 493 / 478 / 472 | 42.0 / 45.1 / 43.5 | 9 / 3 / 0 | 4 / 4 / 0 (15) |
+  | `single` | 32 | 473 / 475 / 452 | 103.5 / 102.4 / 109.1 | 5 / 16 / 0 | 8 / 9 / 0 (31) |
+  | `single-dedicated` | 1 | 232 / 230 / 212 | 5.2 / 5.3 / 5.5 | 0 / 0 / 0 | 0 / 0 / 0 (0) |
+  | `single-dedicated` | 16 | 1026 / 1027 / 940 | 20.8 / 20.6 / 23.1 | 7 / 6 / 0 | 5 / 8 / 0 (15) |
+  | `single-dedicated` | 32 | 925 / 926 / 845 | 57.1 / 55.5 / 62.9 | 32 / 29 / 0 | 13 / 9 / 0 (31) |
+  | `clustered` | 4 | 252 / 295 / 306 | 29.7 / 17.3 / 14.5 | 18 / 6 / 1 | 79 / 1 / 1 (3) |
+  | `clustered` | 8 | 189 / 329 / 393 | 71.3 / 35.7 / 24.7 | 222 / 27 / 6 | 100 / 3 / 3 (7) |
+  | `clustered` | 16 | 132 / 296 / 390 | 139.2 / 88.8 / 58.3 | 815 / 65 / 17 | 100 / 4 / 9 (15) |
+  | `clustered` | 32 | 101 / 241 / 318 | 294.4 / 239.6 / 190.9 | 1,456 / 114 / 22 | 100 / 59 / 15 (31) |
+
+  The rows left out (`excluded` and `ungranted` at 1, 4 and 8; `single` and `single-dedicated` at 4 and
+  8; `clustered` at 1) show the same pattern; the full tables are in pull request #60. With this design
+  no claim in `plain`, `excluded`, `ungranted`, `single` or `single-dedicated` returned no job while
+  work remained, and in `clustered` such claims came after 93 % of each run with at most N − 1 schedules
+  with work. No claim failed and no deadlock occurred in any run. The cost is throughput where nothing
+  contends: 4 to 11 % below `develop` (the join and the second row lock in every candidate read, and one
+  waiting read per claimer at the end of a domain); `clustered`, where one schedule's occurrences
+  contend, gained 1.2 to 3.1 times. #14 measured 429 to 764 failed "no longer qualifies" checks per 200
+  claims; here they were at most 76 per run of about 2,000 claims, all at the moments a peer's claim
+  committed between a read's start and its lock.
+- **Tests** (both providers): a claim gets due work beyond more taken occurrences than it may examine
+  (`AClaimGetsDueWorkBeyondMoreOccurrencesThanItMayExamineThatPeersClaimed`), beyond more held schedule
+  rows (`AClaimPassesOverMoreHeldScheduleRowsThanItMayExamine`), and past a held schedule with more due
+  occurrences than `ClaimCandidates` = 1, dedicated and shared
+  (`ADedicatedClaimPassesOverAHeldScheduleWithMoreDueOccurrencesThanItMayExamine`,
+  `ASharedClaimReachesTheNextDomainPastAHeldScheduleFillingTheFirst`); the last resort waits for a held
+  schedule that is the domain's only work and then claims, or answers no job when the holder started it
+  (`AClaimWaitsForAHeldScheduleThatIsTheDomainsOnlyDueWork`,
+  `AClaimThatWaitedForAHeldScheduleAnswersNoJobWhenTheHolderStartedItsOccurrence`); the candidate reads
+  skip or wait for a held schedule row (`TheCandidateReadsSkipOrWaitForAHeldScheduleRow`); contention
+  costs no try and failures do
+  (`AClaimPassesOverMoreRejectedCandidatesThanClaimCandidatesAndClaimsTheNext`,
+  `ClaimCandidatesFailuresEndTheClaimBeforeALaterGoodCandidate`,
+  `InconsistentCandidatesUseTriesAndEndTheClaim`); the SKIP limits, dedicated, per
+  schedule and shared (`ADedicatedClaimStopsAtItsMisfireSkipLimitAndTheNextClaimGoesOn`,
+  `AClaimStopsAtTheMisfireSkipLimitOfOneSchedule`, `ASharedClaimMovesOnFromADomainAtTheSkipLimit`), and
+  their validation; and a stress test of claims, renewals, reports, releases and management actions on
+  shared schedules that fails on any exception or deadlock
+  (`ConcurrentTransitionsOnSharedSchedulesNeitherFailNorLeaveThemInconsistent`). On SQLite nothing is
+  skipped and nothing waits for a row: a write unit holds the database's write lock, so a domain that
+  comes up empty costs a second, redundant write unit for its waiting read. Accepted: it is cheap, and
+  the coordinator does not know the provider.
+
 ## Verification conventions
 
 Completion gate: `dotnet build Pug.Scheduling.slnx -warnaserror -m:1` clean **and**
@@ -1678,6 +1842,11 @@ Docker run `--filter "Category!=Postgres"`. The HTTP/API suites stay on SQLite.
   `ISchedulingAdministration`, with `OldestDue`), coordinator grants qualified by domain, the domain on
   `WorkerOptions`, `WorkerInfo` and the claim route, and the measurement (D33) — **implemented,
   awaiting review**.
+- **Claims that return no job while work is due (#26)** — one lock order (the claim's candidate reads
+  lock the schedule), a waiting read as each domain's last resort, `ClaimCandidates` counting only
+  failures and extra windows, limits on misfire skips per schedule and per claim, the bound stated and
+  measured, the deterministic and stress tests on both providers, and the measurement harness extended
+  (D34) — **implemented, awaiting review**.
 - **Phase 1 COMPLETE.** Carry-over: webhook dispatch (D14, superseded by D19: a webhook is now a
   handler) still deferred.
 - **Phase 2** `Pug.ReportConfigurations` (sub-phases 2a–2e, same shape as this repo).

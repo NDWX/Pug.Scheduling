@@ -67,7 +67,8 @@ namespace Pug.Scheduling.Abstractions
 		//   caller lacks is skipped and logged at Error once per claimant and domain; a shared claim is
 		//   never refused for missing grants, so a claimant granted nowhere only ever gets null. A domain
 		//   that yields no job is left for the next one, so the claim returns null only when no domain it
-		//   may claim in had a job for it, or its ClaimCandidates attempts ran out.
+		//   may claim in had a job for it (a domain whose turn ended at a misfire SKIP limit included), or
+		//   its ClaimCandidates tries (failed candidates and extra windows of domains) ran out.
 		// A blank domain is an ArgumentException.
 		Task<ClaimedJob> ClaimDueJobAsync( string claimant, int worker, string jobType, string domain );
 

@@ -21,7 +21,7 @@ namespace Pug.Scheduling.Data.SQLite
 		// units ever contend for a row: there is nothing for RowLock.Wait to wait on, and nothing
 		// for RowLock.SkipLocked to skip (a claim on SQLite never passes over a row a peer holds; it
 		// waits for the peer's whole unit instead). SQLite has no row locks, and no 'for update'.
-		protected override string LockingReadClause( RowLock rowLock ) => string.Empty;
+		protected override string LockingReadClause( RowLock rowLock, string? of = null ) => string.Empty;
 
 		// Dapper expands a list into one parameter per element: 'in (@p1, @p2, …)'.
 		protected override string InList( string expression, string parameter ) => $"{expression} in {parameter}";

@@ -49,6 +49,12 @@ public abstract class DomainPartitionedClaimsTests<TScheduleDatabase>
 
 	private DateTime Now => _clock.GetUtcNow().UtcDateTime;
 
+	// Bounds a wait the test expects to end: it only turns a hang into a failure.
+	private static readonly TimeSpan NoWaitBound = TimeSpan.FromSeconds( 5 );
+
+	// How long a claim that must wait is observed still waiting before its holder is released.
+	private static readonly TimeSpan ObservedWait = TimeSpan.FromMilliseconds( 300 );
+
 	// The test's domain with the given suffix; suffixes order the domains ordinally (-a before -b).
 	private string Domain( string suffix ) => $"{_domains}-{suffix}";
 
@@ -82,8 +88,10 @@ public abstract class DomainPartitionedClaimsTests<TScheduleDatabase>
 				} );
 
 	// Inserts an hourly schedule in the domain and its first occurrence, PENDING and due at scheduledFor,
-	// never claimed. Returns the schedule's identifier.
-	private async Task<string> InsertScheduleAsync( string domain, DateTime scheduledFor, string? jobType = null )
+	// never claimed, followed by dueOccurrences - 1 more like it, one minute apart (as a RUN_ALL resume
+	// inserts the times a pause missed). Returns the schedule's identifier.
+	private async Task<string> InsertScheduleAsync( string domain, DateTime scheduledFor, string? jobType = null,
+													int dueOccurrences = 1, string misfireHandling = MisfireHandlings.FireOnce )
 	{
 		ScheduleInfo schedule = new()
 		{
@@ -95,7 +103,7 @@ public abstract class DomainPartitionedClaimsTests<TScheduleDatabase>
 				Name = "Partitioned claims test schedule",
 				JobType = jobType ?? _jobType,
 				Recurrence = new Recurrence { Interval = TimeSpan.FromHours( 1 ), TimeZone = "Etc/UTC" },
-				MisfirePolicy = new MisfirePolicy { Handling = MisfireHandlings.FireOnce, Threshold = TimeSpan.FromHours( 1 ) },
+				MisfirePolicy = new MisfirePolicy { Handling = misfireHandling, Threshold = TimeSpan.FromHours( 1 ) },
 				RetryPolicy = new RetryPolicy { MaximumAttempts = 3, Backoff = TimeSpan.FromMinutes( 1 ) },
 				Timeout = TimeSpan.FromMinutes( 10 )
 			},
@@ -106,17 +114,24 @@ public abstract class DomainPartitionedClaimsTests<TScheduleDatabase>
 			}
 		};
 
-		OccurrenceInfo occurrence = OccurrenceRules.New(
-				schedule.Identifier, schedule.Definition, $"{schedule.Identifier}-first", scheduledFor, RunTriggers.Schedule,
-				OccurrenceStatuses.Pending, Now );
+		OccurrenceInfo[] occurrences =
+			Enumerable.Range( 0, dueOccurrences )
+					.Select(
+							index => OccurrenceRules.New(
+									schedule.Identifier, schedule.Definition,
+									index == 0 ? $"{schedule.Identifier}-first" : $"{schedule.Identifier}-{index}",
+									scheduledFor.AddMinutes( index ), RunTriggers.Schedule, OccurrenceStatuses.Pending, Now ) )
+					.ToArray();
 
 		await _scheduleDatabase.ApplicationData.WriteAsync(
 				async ( session, context ) =>
 				{
 					await session.InsertAsync( context.schedule );
-					await session.InsertOccurrenceAsync( context.occurrence );
+
+					foreach( OccurrenceInfo occurrence in context.occurrences )
+						await session.InsertOccurrenceAsync( occurrence );
 				},
-				new { schedule, occurrence } );
+				new { schedule, occurrences } );
 
 		return schedule.Identifier;
 	}
@@ -236,6 +251,82 @@ public abstract class DomainPartitionedClaimsTests<TScheduleDatabase>
 
 		Assert.All( jobs, Assert.NotNull );
 		Assert.Equal( Domains, jobs.Select( job => job!.Context.Domain ).Distinct().Count() );
+	}
+
+	// #26: a shared claim reaches the next domain past a held schedule that fills the first. Domain a's
+	// due work is one single-instance schedule with three due occurrences, more than the claim may
+	// examine (ClaimCandidates = 2), and a peer's claim holds the schedule's row while it starts the
+	// earliest. The shared claim, offered a first, finds no candidate there whose schedule row is free,
+	// so its last resort in a waits for the peer's unit; it then finds the occurrence taken (the others
+	// wait for it, one instance at a time), and claims b's work. On SQLite the claim waits for the
+	// holder's whole unit in any case, with the same outcome.
+	[Fact]
+	public async Task ASharedClaimReachesTheNextDomainPastAHeldScheduleFillingTheFirst()
+	{
+		ExecutionCoordinator coordinator = CreateCoordinator( options: new ExecutionCoordinatorOptions { ClaimCandidates = 2 } );
+
+		string held = await InsertScheduleAsync( Domain( "a" ), Now.AddMinutes( -10 ), dueOccurrences: 3 );
+		string next = await InsertScheduleAsync( Domain( "b" ), Now.AddMinutes( -1 ) );
+
+		(Task unit, TaskCompletionSource release) = await RowHolder.HoldAsync(
+				_scheduleDatabase.ApplicationData,
+				async session =>
+				{
+					await session.GetScheduleAsync( held, RowLock.Wait );
+					await RowHolder.StartAsPeerAsync(
+							session, $"{held}-first", Now, new ExecutionCoordinatorOptions().LeaseDuration );
+				},
+				NoWaitBound );
+
+		Task<ClaimedJob?> claim;
+
+		try
+		{
+			// Off the test's thread: SQLite's BEGIN IMMEDIATE waits for the write lock synchronously.
+			claim = Task.Run( () => coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ) );
+
+			// On Postgres a unit is seen waiting for the schedule's row (SQLite cannot show it).
+			await _scheduleDatabase.WaitUntilAUnitWaitsForALockAsync( NoWaitBound );
+
+			await Task.Delay( ObservedWait );
+
+			Assert.False( claim.IsCompleted, "The claim should wait for the holder's unit." );
+		}
+		finally
+		{
+			release.TrySetResult();
+		}
+
+		await unit;
+
+		Assert.Equal( next, ( await claim.WaitAsync( NoWaitBound ) )?.Context.Schedule );
+		Assert.Equal( "peer/1", ( await GetOccurrenceAsync( $"{held}-first" ) ).Lease?.ClaimedBy );
+	}
+
+	// #26: a shared claim that reaches its misfire SKIP limit in one domain goes on to the next. Domain a
+	// holds 20 late occurrences, one per schedule, each past its SKIP misfire threshold (1 hour); domain b
+	// holds one due occurrence. The claim, offered a first, skips 15 there (MaximumMisfireSkipsPerClaim),
+	// ends its turn in a, and claims b's occurrence; a keeps 5 PENDING.
+	[Fact]
+	public async Task ASharedClaimMovesOnFromADomainAtTheSkipLimit()
+	{
+		ExecutionCoordinator coordinator = CreateCoordinator(
+				options: new ExecutionCoordinatorOptions { MaximumMisfireSkipsPerClaim = 15 } );
+
+		List<string> late = new();
+
+		for( int index = 0; index < 20; index++ )
+			late.Add( await InsertScheduleAsync(
+					Domain( "a" ), Now.AddHours( -2 ).AddSeconds( index ), misfireHandling: MisfireHandlings.Skip ) );
+
+		string next = await InsertScheduleAsync( Domain( "b" ), Now.AddMinutes( -1 ) );
+
+		Assert.Equal( next, ( await coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ) )?.Context.Schedule );
+
+		OccurrenceInfo[] heads = await Task.WhenAll( late.Select( schedule => GetOccurrenceAsync( $"{schedule}-first" ) ) );
+
+		Assert.Equal( 15, heads.Count( head => head.Status == OccurrenceStatuses.Skipped ) );
+		Assert.Equal( 5, heads.Count( head => head.Status == OccurrenceStatuses.Pending ) );
 	}
 
 	// == Exclusions ==

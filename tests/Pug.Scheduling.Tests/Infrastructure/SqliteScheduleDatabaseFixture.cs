@@ -62,6 +62,9 @@ public sealed class SqliteScheduleDatabaseFixture : IScheduleDatabaseFixture, IA
 		return await connection.ExecuteAsync( sql, parameters );
 	}
 
+	// SQLite has no row locks to wait on, and shows no waiting connection.
+	public Task<bool> WaitUntilAUnitWaitsForALockAsync( TimeSpan bound ) => Task.FromResult( false );
+
 	private static void UpgradeDatabase( string connectionString, DapperData data )
 	{
 		SchemaUpgrade.Apply( DeployChanges.To.SqliteDatabase( connectionString ), data.GetSchemaUpgradeScripts() );

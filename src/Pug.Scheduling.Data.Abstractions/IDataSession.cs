@@ -139,18 +139,31 @@ namespace Pug.Scheduling.Data.Abstractions
 
 		// One running occurrence (IN_PROGRESS, PAUSING or CANCELLING) of the domain (of jobType, when
 		// not null) that holder holds or whose lease lapsed at now, the held one first, then the oldest
-		// expiry; none of excluded. With applyExclusions, a lapsed one a DomainExclusion covers is left
-		// out (see GetHeldClaimDomainsAsync); one holder holds never is.
-		// Null when there is none - or when every such row is held by another unit, with
-		// RowLock.SkipLocked. rowLock holds the returned row's lock until the unit ends.
+		// expiry; none of the occurrences in excluded (a list of identifiers, possibly empty). With
+		// applyExclusions, a lapsed one a DomainExclusion covers is left out (see
+		// GetHeldClaimDomainsAsync); one holder holds never is.
+		// rowLock, held until the unit ends:
+		// - RowLock.SkipLocked locks the candidate occurrence's row and its schedule's row, and leaves out
+		//   a candidate when another unit holds either. It never waits. A row that changed after the read
+		//   began is read again as committed before it is returned, so the occurrence returned is current.
+		//   It can keep the locks it took on both rows of a candidate it then left out (the occurrence and
+		//   its schedule) until the unit ends; a caller that never waits afterwards in the unit cannot be
+		//   part of a cycle through them.
+		// - RowLock.Wait locks and waits for the schedule's row only, never the occurrence's, so the unit
+		//   holds no occurrence while it waits for a schedule. The occurrence is returned as the read first
+		//   saw it, which a wait can leave stale (a database refreshes only the rows it locked): the caller
+		//   must read it again, under its own lock, before deciding on it.
+		// Null when there is none - or, with RowLock.SkipLocked, when another unit holds the occurrence's
+		// row or its schedule's row for every such occurrence.
 		Task<OccurrenceInfo?> GetHeldClaimCandidateAsync( string domain, DateTime now, string holder, string? jobType,
 														bool applyExclusions, IReadOnlyCollection<string> excluded,
 														RowLock rowLock );
 
 		// One PENDING occurrence of the domain (of jobType, when not null) due at now, below its instance
 		// limit (see GetHeldClaimDomainsAsync, defaultMaximumInstances included), the oldest due time first;
-		// none of excluded and, with applyExclusions, none a DomainExclusion covers. Null, and rowLock, as
-		// for GetHeldClaimCandidateAsync.
+		// none of the occurrences in excluded and, with applyExclusions, none a DomainExclusion covers.
+		// rowLock (which rows it locks, and when the occurrence returned can be stale) and null are as for
+		// GetHeldClaimCandidateAsync.
 		Task<OccurrenceInfo?> GetDueClaimCandidateAsync( string domain, DateTime now, string? jobType,
 														int defaultMaximumInstances, bool applyExclusions,
 														IReadOnlyCollection<string> excluded, RowLock rowLock );

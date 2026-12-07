@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Pug.Application.Security;
 using Pug.Effable;
@@ -71,18 +73,20 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 	private ExecutionCoordinator CreateCoordinator( string runPrefix, ISecurityManager securityManager,
 													ExecutionCoordinatorOptions? options = null,
-													TimeProvider? timeProvider = null ) =>
+													TimeProvider? timeProvider = null,
+													ILogger<ExecutionCoordinator>? logger = null ) =>
 		new(
 				new SequentialIdGenerator( runPrefix ),
 				_scheduleDatabase.ApplicationData,
 				securityManager,
 				options ?? new ExecutionCoordinatorOptions(),
 				new TimeProviderClock( timeProvider ?? _clock ),
-				NullLogger<ExecutionCoordinator>.Instance );
+				logger ?? NullLogger<ExecutionCoordinator>.Instance );
 
 	private ScheduleDefinition NewDefinition( string jobType, string misfireHandling = MisfireHandlings.FireOnce,
 											TimeSpan? misfireThreshold = null, int maximumAttempts = 3,
-											TimeSpan? interval = null, string? domain = null ) =>
+											TimeSpan? interval = null, string? domain = null,
+											bool allowMultipleInstances = false ) =>
 		new()
 		{
 			Domain = domain ?? _domain,
@@ -96,7 +100,8 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 				Threshold = misfireThreshold ?? TimeSpan.FromMinutes( 5 )
 			},
 			RetryPolicy = new RetryPolicy { MaximumAttempts = maximumAttempts, Backoff = TimeSpan.FromMinutes( 1 ) },
-			Timeout = TimeSpan.FromMinutes( 10 )
+			Timeout = TimeSpan.FromMinutes( 10 ),
+			AllowMultipleInstances = allowMultipleInstances
 		};
 
 	// The identifier InsertScheduleAsync gives a schedule's first occurrence.
@@ -106,13 +111,16 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 	// PENDING, due at scheduledFor, never claimed.
 	private async Task<string> InsertScheduleAsync( DateTime? scheduledFor, string misfireHandling = MisfireHandlings.FireOnce,
 													TimeSpan? misfireThreshold = null, int maximumAttempts = 3,
-													string? jobType = null, string? domain = null )
+													string? jobType = null, string? domain = null,
+													bool allowMultipleInstances = false )
 	{
 		ScheduleInfo schedule = new()
 		{
 			Identifier = $"schedule-{Guid.NewGuid():N}",
 			Owner = new Reference { Type = "USER", Identifier = Owner },
-			Definition = NewDefinition( jobType ?? _jobType, misfireHandling, misfireThreshold, maximumAttempts, domain: domain ),
+			Definition = NewDefinition(
+					jobType ?? _jobType, misfireHandling, misfireThreshold, maximumAttempts, domain: domain,
+					allowMultipleInstances: allowMultipleInstances ),
 			State = new ScheduleState { Enabled = true, Paused = false },
 			Registration = new ActionContext<Reference>
 			{
@@ -148,6 +156,30 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 	private async Task<ScheduleInfo> GetScheduleAsync( string identifier ) =>
 		( await _scheduleDatabase.ApplicationData.ReadAsync(
 				( session, context ) => session.GetScheduleAsync( context ), identifier ) )!;
+
+	// Inserts further occurrences of the schedule, PENDING and never claimed, one at each scheduled time
+	// (due then), as a RUN_ALL resume inserts the times a pause missed. Returns their identifiers.
+	private async Task<string[]> InsertOccurrencesAsync( string schedule, params DateTime[] scheduledFor )
+	{
+		ScheduleDefinition definition = ( await GetScheduleAsync( schedule ) ).Definition;
+
+		OccurrenceInfo[] occurrences = scheduledFor
+										.Select(
+												time => OccurrenceRules.New(
+														schedule, definition, $"{schedule}-{Guid.NewGuid():N}", time,
+														RunTriggers.Schedule, OccurrenceStatuses.Pending, Now ) )
+										.ToArray();
+
+		await _scheduleDatabase.ApplicationData.WriteAsync(
+				async ( session, context ) =>
+				{
+					foreach( OccurrenceInfo occurrence in context )
+						await session.InsertOccurrenceAsync( occurrence );
+				},
+				occurrences );
+
+		return occurrences.Select( occurrence => occurrence.Identifier ).ToArray();
+	}
 
 	private async Task<OccurrenceInfo> GetOccurrenceAsync( string identifier ) =>
 		( await _scheduleDatabase.ApplicationData.ReadAsync(
@@ -206,35 +238,10 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 	// A shorter span could only let a non-waiting transition pass unnoticed, never fail a correct one.
 	private static readonly TimeSpan ObservedWait = TimeSpan.FromMilliseconds( 300 );
 
-	// Opens a write unit of its own, on its own connection, that locks a row (RowLock.Wait, through
-	// lockRow) and keeps it locked until the returned release completes: a peer's transition caught
-	// mid-unit. On SQLite the unit holds the database's write lock instead. Returns once the lock is
-	// held; the returned unit ends (commits, having written nothing) after release.
-	private async Task<(Task Unit, TaskCompletionSource Release)> HoldRowAsync( Func<IDataSession, Task> lockRow )
-	{
-		TaskCompletionSource locked = new( TaskCreationOptions.RunContinuationsAsynchronously );
-		TaskCompletionSource release = new( TaskCreationOptions.RunContinuationsAsynchronously );
-
-		Task unit = Task.Run(
-				() => _scheduleDatabase.ApplicationData.WriteAsync(
-						async ( session, context ) =>
-						{
-							await context( session );
-
-							locked.SetResult();
-
-							await release.Task;
-						},
-						lockRow ) );
-
-		// A unit that failed before locking would otherwise leave this waiting forever.
-		await Task.WhenAny( locked.Task, unit ).WaitAsync( NoWaitBound );
-
-		if( unit.IsFaulted )
-			await unit;
-
-		return ( unit, release );
-	}
+	// Opens a write unit of its own that locks rows (RowLock.Wait, through lockRow) until the returned
+	// release completes: a peer's transition caught mid-unit (RowHolder.HoldAsync).
+	private Task<(Task Unit, TaskCompletionSource Release)> HoldRowAsync( Func<IDataSession, Task> lockRow ) =>
+		RowHolder.HoldAsync( _scheduleDatabase.ApplicationData, lockRow, NoWaitBound );
 
 	private Task<(Task Unit, TaskCompletionSource Release)> HoldScheduleRowAsync( string schedule ) =>
 		HoldRowAsync( session => session.GetScheduleAsync( schedule, RowLock.Wait ) );
@@ -494,8 +501,39 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		await AssertClaimPassesOverAsync( held, next, await HoldScheduleRowAsync( held ) );
 	}
 
-	// The same for a candidate whose own occurrence row another unit holds (a peer's claim, renewal
-	// or report): the candidate read itself skips the row on Postgres.
+	// Runs the claim while holder holds its rows, and checks that it waits for the holder's unit on
+	// every provider: on Postgres a unit is seen waiting for a row lock, and on both the claim is still
+	// running after ObservedWait; the holder is then released, and the claim's answer is returned.
+	private async Task<ClaimedJob?> AssertClaimWaitsAsync( (Task Unit, TaskCompletionSource Release) holder,
+															Func<Task<ClaimedJob?>> claimAsync )
+	{
+		Task<ClaimedJob?> claim;
+
+		try
+		{
+			// Off the test's thread: SQLite's BEGIN IMMEDIATE waits for the write lock synchronously.
+			claim = Task.Run( claimAsync );
+
+			if( LocksRows )
+				Assert.True( await _scheduleDatabase.WaitUntilAUnitWaitsForALockAsync( NoWaitBound ) );
+
+			await Task.Delay( ObservedWait );
+
+			Assert.False( claim.IsCompleted, "The claim should wait for the holder's unit." );
+		}
+		finally
+		{
+			holder.Release.TrySetResult();
+		}
+
+		await holder.Unit;
+
+		return await claim.WaitAsync( NoWaitBound );
+	}
+
+	// The same for a candidate whose own occurrence row another unit holds without the schedule's row
+	// (a renewal, or a peer's skipping read): the skipping candidate read locks the occurrence too, so on
+	// Postgres it skips the row.
 	[Fact]
 	public async Task ClaimPassesOverACandidateWhoseOccurrenceRowAPeerHolds()
 	{
@@ -505,17 +543,436 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		await AssertClaimPassesOverAsync( held, next, await HoldOccurrenceRowAsync( FirstOccurrence( held ) ) );
 	}
 
-	private async Task AssertClaimPassesOverAsync( string held, string next, (Task Unit, TaskCompletionSource Release) holder )
+	// #26: every occurrence a claim may examine (ClaimCandidates = 2) is taken while due work remains
+	// beyond them. Here peers claimed and committed ClaimCandidates + 2 older occurrences: they are
+	// IN_PROGRESS under live leases, so the claim's candidate reads never return them, and the claim
+	// gets the later occurrence.
+	[Fact]
+	public async Task AClaimGetsDueWorkBeyondMoreOccurrencesThanItMayExamineThatPeersClaimed()
+	{
+		const int claimCandidates = 2;
+
+		string[] taken = new string[claimCandidates + 2];
+
+		for( int index = 0; index < taken.Length; index++ )
+			taken[index] = await InsertScheduleAsync( Now.AddMinutes( -10 + index ) );
+
+		string next = await InsertDueScheduleAsync();
+
+		ExecutionCoordinator peer = CreateCoordinator( "run-peer", SecurityManagerFactory.CreateAlwaysAuthorized( "peer" ) );
+
+		// Oldest first, each by a worker of its own (a worker's next claim would re-take its own).
+		for( int index = 0; index < taken.Length; index++ )
+			await ClaimSingleAsync( taken[index], worker: index + 1, coordinator: peer, claimant: "peer" );
+
+		ExecutionCoordinator narrow = CreateCoordinator(
+				"run-narrow", SecurityManagerFactory.CreateAlwaysAuthorized( Claimant ),
+				new ExecutionCoordinatorOptions { ClaimCandidates = claimCandidates } );
+
+		await ClaimSingleAsync( next, coordinator: narrow );
+	}
+
+	// #26: the same with the older work's schedule rows held by a peer's unit instead of committed. One
+	// unit locks the schedule rows of ClaimCandidates + 1 older schedules. On Postgres the claim's
+	// candidate read skips their occurrences, using none of the claim's ClaimCandidates attempts, and
+	// the claim gets the next occurrence without waiting. On SQLite the claim waits for the holder's
+	// unit, then claims the oldest.
+	[Fact]
+	public async Task AClaimPassesOverMoreHeldScheduleRowsThanItMayExamine()
+	{
+		const int claimCandidates = 2;
+
+		string[] held = new string[claimCandidates + 1];
+
+		for( int index = 0; index < held.Length; index++ )
+			held[index] = await InsertScheduleAsync( Now.AddMinutes( -10 + index ) );
+
+		string next = await InsertDueScheduleAsync();
+
+		ExecutionCoordinator narrow = CreateCoordinator(
+				"run-narrow", SecurityManagerFactory.CreateAlwaysAuthorized( Claimant ),
+				new ExecutionCoordinatorOptions { ClaimCandidates = claimCandidates } );
+
+		await AssertClaimPassesOverAsync(
+				held[0], next,
+				await HoldRowAsync(
+						async session =>
+						{
+							foreach( string schedule in held )
+								await session.GetScheduleAsync( schedule, RowLock.Wait );
+						} ),
+				() => narrow.ClaimDueJobAsync( Claimant, 1, _jobType, null ) );
+	}
+
+	// #26: a schedule whose row another unit holds costs the claim nothing, however many due occurrences
+	// it has. The held schedule has three, all due before another schedule's occurrence, as after a
+	// RUN_ALL resume, and the claim may examine one candidate only (ClaimCandidates = 1). On Postgres the
+	// dedicated claim's candidate read skips the held schedule's occurrences and the claim gets the other
+	// schedule's occurrence at once; the held schedule's occurrences stay PENDING, with no run. On SQLite
+	// the claim waits for the holder's unit, then claims the held schedule's oldest occurrence.
+	[Fact]
+	public async Task ADedicatedClaimPassesOverAHeldScheduleWithMoreDueOccurrencesThanItMayExamine()
+	{
+		// RUN_ALL, so that none of the late occurrences is skipped as a misfire: each one is claimable.
+		string held = await InsertScheduleAsync( Now.AddMinutes( -10 ), MisfireHandlings.RunAll );
+		await InsertOccurrencesAsync( held, Now.AddMinutes( -9 ), Now.AddMinutes( -8 ) );
+		string next = await InsertDueScheduleAsync();
+
+		ExecutionCoordinator narrow = CreateCoordinator(
+				"run-narrow", SecurityManagerFactory.CreateAlwaysAuthorized( Claimant ),
+				new ExecutionCoordinatorOptions { ClaimCandidates = 1 } );
+
+		await AssertClaimPassesOverAsync(
+				held, next, await HoldScheduleRowAsync( held ),
+				() => narrow.ClaimDueJobAsync( Claimant, 1, _jobType, _domain ),
+				async () =>
+				{
+					Assert.Equal( 3, ( await GetOccurrencesAsync( held, new[] { OccurrenceStatuses.Pending } ) ).Length );
+					Assert.Empty( await GetRunsAsync( held ) );
+				} );
+	}
+
+	// #26, the claim's last resort: when every due candidate of the domain belongs to a schedule whose row
+	// another unit holds, the claim reads once more, waiting for that row, instead of answering no job.
+	// Here the domain's only due work is two occurrences of a multi-instance schedule, and the holder is
+	// a peer's claim that starts the earlier one. The dedicated claim waits for the peer's unit, finds
+	// the earlier occurrence taken (the waiting read returned it as it was before the wait; the claim
+	// reads it again), and claims the later one. On SQLite the claim's first read waits for the holder's
+	// whole unit in any case and then finds the later occurrence, with the same outcome.
+	[Fact]
+	public async Task AClaimWaitsForAHeldScheduleThatIsTheDomainsOnlyDueWork()
+	{
+		string schedule = await InsertScheduleAsync( Now.AddMinutes( -2 ), allowMultipleInstances: true );
+		string later = ( await InsertOccurrencesAsync( schedule, Now.AddMinutes( -1 ) ) ).Single();
+
+		RecordingLogger<ExecutionCoordinator> logger = new();
+		ExecutionCoordinator coordinator = CreateCoordinator(
+				"run-logged", SecurityManagerFactory.CreateAlwaysAuthorized( Claimant ), logger: logger );
+
+		ClaimedJob? job = await AssertClaimWaitsAsync(
+				await HoldRowAsync(
+						async session =>
+						{
+							await session.GetScheduleAsync( schedule, RowLock.Wait );
+							await RowHolder.StartAsPeerAsync( session, FirstOccurrence( schedule ), Now, LeaseDuration );
+						} ),
+				() => coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, _domain ) );
+
+		Assert.Equal( later, job?.Context.Occurrence );
+
+		// On Postgres the claim got there through its last resort; on SQLite its first read waited for the
+		// holder's whole unit and found the later occurrence directly.
+		Assert.Equal( LocksRows ? 1 : 0, logger.Entries.Count( entry => entry.Message.Contains( "last resort" ) ) );
+	}
+
+	// #26: the same for a single-instance schedule whose only due occurrence the holder (a peer's claim)
+	// starts. The claim waits once, finds the occurrence taken, and answers no job, without an error
+	// and without waiting a second time.
+	[Fact]
+	public async Task AClaimThatWaitedForAHeldScheduleAnswersNoJobWhenTheHolderStartedItsOccurrence()
+	{
+		string schedule = await InsertScheduleAsync( Now.AddMinutes( -1 ) );
+
+		RecordingLogger<ExecutionCoordinator> logger = new();
+		ExecutionCoordinator coordinator = CreateCoordinator(
+				"run-logged", SecurityManagerFactory.CreateAlwaysAuthorized( Claimant ), logger: logger );
+
+		ClaimedJob? job = await AssertClaimWaitsAsync(
+				await HoldRowAsync(
+						async session =>
+						{
+							await session.GetScheduleAsync( schedule, RowLock.Wait );
+							await RowHolder.StartAsPeerAsync( session, FirstOccurrence( schedule ), Now, LeaseDuration );
+						} ),
+				() => coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, _domain ) );
+
+		Assert.Null( job );
+		Assert.DoesNotContain( logger.Entries, entry => entry.Level >= LogLevel.Warning );
+		Assert.Single( logger.Entries, entry => entry.Message.Contains( "last resort" ) );
+		Assert.Equal( "peer/1", ( await GetOccurrenceAsync( FirstOccurrence( schedule ) ) ).Lease?.ClaimedBy );
+	}
+
+	// Runs a candidate read in a write unit of its own (a locking read needs one) and returns the
+	// schedule of the occurrence it read, if any.
+	private Task<string?> ReadCandidateScheduleAsync( Func<IDataSession, Task<OccurrenceInfo?>> read ) =>
+		_scheduleDatabase.ApplicationData.WriteAsync(
+				async ( session, context ) => ( await context( session ) )?.Schedule, read );
+
+	// Checks one candidate read (read, given the lock mode) against a held schedule row. On Postgres:
+	// while another unit holds held's row, RowLock.SkipLocked returns other's candidate at once, and
+	// RowLock.Wait waits for the row and returns held's candidate once the holder's unit ends. SQLite
+	// takes no row lock (its write unit waits for a holder's whole unit, which the claim tests cover),
+	// so there both modes return held's candidate, the first in the read's order, with no holder.
+	private async Task AssertCandidateReadSkipsOrWaitsAsync( string held, string other,
+															Func<IDataSession, RowLock, Task<OccurrenceInfo?>> read )
+	{
+		if( !LocksRows )
+		{
+			Assert.Equal( held, await ReadCandidateScheduleAsync( session => read( session, RowLock.SkipLocked ) ) );
+			Assert.Equal( held, await ReadCandidateScheduleAsync( session => read( session, RowLock.Wait ) ) );
+
+			return;
+		}
+
+		(Task Unit, TaskCompletionSource Release) holder = await HoldScheduleRowAsync( held );
+		Task<string?> waiting;
+
+		try
+		{
+			Assert.Equal(
+					other,
+					await ReadCandidateScheduleAsync( session => read( session, RowLock.SkipLocked ) ).WaitAsync( NoWaitBound ) );
+
+			waiting = Task.Run( () => ReadCandidateScheduleAsync( session => read( session, RowLock.Wait ) ) );
+
+			await Task.Delay( ObservedWait );
+
+			Assert.False( waiting.IsCompleted, "The waiting read should wait for the schedule's row." );
+		}
+		finally
+		{
+			holder.Release.TrySetResult();
+		}
+
+		await holder.Unit;
+
+		Assert.Equal( held, await waiting.WaitAsync( NoWaitBound ) );
+	}
+
+	// #26, the store: the claim's two candidate reads lock the candidate's schedule row. A candidate
+	// whose schedule row another unit holds is left out by a skipping read and waited for by a waiting
+	// one (AssertCandidateReadSkipsOrWaitsAsync). The held schedule's candidate comes first in each
+	// read's order: the older due occurrence, then, for the held candidate read, the reading worker's own.
+	[Fact]
+	public async Task TheCandidateReadsSkipOrWaitForAHeldScheduleRow()
+	{
+		string[] none = Array.Empty<string>();
+
+		// RUN_ALL, so that the claims below start the late occurrences rather than skip them.
+		string held = await InsertScheduleAsync( Now.AddMinutes( -10 ), MisfireHandlings.RunAll );
+		string other = await InsertScheduleAsync( Now.AddMinutes( -5 ), MisfireHandlings.RunAll );
+
+		DateTime now = Now;
+
+		await AssertCandidateReadSkipsOrWaitsAsync(
+				held, other,
+				( session, rowLock ) => session.GetDueClaimCandidateAsync(
+						_domain, now, _jobType, DomainSettings.DefaultMaximumInstances, applyExclusions: false, none, rowLock ) );
+
+		// The held candidate read: worker 1 claims the held schedule's occurrence, worker 2 the other's,
+		// and both claims lapse. Worker 1's own running occurrence comes first, then the lapsed one of
+		// worker 2.
+		await ClaimSingleAsync( held, worker: 1 );
+		await ClaimSingleAsync( other, worker: 2 );
+		LapseClaims();
+
+		now = Now;
+
+		await AssertCandidateReadSkipsOrWaitsAsync(
+				held, other,
+				( session, rowLock ) => session.GetHeldClaimCandidateAsync(
+						_domain, now, $"{Claimant}/1", _jobType, applyExclusions: false, none, rowLock ) );
+	}
+
+	// #26: an outcome of ClaimRules.Decide excludes its occurrence alone, and the claim moves on to the
+	// domain's next candidate, which may be of the same schedule. Here the schedule has two occurrences
+	// later than its FIRE_ONCE misfire threshold (5 minutes): the claim skips the earlier one and, within
+	// the same claim, claims the later one as a misfire.
+	[Fact]
+	public async Task AClaimSkipsAScheduleEarlierLateOccurrenceAndClaimsItsLaterOne()
+	{
+		string schedule = await InsertScheduleAsync( Now.AddMinutes( -20 ) );
+		string later = ( await InsertOccurrencesAsync( schedule, Now.AddMinutes( -10 ) ) ).Single();
+
+		ClaimedJob job = await ClaimSingleAsync( schedule );
+
+		Assert.Equal( later, job.Context.Occurrence );
+		Assert.Equal( RunTriggers.Misfire, job.Context.Trigger );
+		Assert.Equal( OccurrenceStatuses.Skipped, ( await GetOccurrenceAsync( FirstOccurrence( schedule ) ) ).Status );
+	}
+
+	// #26: a candidate ClaimRules.Decide passes over costs a claim no try. With ClaimCandidates = 1, the
+	// claim passes over two candidates whose occurrence's job-type copy, which the candidate read selected
+	// by, is out of step with their schedule's job type, and still claims the occurrence after them. The
+	// mismatch is a defect, but the rule passes it over exactly as it passes over a peer's claim seen after
+	// a wait (contention), which it cannot tell apart, so it is left uncounted like contention. A genuine
+	// contention pass-over cannot be produced deterministically here: the skipping read returns rows
+	// current, so it needs the last resort's wait, which happens once per domain.
+	[Fact]
+	public async Task AClaimPassesOverMoreRejectedCandidatesThanClaimCandidatesAndClaimsTheNext()
+	{
+		foreach( int minutesAgo in new[] { 3, 2 } )
+		{
+			string rejected = await InsertScheduleAsync( Now.AddMinutes( -minutesAgo ), jobType: _otherJobType );
+
+			// A copy out of step with its schedule, as a definition update racing the read can leave it.
+			await _scheduleDatabase.ExecuteSqlAsync(
+					"update occurrence set jobType = @jobType where identifier = @identifier;",
+					new { jobType = _jobType, identifier = FirstOccurrence( rejected ) } );
+		}
+
+		string next = await InsertDueScheduleAsync();
+
+		ExecutionCoordinator narrow = CreateCoordinator(
+				"run-narrow", SecurityManagerFactory.CreateAlwaysAuthorized( Claimant ),
+				new ExecutionCoordinatorOptions { ClaimCandidates = 1 } );
+
+		await ClaimSingleAsync( next, coordinator: narrow );
+	}
+
+	// #26: failures still count. With ClaimCandidates = 2, two failed candidates end the claim before it
+	// reaches a third broken one or the healthy occurrence behind them; every candidate it examined
+	// failed, so it throws, and the healthy occurrence stays PENDING with no run.
+	[Fact]
+	public async Task ClaimCandidatesFailuresEndTheClaimBeforeALaterGoodCandidate()
+	{
+		for( int index = 0; index < 3; index++ )
+			await InsertUnclaimableScheduleAsync();
+
+		string healthy = await InsertDueScheduleAsync();
+
+		ExecutionCoordinator narrow = CreateCoordinator(
+				"run-narrow", SecurityManagerFactory.CreateAlwaysAuthorized( Claimant ),
+				new ExecutionCoordinatorOptions { ClaimCandidates = 2 } );
+
+		await Assert.ThrowsAnyAsync<Exception>( () => narrow.ClaimDueJobAsync( Claimant, 1, _jobType, _domain ) );
+
+		Assert.Equal( OccurrenceStatuses.Pending, ( await GetOccurrenceAsync( FirstOccurrence( healthy ) ) ).Status );
+		Assert.Empty( await GetRunsAsync( healthy ) );
+	}
+
+	// #26: one claim makes at most MaximumMisfireSkipsPerSchedule misfire SKIPs of one schedule (5 here).
+	// The schedule has 7 late occurrences past its SKIP misfire threshold (the earlier ones hold its chain,
+	// so a skip creates no next occurrence), and another schedule has a due occurrence behind them. The
+	// claim skips 5, then ends its turn in the domain and answers no job, leaving 2 late occurrences and
+	// the other schedule's occurrence PENDING.
+	[Fact]
+	public async Task AClaimStopsAtTheMisfireSkipLimitOfOneSchedule()
+	{
+		string schedule = await InsertScheduleAsync( Now.AddMinutes( -30 ), MisfireHandlings.Skip );
+		await InsertOccurrencesAsync( schedule, Enumerable.Range( 1, 6 ).Select( minute => Now.AddMinutes( -30 + minute ) ).ToArray() );
+		string other = await InsertDueScheduleAsync();
+
+		ExecutionCoordinator limited = CreateCoordinator(
+				"run-limited", SecurityManagerFactory.CreateAlwaysAuthorized( Claimant ),
+				new ExecutionCoordinatorOptions { MaximumMisfireSkipsPerSchedule = 5 } );
+
+		Assert.Null( await limited.ClaimDueJobAsync( Claimant, 1, _jobType, _domain ) );
+
+		OccurrenceInfo[] occurrences = await GetOccurrencesAsync( schedule );
+
+		Assert.Equal( 7, occurrences.Length );
+		Assert.Equal( 5, occurrences.Count( occurrence => occurrence.Status == OccurrenceStatuses.Skipped ) );
+		Assert.Equal( 2, occurrences.Count( occurrence => occurrence.Status == OccurrenceStatuses.Pending ) );
+		Assert.Equal( 5, ( await GetRunsAsync( schedule ) ).Length );
+
+		Assert.Equal( OccurrenceStatuses.Pending, ( await GetOccurrenceAsync( FirstOccurrence( other ) ) ).Status );
+		Assert.Empty( await GetRunsAsync( other ) );
+	}
+
+	// #26: a candidate found inconsistent (PENDING although its schedule is paused: a defect the
+	// management actions should have prevented) uses one of the claim's tries, like a failure. With
+	// ClaimCandidates = 2, three such candidates ahead of a good one end the claim after two: it answers no
+	// job (the candidates were handled, not failed, so nothing is thrown), and the good occurrence stays
+	// PENDING with no run.
+	[Fact]
+	public async Task InconsistentCandidatesUseTriesAndEndTheClaim()
+	{
+		for( int index = 0; index < 3; index++ )
+		{
+			string inconsistent = await InsertScheduleAsync( Now.AddMinutes( -3 + index * 0.5 ) );
+
+			// Paused without pausing its occurrence, which stays PENDING.
+			await _scheduleDatabase.ApplicationData.WriteAsync(
+					( session, context ) => session.SetPausedAsync( context, true, null ), inconsistent );
+		}
+
+		string good = await InsertDueScheduleAsync();
+
+		ExecutionCoordinator narrow = CreateCoordinator(
+				"run-narrow", SecurityManagerFactory.CreateAlwaysAuthorized( Claimant ),
+				new ExecutionCoordinatorOptions { ClaimCandidates = 2 } );
+
+		Assert.Null( await narrow.ClaimDueJobAsync( Claimant, 1, _jobType, _domain ) );
+
+		Assert.Equal( OccurrenceStatuses.Pending, ( await GetOccurrenceAsync( FirstOccurrence( good ) ) ).Status );
+		Assert.Empty( await GetRunsAsync( good ) );
+	}
+
+	// #26: each misfire SKIP limit is at least 1; the coordinator refuses a smaller one.
+	[Fact]
+	public void MisfireSkipLimitsBelowOneAreRefused()
+	{
+		foreach( ExecutionCoordinatorOptions options in new[]
+				{
+					new ExecutionCoordinatorOptions { MaximumMisfireSkipsPerSchedule = 0 },
+					new ExecutionCoordinatorOptions { MaximumMisfireSkipsPerClaim = 0 }
+				} )
+			Assert.Equal(
+					"options",
+					Assert.Throws<ArgumentException>(
+							() => CreateCoordinator( "rejected", SecurityManagerFactory.CreateWithoutPrincipal(), options ) ).ParamName );
+
+		CreateCoordinator(
+				"accepted", SecurityManagerFactory.CreateWithoutPrincipal(),
+				new ExecutionCoordinatorOptions { MaximumMisfireSkipsPerSchedule = 1, MaximumMisfireSkipsPerClaim = 1 } );
+	}
+
+	// #26: one claim makes at most MaximumMisfireSkipsPerClaim misfire SKIPs (15 here). The domain holds
+	// 20 late occurrences, one per schedule, each past its SKIP misfire threshold, ahead of a due one that
+	// is not late. The first dedicated claim skips 15, then ends its turn in the domain and answers no
+	// job, leaving the other 5 PENDING with no run; the next claim skips those 5 and claims the due one.
+	[Fact]
+	public async Task ADedicatedClaimStopsAtItsMisfireSkipLimitAndTheNextClaimGoesOn()
+	{
+		List<string> late = new();
+
+		for( int index = 0; index < 20; index++ )
+			late.Add( await InsertScheduleAsync( Now.AddMinutes( -30 ).AddSeconds( index ), MisfireHandlings.Skip ) );
+
+		string due = await InsertDueScheduleAsync();
+
+		ExecutionCoordinator limited = CreateCoordinator(
+				"run-limited", SecurityManagerFactory.CreateAlwaysAuthorized( Claimant ),
+				new ExecutionCoordinatorOptions { MaximumMisfireSkipsPerClaim = 15 } );
+
+		Assert.Null( await limited.ClaimDueJobAsync( Claimant, 1, _jobType, _domain ) );
+
+		OccurrenceInfo[] heads = await Task.WhenAll( late.Select( schedule => GetOccurrenceAsync( FirstOccurrence( schedule ) ) ) );
+
+		Assert.Equal( 15, heads.Count( head => head.Status == OccurrenceStatuses.Skipped ) );
+		Assert.Equal( late.Skip( 15 ), heads.Where( head => head.Status == OccurrenceStatuses.Pending ).Select( head => head.Schedule ) );
+
+		foreach( string schedule in late.Skip( 15 ) )
+			Assert.Empty( await GetRunsAsync( schedule ) );
+
+		Assert.Equal( due, ( await limited.ClaimDueJobAsync( Claimant, 2, _jobType, _domain ) )?.Context.Schedule );
+
+		foreach( string schedule in late )
+			Assert.Equal( OccurrenceStatuses.Skipped, ( await GetOccurrenceAsync( FirstOccurrence( schedule ) ) ).Status );
+	}
+
+	// Holds a row through holder while a claim runs (by default a shared claim of worker 1). On
+	// Postgres the claim must get next's occurrence without waiting (whileHeld then checks what it left
+	// alone, the row still held), and held's oldest occurrence is claimable once the row is released.
+	// On SQLite the claim must wait for the holder's unit, then get held's oldest occurrence.
+	private async Task AssertClaimPassesOverAsync( string held, string next, (Task Unit, TaskCompletionSource Release) holder,
+													Func<Task<ClaimedJob?>>? claimAsync = null, Func<Task>? whileHeld = null )
 	{
 		Task<ClaimedJob?> claim;
 
 		try
 		{
 			// Off the test's thread: SQLite's BEGIN IMMEDIATE waits for the write lock synchronously.
-			claim = Task.Run( () => _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ) );
+			claim = Task.Run( claimAsync ?? ( () => _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ) ) );
 
 			if( LocksRows )
+			{
 				Assert.Equal( next, ( await claim.WaitAsync( NoWaitBound ) )?.Context.Schedule );
+
+				if( whileHeld is not null )
+					await whileHeld();
+			}
 			else
 			{
 				await Task.Delay( ObservedWait );
@@ -2256,21 +2713,21 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 	// == Races ==
 
 	// A worker whose claim lapsed while its run was executing reports completion at the moment a
-	// peer's claim reaches the lapsed occurrence and would put it back. Both lock the occurrence's row
-	// (the report after the schedule's), so exactly one wins: the completion (the peer then finds
+	// peer's claim reaches the lapsed occurrence and would put it back. Both lock the schedule's row,
+	// then the occurrence's, so exactly one wins: the completion (the peer then finds
 	// nothing due), or the put-back (the late completion is then refused, and the peer claims the
 	// occurrence as a new run). The loser must never see a raw store failure instead — on Postgres,
 	// a serialization failure (40001) — and a reported run must never be put back.
 	//
-	// The put-back has one more legitimate shape on Postgres: the refused completion, which waited for
-	// the schedule's row, still holds the occurrence's row while the claim's next attempt reads it, so
-	// that read skips it ('skip locked') and the claim returns nothing. The occurrence is then PENDING,
-	// unheld, with its run aborted, and the next claim takes it.
+	// After a put-back the claim never comes back empty (#26): when its skipping reads find the schedule
+	// held by the completion that is about to be refused, its last resort waits for that unit and then
+	// claims the occurrence. (Before #26 the claim locked the occurrence first and skipped it, so it
+	// could return nothing.)
 	//
 	// This free race checks only that every outcome is one of these. Which ordering occurs is up to
 	// the scheduler and the load, so requiring both made the test flaky; each ordering has a
 	// deterministic test of its own (LapsedClaimNotReachedStillBelongsToItsHolder,
-	// CompletionFromAWorkerThatLostTheClaimIsRefused and ALateCompletionInFlightKeepsTheClaimFromWaiting).
+	// CompletionFromAWorkerThatLostTheClaimIsRefused and AClaimWaitsForALateCompletionInFlightAndThenFindsNothing).
 	[Fact]
 	public async Task LateCompletionRacingPutBackHasExactlyOneWinner()
 	{
@@ -2322,13 +2779,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 				runs.Length == 2 && first?.Result == RunResults.Aborted &&
 				occurrence.Status == OccurrenceStatuses.InProgress && occurrence.Lease?.ClaimedBy == claimerHolder;
 
-			bool putBackWonClaimSkipped =
-				completionError is ClaimNotHeldException && claimError is null && claimed is null &&
-				runs.Length == 1 && first?.Result == RunResults.Aborted &&
-				occurrence.Status == OccurrenceStatuses.Pending && occurrence.Lease is null &&
-				( await claiming.ClaimDueJobAsync( claimer, 1, _jobType, null ) )?.Context.Occurrence == occurrence.Identifier;
-
-			if( !( completionWon || putBackWon || putBackWonClaimSkipped ) )
+			if( !( completionWon || putBackWon ) )
 				failures.Add(
 						$"iteration {iteration} (stagger {stagger.TotalMilliseconds} ms): " +
 						$"completion {Describe( completionError )}; " +
@@ -2344,6 +2795,192 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		Assert.True( failures.Count == 0, string.Join( Environment.NewLine, failures ) );
 	}
 
+	// #26: every kind of unit that locks rows, run concurrently for a few seconds on a few shared
+	// schedules: shared and dedicated claims (with their last resorts), renewals, completion reports
+	// (successes and failures), releases on shutdown, pauses, resumes and definition updates, over
+	// single-instance and multi-instance schedules with several due occurrences each. Since #26 every
+	// unit that waits takes the schedule's row before an occurrence's, so none may fail: a deadlock
+	// (Postgres 40P01) or any other exception, thrown or logged by a coordinator, fails the test. The
+	// interleaving is up to the scheduler, so only what must hold whatever it was is asserted: no
+	// failure, and every schedule left consistent (its running occurrences within the instance limit,
+	// each holding an unfinished run that is its current one, no other run unfinished, and the
+	// occurrences' statuses in step with the paused flag). It is meaningful on Postgres, where units
+	// lock rows; on SQLite every write unit holds the database's write lock, so the units run in turn.
+	[Fact]
+	public async Task ConcurrentTransitionsOnSharedSchedulesNeitherFailNorLeaveThemInconsistent()
+	{
+		const int schedulesOfEachKind = 3;
+		const int dueOccurrences = 15;
+		const int claimers = 6;
+
+		// What bounds the test: every loop below runs until this time has passed, each step of it being
+		// one call, so the test ends within the bound plus the longest call.
+		TimeSpan duration = TimeSpan.FromSeconds( 3 );
+
+		List<string> schedules = new();
+
+		// RUN_ALL, so that no late occurrence is skipped as a misfire: each one is claimable.
+		foreach( bool allowMultipleInstances in new[] { false, true } )
+			for( int index = 0; index < schedulesOfEachKind; index++ )
+			{
+				string schedule = await InsertScheduleAsync(
+						Now.AddMinutes( -60 ), MisfireHandlings.RunAll, allowMultipleInstances: allowMultipleInstances );
+
+				await InsertOccurrencesAsync(
+						schedule, Enumerable.Range( 1, dueOccurrences - 1 ).Select( minute => Now.AddMinutes( -60 + minute ) ).ToArray() );
+
+				schedules.Add( schedule );
+			}
+
+		ConcurrentQueue<string> failures = new();
+		RecordingLogger<ExecutionCoordinator> logger = new();
+		int jobs = 0;
+		Stopwatch elapsed = Stopwatch.StartNew();
+		int nextWorker = 0;
+
+		// A claimer: claims (shared or dedicated, by its index) with a fresh worker number each time, so
+		// it never re-takes its own work, then renews or not, and reports success or failure, or releases
+		// the claim as on shutdown (which makes the occurrence claimable again at once).
+		async Task ClaimLoopAsync( int index )
+		{
+			ExecutionCoordinator coordinator = CreateCoordinator(
+					$"run-stress-{index}", SecurityManagerFactory.CreateAlwaysAuthorized( Claimant ), logger: logger );
+			Random random = new( index );
+
+			while( elapsed.Elapsed < duration )
+			{
+				int worker = Interlocked.Increment( ref nextWorker );
+
+				try
+				{
+					ClaimedJob? job = await coordinator.ClaimDueJobAsync(
+							Claimant, worker, _jobType, index % 2 == 0 ? null : _domain );
+
+					if( job is null )
+					{
+						await Task.Delay( TimeSpan.FromMilliseconds( 5 ) );
+
+						continue;
+					}
+
+					Interlocked.Increment( ref jobs );
+
+					if( random.Next( 2 ) == 0 )
+						await coordinator.RenewClaimAsync( job.Context.Run, Claimant, worker );
+
+					switch( random.Next( 4 ) )
+					{
+						case 0:
+							await coordinator.ReportCompletionAsync(
+									job.Context.Run, Claimant, worker, RunResults.Succeeded, new JobOutcome { Successful = true } );
+							break;
+
+						case 1:
+							await coordinator.ReportCompletionAsync(
+									job.Context.Run, Claimant, worker, RunResults.Failed, new JobOutcome { Successful = false } );
+							break;
+
+						default:
+							await coordinator.AbandonClaimAsync( job.Context.Run, Claimant, worker );
+							break;
+					}
+				}
+				catch( Exception exception )
+				{
+					failures.Enqueue( $"claimer {index}, worker {worker}: {Describe( exception )}" );
+				}
+			}
+		}
+
+		// The manager: pauses, resumes, and updates the definition (its timeout, which replaces no
+		// occurrence) of a schedule picked at random.
+		async Task ManageLoopAsync()
+		{
+			Random random = new( 1000 );
+
+			while( elapsed.Elapsed < duration )
+			{
+				string schedule = schedules[random.Next( schedules.Count )];
+
+				try
+				{
+					switch( random.Next( 3 ) )
+					{
+						case 0:
+							await _scheduler.PauseAsync( schedule );
+							break;
+
+						case 1:
+							await _scheduler.ResumeAsync( schedule );
+							break;
+
+						default:
+							ScheduleDefinition definition = ( await _scheduler.GetScheduleAsync( schedule ) ).Definition;
+
+							await _scheduler.UpdateDefinitionAsync(
+									schedule,
+									definition with
+									{
+										Timeout = definition.Timeout == TimeSpan.FromMinutes( 10 )
+													? TimeSpan.FromMinutes( 11 )
+													: TimeSpan.FromMinutes( 10 )
+									} );
+							break;
+					}
+				}
+				catch( Exception exception )
+				{
+					failures.Enqueue( $"manager on {schedule}: {Describe( exception )}" );
+				}
+			}
+		}
+
+		await Task.WhenAll(
+				Enumerable.Range( 0, claimers ).Select( index => Task.Run( () => ClaimLoopAsync( index ) ) )
+						.Append( Task.Run( ManageLoopAsync ) ) );
+
+		// A candidate that failed to claim is logged with its exception and passed over, not thrown.
+		foreach( RecordingLogger<ExecutionCoordinator>.Entry entry in logger.Entries.Where(
+					entry => entry.Level >= LogLevel.Warning || entry.Exception is not null ) )
+			failures.Enqueue( $"logged {entry.Level}: {entry.Message} {Describe( entry.Exception )}" );
+
+		foreach( string schedule in schedules )
+		{
+			ScheduleInfo info = await GetScheduleAsync( schedule );
+			OccurrenceInfo[] occurrences = await GetOccurrencesAsync( schedule );
+			ScheduleRun[] runs = await GetRunsAsync( schedule );
+			OccurrenceInfo[] running = occurrences.Where( occurrence => OccurrenceStatuses.Running.Contains( occurrence.Status ) )
+												.ToArray();
+
+			int limit = info.Definition.AllowMultipleInstances ? DomainSettings.DefaultMaximumInstances : 1;
+
+			if( running.Length > limit )
+				failures.Enqueue( $"{schedule}: {running.Length} running, limit {limit}" );
+
+			foreach( OccurrenceInfo occurrence in running )
+				if( occurrence.Lease is null ||
+					runs.SingleOrDefault( run => run.Identifier == occurrence.Run )?.Finished is not null )
+					failures.Enqueue( $"{schedule}: running occurrence {occurrence.Identifier} without a lease or an unfinished run" );
+
+			foreach( ScheduleRun run in runs.Where( run => run.Finished is null ) )
+				if( !running.Any( occurrence => occurrence.Run == run.Identifier ) )
+					failures.Enqueue( $"{schedule}: run {run.Identifier} unfinished, but no running occurrence's current run" );
+
+			string[] forbidden = info.State.Paused
+									? new[] { OccurrenceStatuses.Pending, OccurrenceStatuses.InProgress }
+									: new[] { OccurrenceStatuses.Paused, OccurrenceStatuses.Pausing };
+
+			foreach( OccurrenceInfo occurrence in occurrences.Where( occurrence => forbidden.Contains( occurrence.Status ) ) )
+				failures.Enqueue(
+						$"{schedule} ({( info.State.Paused ? "paused" : "not paused" )}): occurrence {occurrence.Identifier} " +
+						$"is {occurrence.Status}" );
+		}
+
+		Assert.True( failures.IsEmpty, string.Join( Environment.NewLine, failures ) );
+		// The test exercised the transitions at all: claims got jobs.
+		Assert.True( jobs > 0, "No claim got a job." );
+	}
+
 	// Waits until a unit other than the caller's holds the schedule's row: a read that skips locked
 	// rows then finds no schedule. Postgres only (SQLite skips nothing). The loop is bounded by
 	// NoWaitBound: a unit that never takes the lock fails the test instead of hanging it.
@@ -2357,12 +2994,14 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 	}
 
 	// A late completion caught in flight (it holds the schedule's row and waits for the occurrence's,
-	// which a third unit holds) keeps a peer's claim from reaching the lapsed occurrence, and the claim
-	// does not wait for it: it returns nothing at once. Released, the completion is recorded, the claim
-	// being still the reporter's own. On SQLite every write unit holds the database's write lock, so
-	// there is nothing to catch in flight: the completion and then the claim run in turn.
+	// which a third unit holds) keeps a peer's claim from reaching the lapsed occurrence. The claim's
+	// skipping reads pass the schedule over, and its last resort in the domain waits for the
+	// completion's unit (#26). Released, the completion is recorded, the claim being still the
+	// reporter's own, and the claim then finds the occurrence completed and answers no job. On SQLite
+	// every write unit holds the database's write lock, so there is nothing to catch in flight: the
+	// completion and then the claim run in turn.
 	[Fact]
-	public async Task ALateCompletionInFlightKeepsTheClaimFromWaiting()
+	public async Task AClaimWaitsForALateCompletionInFlightAndThenFindsNothing()
 	{
 		string schedule = await InsertDueScheduleAsync();
 
@@ -2382,6 +3021,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 		(Task unit, TaskCompletionSource release) = await HoldOccurrenceRowAsync( job.Context.Occurrence );
 		Task completion;
+		Task<ClaimedJob?> claim;
 
 		try
 		{
@@ -2389,7 +3029,11 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 			await WaitUntilScheduleRowIsHeldAsync( schedule );
 
-			Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 2, _jobType, null ).WaitAsync( NoWaitBound ) );
+			claim = Task.Run( () => _coordinator.ClaimDueJobAsync( Claimant, 2, _jobType, null ) );
+
+			await Task.Delay( ObservedWait );
+
+			Assert.False( claim.IsCompleted, "The claim's last resort should wait for the completion's unit." );
 			Assert.False( completion.IsCompleted, "The completion should wait for the occurrence's row." );
 		}
 		finally
@@ -2399,6 +3043,8 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 		await unit;
 		await completion.WaitAsync( NoWaitBound );
+
+		Assert.Null( await claim.WaitAsync( NoWaitBound ) );
 
 		Assert.Equal( RunResults.Succeeded, Assert.Single( await GetRunsAsync( schedule ) ).Result );
 		Assert.Equal( OccurrenceStatuses.Completed, ( await GetOccurrenceAsync( job.Context.Occurrence ) ).Status );
@@ -2596,12 +3242,13 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 	}
 
 	// A pause caught in flight holds the schedule's row: it locked the row and waits to write an
-	// occurrence of the schedule (a future one, whose row a third unit holds). A claim meanwhile does
-	// not wait for it and claims nothing of the schedule; released, the pause makes the due occurrence
-	// PAUSED. On SQLite every write unit holds the database's write lock, so there is nothing to catch
-	// in flight: the pause and then the claim run in turn.
+	// occurrence of the schedule (a future one, whose row a third unit holds). A claim meanwhile skips
+	// the schedule, finds nothing else, and its last resort in the domain waits for the pause's unit
+	// (#26); released, the pause makes the due occurrence PAUSED, and the claim, deciding on the
+	// occurrence as the pause left it, claims nothing. On SQLite every write unit holds the database's
+	// write lock, so there is nothing to catch in flight: the pause and then the claim run in turn.
 	[Fact]
-	public async Task AClaimDuringAPauseInFlightDoesNotWaitAndClaimsNothing()
+	public async Task AClaimDuringAPauseInFlightWaitsForItAndClaimsNothing()
 	{
 		string schedule = await InsertDueScheduleAsync();
 
@@ -2627,6 +3274,7 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 		(Task unit, TaskCompletionSource release) = await HoldOccurrenceRowAsync( future.Identifier );
 		Task pause;
+		Task<ClaimedJob?> claim;
 
 		try
 		{
@@ -2634,7 +3282,11 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 			await WaitUntilScheduleRowIsHeldAsync( schedule );
 
-			Assert.Null( await _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ).WaitAsync( NoWaitBound ) );
+			claim = Task.Run( () => _coordinator.ClaimDueJobAsync( Claimant, 1, _jobType, null ) );
+
+			await Task.Delay( ObservedWait );
+
+			Assert.False( claim.IsCompleted, "The claim's last resort should wait for the pause's unit." );
 			Assert.False( pause.IsCompleted, "The pause should wait for the future occurrence's row." );
 		}
 		finally
@@ -2644,6 +3296,8 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 
 		await unit;
 		await pause.WaitAsync( NoWaitBound );
+
+		Assert.Null( await claim.WaitAsync( NoWaitBound ) );
 
 		Assert.Equal( OccurrenceStatuses.Paused, ( await GetOccurrenceAsync( FirstOccurrence( schedule ) ) ).Status );
 		Assert.Equal( OccurrenceStatuses.Paused, ( await GetOccurrenceAsync( future.Identifier ) ).Status );
