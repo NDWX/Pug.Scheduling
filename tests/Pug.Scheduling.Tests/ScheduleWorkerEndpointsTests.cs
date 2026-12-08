@@ -15,13 +15,13 @@ namespace Pug.Scheduling.Tests;
 /// <see cref="SchedulingApiFixture.JobType"/>). Grants accumulate across the class's tests, so
 /// each test acts as users of its own.
 /// </summary>
-public class SchedulerWorkerEndpointsTests : IClassFixture<SchedulingApiFixture>
+public class ScheduleWorkerEndpointsTests : IClassFixture<SchedulingApiFixture>
 {
 	private const string OrdinaryUser = "user-1";
 
 	private readonly SchedulingApiFixture _fixture;
 
-	public SchedulerWorkerEndpointsTests( SchedulingApiFixture fixture )
+	public ScheduleWorkerEndpointsTests( SchedulingApiFixture fixture )
 	{
 		_fixture = fixture;
 	}
@@ -29,7 +29,7 @@ public class SchedulerWorkerEndpointsTests : IClassFixture<SchedulingApiFixture>
 	// Worker grants are qualified by the claimant identity of the worker being managed.
 	private void Grant( string user, string operation, string claimant ) =>
 		_fixture.Authorizations.Grant(
-				user, operation, SecurityObjectTypes.SchedulerWorker, identifier: claimant );
+				user, operation, SecurityObjectTypes.ScheduleWorker, identifier: claimant );
 
 	[Theory]
 	[InlineData( "GET", "/workers" )]

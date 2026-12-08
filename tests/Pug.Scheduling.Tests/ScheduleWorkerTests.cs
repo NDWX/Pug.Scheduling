@@ -14,7 +14,7 @@ namespace Pug.Scheduling.Tests;
 // Worker pump behavior against fake coordinator/handler registry: handler lookup, outcome classification,
 // timeout enforcement, detachment of handlers that ignore cancellation, and defensiveness against
 // third-party handler behavior.
-public class SchedulerWorkerTests
+public class ScheduleWorkerTests
 {
 	private sealed class FakeCoordinator : IExecutionCoordinator
 	{
@@ -221,21 +221,21 @@ public class SchedulerWorkerTests
 			MaxDetachedHandlers = maxDetachedHandlers
 		};
 
-	private static SchedulerWorker NewWorker( FakeCoordinator coordinator, IScheduledJobHandlerFactoryRegistry registry,
+	private static ScheduleWorker NewWorker( FakeCoordinator coordinator, IScheduledJobHandlerFactoryRegistry registry,
 											WorkerOptions? options = null, int number = 1,
 											UnrecordedSuccesses? unrecordedSuccesses = null ) =>
 		new( coordinator, registry,
 			options ?? new WorkerOptions { Claimant = "test-worker", PollInterval = TimeSpan.FromMilliseconds( 50 ) },
 			number,
 			TimeProvider.System,
-			NullLogger<SchedulerWorker>.Instance,
+			NullLogger<ScheduleWorker>.Instance,
 			unrecordedSuccesses );
 
 	private static async Task<(string Run, string Result, JobOutcome Outcome)> RunWorkerAsync(
 		FakeCoordinator coordinator, IScheduledJobHandlerFactoryRegistry registry, WorkerOptions? options = null,
 		int number = 1 )
 	{
-		SchedulerWorker worker = NewWorker( coordinator, registry, options, number );
+		ScheduleWorker worker = NewWorker( coordinator, registry, options, number );
 
 		await worker.StartAsync( CancellationToken.None );
 
@@ -396,7 +396,7 @@ public class SchedulerWorkerTests
 		FakeCoordinator coordinator = new(
 				NewJob( timeout: TimeSpan.FromMilliseconds( 100 ), run: "hanging" ), NewJob( run: "next" ) );
 
-		SchedulerWorker worker = NewWorker(
+		ScheduleWorker worker = NewWorker(
 				coordinator, new PerRunRegistry( new() { ["hanging"] = hanging, ["next"] = next } ), FastOptions() );
 
 		await worker.StartAsync( CancellationToken.None );
@@ -441,7 +441,7 @@ public class SchedulerWorkerTests
 		FakeCoordinator coordinator = new(
 				NewJob( timeout: TimeSpan.FromMilliseconds( 100 ), run: "hanging" ), NewJob( run: "next" ) );
 
-		SchedulerWorker worker = NewWorker(
+		ScheduleWorker worker = NewWorker(
 				coordinator, new PerRunRegistry( new() { ["hanging"] = hanging, ["next"] = Succeeding() } ),
 				FastOptions( maxDetachedHandlers: 1 ) );
 
@@ -485,7 +485,7 @@ public class SchedulerWorkerTests
 		FakeCoordinator coordinator = new( NewJob() ) { Renews = false };
 
 		// A generous grace: it is never waited for, the handler honours cancellation.
-		SchedulerWorker worker = NewWorker( coordinator, Registry( handler ), FastOptions( graceMilliseconds: 10_000 ) );
+		ScheduleWorker worker = NewWorker( coordinator, Registry( handler ), FastOptions( graceMilliseconds: 10_000 ) );
 
 		await worker.StartAsync( CancellationToken.None );
 
@@ -517,7 +517,7 @@ public class SchedulerWorkerTests
 		FakeCoordinator coordinator = new( NewJob() );
 
 		// A generous grace: it is never waited for, the handler honours cancellation.
-		SchedulerWorker worker = NewWorker( coordinator, Registry( handler ), FastOptions( graceMilliseconds: 10_000 ) );
+		ScheduleWorker worker = NewWorker( coordinator, Registry( handler ), FastOptions( graceMilliseconds: 10_000 ) );
 
 		await worker.StartAsync( CancellationToken.None );
 
@@ -538,7 +538,7 @@ public class SchedulerWorkerTests
 
 		FakeCoordinator coordinator = new( NewJob() );
 
-		SchedulerWorker worker = NewWorker(
+		ScheduleWorker worker = NewWorker(
 				coordinator, Registry( Cooperative( started, Signal() ) ), FastOptions( graceMilliseconds: 10_000 ) );
 
 		await worker.StartAsync( CancellationToken.None );
@@ -569,7 +569,7 @@ public class SchedulerWorkerTests
 					return new JobOutcome { Successful = true };
 				} );
 
-		SchedulerWorker worker = NewWorker( coordinator, Registry( hanging ), FastOptions() );
+		ScheduleWorker worker = NewWorker( coordinator, Registry( hanging ), FastOptions() );
 
 		await worker.StartAsync( CancellationToken.None );
 
@@ -596,7 +596,7 @@ public class SchedulerWorkerTests
 
 		FakeCoordinator coordinator = new( NewJob() ) { Renews = false };
 
-		SchedulerWorker worker = NewWorker(
+		ScheduleWorker worker = NewWorker(
 				coordinator, Registry( Cooperative( started, cancelled ) ), FastOptions() );
 
 		await worker.StartAsync( CancellationToken.None );
@@ -624,7 +624,7 @@ public class SchedulerWorkerTests
 			OnAbandon = () => Task.FromException<bool>( new InvalidOperationException( "unreachable" ) )
 		};
 
-		SchedulerWorker worker = NewWorker(
+		ScheduleWorker worker = NewWorker(
 				coordinator, Registry( Cooperative( started, Signal() ) ), FastOptions( graceMilliseconds: 10_000 ) );
 
 		await worker.StartAsync( CancellationToken.None );
@@ -643,7 +643,7 @@ public class SchedulerWorkerTests
 
 		FakeCoordinator coordinator = new( NewJob() ) { OnAbandon = () => new TaskCompletionSource<bool>().Task };
 
-		SchedulerWorker worker = NewWorker(
+		ScheduleWorker worker = NewWorker(
 				coordinator, Registry( Cooperative( started, Signal() ) ),
 				FastOptions( graceMilliseconds: 10_000 ) with { AbandonTimeout = TimeSpan.FromMilliseconds( 100 ) } );
 
@@ -665,7 +665,7 @@ public class SchedulerWorkerTests
 
 		FakeCoordinator coordinator = new( NewJob() ) { Renews = false };
 
-		SchedulerWorker worker = NewWorker( coordinator, Registry( hanging ), FastOptions() );
+		ScheduleWorker worker = NewWorker( coordinator, Registry( hanging ), FastOptions() );
 
 		await worker.StartAsync( CancellationToken.None );
 
@@ -706,7 +706,7 @@ public class SchedulerWorkerTests
 
 		FakeCoordinator coordinator = new( NewJob() );
 
-		SchedulerWorker worker = NewWorker( coordinator, Registry( hanging ), FastOptions() );
+		ScheduleWorker worker = NewWorker( coordinator, Registry( hanging ), FastOptions() );
 
 		await worker.StartAsync( CancellationToken.None );
 
@@ -742,7 +742,7 @@ public class SchedulerWorkerTests
 
 		FakeCoordinator coordinator = new( NewJob( timeout: TimeSpan.FromMilliseconds( 100 ) ) );
 
-		SchedulerWorker worker = NewWorker( coordinator, Registry( hanging ), FastOptions() );
+		ScheduleWorker worker = NewWorker( coordinator, Registry( hanging ), FastOptions() );
 
 		await worker.StartAsync( CancellationToken.None );
 
@@ -790,7 +790,7 @@ public class SchedulerWorkerTests
 
 		FakeCoordinator coordinator = new( NewJob() ) { Renews = false };
 
-		SchedulerWorker worker = NewWorker( coordinator, Registry( handler ), FastOptions( graceMilliseconds: 10_000 ) );
+		ScheduleWorker worker = NewWorker( coordinator, Registry( handler ), FastOptions( graceMilliseconds: 10_000 ) );
 
 		await worker.StartAsync( CancellationToken.None );
 
@@ -835,7 +835,7 @@ public class SchedulerWorkerTests
 
 		FakeCoordinator coordinator = new( NewJob() ) { Renews = false };
 
-		SchedulerWorker worker = NewWorker( coordinator, Registry( handler ), FastOptions( graceMilliseconds: 10_000 ) );
+		ScheduleWorker worker = NewWorker( coordinator, Registry( handler ), FastOptions( graceMilliseconds: 10_000 ) );
 
 		await worker.StartAsync( CancellationToken.None );
 
@@ -871,7 +871,7 @@ public class SchedulerWorkerTests
 
 		FakeCoordinator coordinator = new( NewJob( timeout: TimeSpan.FromMilliseconds( 100 ) ) );
 
-		SchedulerWorker worker = NewWorker( coordinator, Registry( handler ), FastOptions( graceMilliseconds: 10_000 ) );
+		ScheduleWorker worker = NewWorker( coordinator, Registry( handler ), FastOptions( graceMilliseconds: 10_000 ) );
 
 		await worker.StartAsync( CancellationToken.None );
 
@@ -910,7 +910,7 @@ public class SchedulerWorkerTests
 
 		FakeCoordinator coordinator = new( NewJob() );
 
-		SchedulerWorker worker = NewWorker( coordinator, Registry( handler ), FastOptions( graceMilliseconds: 10_000 ) );
+		ScheduleWorker worker = NewWorker( coordinator, Registry( handler ), FastOptions( graceMilliseconds: 10_000 ) );
 
 		await worker.StartAsync( CancellationToken.None );
 
@@ -931,7 +931,7 @@ public class SchedulerWorkerTests
 				NewJob( timeout: TimerBounds.Maximum + TimeSpan.FromMilliseconds( 1 ), run: "huge" ),
 				NewJob( run: "next" ) );
 
-		SchedulerWorker worker = NewWorker(
+		ScheduleWorker worker = NewWorker(
 				coordinator, new PerRunRegistry( new() { ["huge"] = never, ["next"] = Succeeding() } ), FastOptions() );
 
 		await worker.StartAsync( CancellationToken.None );
@@ -1046,7 +1046,7 @@ public class SchedulerWorkerTests
 	[Fact]
 	public void InfoReportsTheWorkersNumberAndJobType()
 	{
-		using SchedulerWorker worker = NewWorker(
+		using ScheduleWorker worker = NewWorker(
 				new FakeCoordinator( NewJob() ), Registry( new DelegateJobHandler( ( _, _, _ ) => null! ) ),
 				new WorkerOptions { Claimant = "report-workers", JobType = "report" },
 				7 );
@@ -1067,7 +1067,7 @@ public class SchedulerWorkerTests
 	[Fact]
 	public void InfoReportsADedicatedWorkersDomain()
 	{
-		using SchedulerWorker worker = NewWorker(
+		using ScheduleWorker worker = NewWorker(
 				new FakeCoordinator( NewJob() ), Registry( new DelegateJobHandler( ( _, _, _ ) => null! ) ),
 				new WorkerOptions { Claimant = "tenant-1-workers", Domain = "tenant-1" },
 				1 );
@@ -1082,9 +1082,9 @@ public class SchedulerWorkerTests
 
 		FakeCoordinator coordinator = new();
 
-		SchedulerWorker worker = new(
+		ScheduleWorker worker = new(
 				coordinator, Registry( Succeeding() ), FastOptions(), 1, new ManualTimeProvider( now ),
-				NullLogger<SchedulerWorker>.Instance );
+				NullLogger<ScheduleWorker>.Instance );
 
 		await worker.StartAsync( CancellationToken.None );
 
@@ -1294,7 +1294,7 @@ public class SchedulerWorkerTests
 			OnRenew = _ => Task.FromException<bool>( exception )
 		};
 
-		SchedulerWorker worker = NewWorker(
+		ScheduleWorker worker = NewWorker(
 				coordinator, Registry( Cooperative( Signal(), cancelled ) ), FastOptions( graceMilliseconds: 10_000 ) );
 
 		Stopwatch elapsed = Stopwatch.StartNew();
@@ -1306,7 +1306,7 @@ public class SchedulerWorkerTests
 			await cancelled.Task.WaitAsync( Bound );
 
 			// Not before the worker's deadline: ClaimDuration less the tolerance, from the claim.
-			Assert.True( elapsed.Elapsed >= ShortClaim - SchedulerWorker.LeaseTolerance - TimeSpan.FromMilliseconds( 50 ),
+			Assert.True( elapsed.Elapsed >= ShortClaim - ScheduleWorker.LeaseTolerance - TimeSpan.FromMilliseconds( 50 ),
 						$"Claim lost after {elapsed.Elapsed}." );
 
 			// The pump moves on; a lapsed claim is neither reported, released nor a fault.
@@ -1354,7 +1354,7 @@ public class SchedulerWorkerTests
 					return new JobOutcome { Successful = true };
 				} );
 
-		SchedulerWorker worker = NewWorker( coordinator, Registry( handler ), FastOptions() );
+		ScheduleWorker worker = NewWorker( coordinator, Registry( handler ), FastOptions() );
 
 		await worker.StartAsync( CancellationToken.None );
 
@@ -1383,7 +1383,7 @@ public class SchedulerWorkerTests
 			OnRenew = _ => new TaskCompletionSource<bool>().Task
 		};
 
-		SchedulerWorker worker = NewWorker( coordinator, Registry( Hanging( release ) ), FastOptions() );
+		ScheduleWorker worker = NewWorker( coordinator, Registry( Hanging( release ) ), FastOptions() );
 
 		await worker.StartAsync( CancellationToken.None );
 
@@ -1484,7 +1484,7 @@ public class SchedulerWorkerTests
 										: new ClaimNotHeldException( "run-1" ) )
 		};
 
-		SchedulerWorker worker = NewWorker( coordinator, Registry( Succeeding() ), FastOptions() );
+		ScheduleWorker worker = NewWorker( coordinator, Registry( Succeeding() ), FastOptions() );
 
 		await worker.StartAsync( CancellationToken.None );
 
@@ -1511,7 +1511,7 @@ public class SchedulerWorkerTests
 		};
 
 		// Without the host stopping, retries would go on for the 2-minute claim.
-		SchedulerWorker worker = NewWorker(
+		ScheduleWorker worker = NewWorker(
 				coordinator, Registry( Succeeding() ), FastOptions() with { PollInterval = TimeSpan.FromSeconds( 30 ) } );
 
 		await worker.StartAsync( CancellationToken.None );
@@ -1527,7 +1527,7 @@ public class SchedulerWorkerTests
 	[Fact]
 	public void OperatorPauseSetsNoFault()
 	{
-		using SchedulerWorker worker = NewWorker( new FakeCoordinator(), Registry( Succeeding() ), FastOptions() );
+		using ScheduleWorker worker = NewWorker( new FakeCoordinator(), Registry( Succeeding() ), FastOptions() );
 
 		worker.Pause();
 
@@ -1552,7 +1552,7 @@ public class SchedulerWorkerTests
 											OnReport = _ => throw new HttpRequestException( "unreachable" )
 										};
 
-		SchedulerWorker worker = NewWorker(
+		ScheduleWorker worker = NewWorker(
 				coordinator, Registry( Succeeding() ), FastOptions() with { PollInterval = pollInterval } );
 
 		await worker.StartAsync( CancellationToken.None );
@@ -1579,7 +1579,7 @@ public class SchedulerWorkerTests
 		FakeCoordinator coordinator = new( NewJob(), NewJob( run: "next" ) );
 
 		// Waiting a poll interval after the first run would miss the bound.
-		SchedulerWorker worker = NewWorker(
+		ScheduleWorker worker = NewWorker(
 				coordinator, Registry( Succeeding() ), FastOptions() with { PollInterval = TimeSpan.FromMinutes( 1 ) } );
 
 		await worker.StartAsync( CancellationToken.None );
@@ -1610,7 +1610,7 @@ public class SchedulerWorkerTests
 			OnReport = attempt => attempt <= 2 ? throw Failure( failure ) : Task.CompletedTask
 		};
 
-		SchedulerWorker worker = NewWorker(
+		ScheduleWorker worker = NewWorker(
 				coordinator, Registry( Counting( () => Interlocked.Increment( ref executions ) ) ), FastOptions() );
 
 		await worker.StartAsync( CancellationToken.None );
@@ -1643,7 +1643,7 @@ public class SchedulerWorkerTests
 		FakeCoordinator coordinator = new( NewJob() ) { OnClaim = () => throw new NotAuthorized() };
 
 		// PollInterval is 20 ms: a refused worker must not poll at it.
-		SchedulerWorker worker = NewWorker(
+		ScheduleWorker worker = NewWorker(
 				coordinator, Registry( Succeeding() ), FastOptions() with { RefusedPollRetryInterval = retryInterval } );
 
 		await worker.StartAsync( CancellationToken.None );
@@ -1691,7 +1691,7 @@ public class SchedulerWorkerTests
 		};
 
 		// A retry interval far beyond the test's bound: only the state change can end the wait.
-		SchedulerWorker worker = NewWorker(
+		ScheduleWorker worker = NewWorker(
 				coordinator, Registry( Succeeding() ),
 				FastOptions() with { RefusedPollRetryInterval = TimeSpan.FromMinutes( 5 ) } );
 
@@ -1724,7 +1724,7 @@ public class SchedulerWorkerTests
 		FakeCoordinator coordinator = new() { OnClaim = () => throw new HttpRequestException( "unreachable" ) };
 
 		// The default RefusedPollRetryInterval (1 min) would miss the bound.
-		SchedulerWorker worker = NewWorker( coordinator, Registry( Succeeding() ), FastOptions() );
+		ScheduleWorker worker = NewWorker( coordinator, Registry( Succeeding() ), FastOptions() );
 
 		await worker.StartAsync( CancellationToken.None );
 
@@ -1750,7 +1750,7 @@ public class SchedulerWorkerTests
 			OnReport = _ => throw Failure( failure )
 		};
 
-		SchedulerWorker worker = NewWorker( coordinator, Registry( Succeeding() ), FastOptions() );
+		ScheduleWorker worker = NewWorker( coordinator, Registry( Succeeding() ), FastOptions() );
 
 		Stopwatch elapsed = Stopwatch.StartNew();
 
@@ -1761,7 +1761,7 @@ public class SchedulerWorkerTests
 			// The pump polls again only once the report is given up on.
 			await coordinator.ClaimsReachedAsync( 2 ).WaitAsync( Bound );
 
-			Assert.True( elapsed.Elapsed >= ShortClaim - SchedulerWorker.LeaseTolerance - TimeSpan.FromMilliseconds( 50 ),
+			Assert.True( elapsed.Elapsed >= ShortClaim - ScheduleWorker.LeaseTolerance - TimeSpan.FromMilliseconds( 50 ),
 						$"Given up after {elapsed.Elapsed}." );
 
 			Assert.True( coordinator.ReportAttempts > 1 );
@@ -1814,7 +1814,7 @@ public class SchedulerWorkerTests
 			OnReport = _ => throw Failure( failure )
 		};
 
-		SchedulerWorker worker = NewWorker( coordinator, Registry( Hanging( release ) ), FastOptions() );
+		ScheduleWorker worker = NewWorker( coordinator, Registry( Hanging( release ) ), FastOptions() );
 
 		await worker.StartAsync( CancellationToken.None );
 
@@ -1856,7 +1856,7 @@ public class SchedulerWorkerTests
 
 		FailReportsOfTheFirstClaim( coordinator );
 
-		SchedulerWorker worker = NewWorker(
+		ScheduleWorker worker = NewWorker(
 				coordinator, Registry( Counting( () => Interlocked.Increment( ref executions ) ) ), FastOptions(),
 				unrecordedSuccesses: store );
 
@@ -1897,7 +1897,7 @@ public class SchedulerWorkerTests
 
 		// Worker 1 drops its report at the deadline, then waits a long PollInterval, so the next
 		// claim is worker 2's.
-		SchedulerWorker first = NewWorker(
+		ScheduleWorker first = NewWorker(
 				coordinator, registry, FastOptions() with { PollInterval = TimeSpan.FromMinutes( 1 ) }, 1, store );
 
 		await first.StartAsync( CancellationToken.None );
@@ -1906,7 +1906,7 @@ public class SchedulerWorkerTests
 
 		await first.StopAsync( CancellationToken.None ).WaitAsync( Bound );
 
-		SchedulerWorker second = NewWorker( coordinator, registry, FastOptions(), 2, store );
+		ScheduleWorker second = NewWorker( coordinator, registry, FastOptions(), 2, store );
 
 		await second.StartAsync( CancellationToken.None );
 
@@ -1950,7 +1950,7 @@ public class SchedulerWorkerTests
 
 		FailReportsOfTheFirstClaim( coordinator );
 
-		SchedulerWorker worker = NewWorker( coordinator, Registry( handler ), FastOptions() );
+		ScheduleWorker worker = NewWorker( coordinator, Registry( handler ), FastOptions() );
 
 		await worker.StartAsync( CancellationToken.None );
 
@@ -1984,7 +1984,7 @@ public class SchedulerWorkerTests
 
 		FailReportsOfTheFirstClaim( coordinator );
 
-		SchedulerWorker worker = NewWorker(
+		ScheduleWorker worker = NewWorker(
 				coordinator, Registry( Counting( () => Interlocked.Increment( ref executions ) ) ), FastOptions() );
 
 		await worker.StartAsync( CancellationToken.None );
@@ -2028,7 +2028,7 @@ public class SchedulerWorkerTests
 		// The first renewal answers "no longer held"; the replay needs no renewal.
 		FakeCoordinator coordinator = new( NewJob() ) { ReOffer = true, Renews = false };
 
-		SchedulerWorker worker = NewWorker( coordinator, Registry( handler ), FastOptions( graceMilliseconds: 10_000 ) );
+		ScheduleWorker worker = NewWorker( coordinator, Registry( handler ), FastOptions( graceMilliseconds: 10_000 ) );
 
 		await worker.StartAsync( CancellationToken.None );
 
@@ -2094,7 +2094,7 @@ public class SchedulerWorkerTests
 			}
 		};
 
-		SchedulerWorker worker = NewWorker(
+		ScheduleWorker worker = NewWorker(
 				coordinator, Registry( Succeeding() ),
 				FastOptions() with { RefusedPollRetryInterval = TimeSpan.FromMilliseconds( 50 ) } );
 
@@ -2117,7 +2117,7 @@ public class SchedulerWorkerTests
 	{
 		FakeCoordinator coordinator = new() { OnClaim = () => throw new NotAuthorized() };
 
-		SchedulerWorker worker = NewWorker(
+		ScheduleWorker worker = NewWorker(
 				coordinator, Registry( Succeeding() ),
 				FastOptions() with { RefusedPollRetryInterval = TimeSpan.FromMinutes( 5 ) } );
 

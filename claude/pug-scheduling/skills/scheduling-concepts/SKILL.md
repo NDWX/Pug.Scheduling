@@ -51,7 +51,7 @@ The recurrence's occurrences form one chain per schedule. An occurrence **holds 
 | `Attempt` | Which claim of the occurrence this run is: 1, 2, … (0 for a `SKIPPED` record) |
 | `Trigger` | `RunTriggers`: `SCHEDULE`, `MISFIRE`, `RETRY`, `MANUAL` |
 | `Started`, `Finished` | `Finished` is null while the run is in progress |
-| `Result` | `RunResults`: `SUCCEEDED`, `FAILED`, `TIMED_OUT` (reported); `SKIPPED`, `ABORTED` (the coordinator's: an interrupted run, whose occurrence was re-taken, put back or released). Null while in progress |
+| `Result` | `RunResults` (`Pug.Scheduling.Common`): `SUCCEEDED`, `FAILED`, `TIMED_OUT` (reported); `SKIPPED`, `ABORTED` (the coordinator's: an interrupted run, whose occurrence was re-taken, put back or released). Null while in progress |
 | `Outcome` | The handler's `JobOutcome { Successful, Details, Error }`. Null in progress, and for `SKIPPED` and `ABORTED` runs |
 | `ClaimedBy` | The worker that claimed it (audit only) |
 
@@ -65,7 +65,7 @@ The recurrence's occurrences form one chain per schedule. An occurrence **holds 
 | Administration | `ISchedulingAdministration`, implemented by `SchedulingAdministration` and `SchedulingAdministrationClient` | A domain's settings (`DomainSettings`), for the domain's operators |
 | Retention | `IScheduleRetention`, implemented by `ScheduleRetention`; opt-in hosted service `AddScheduleRetention` | Removes ended occurrences and their runs after `RetentionPeriod` (30 days), deleted schedules after `DeletedScheduleRetentionPeriod` (90 days). In-process only |
 | Execution coordination | `IExecutionCoordinator` (`Pug.Scheduling.ExecutionCoordinator.Abstractions`), implemented by `ExecutionCoordinator` and `ExecutionCoordinatorClient` (`Pug.Scheduling.ExecutionCoordinator.Client`) | Claim, renew, abandon, report. **The workers' only surface.** Due-ness, misfire, retry and next-occurrence rules all live behind it |
-| Worker | `SchedulerWorker` (`Pug.Scheduling.Worker`), a hosted service | Polls the coordinator, runs one attended job at a time, heartbeats, reports |
+| Worker | `ScheduleWorker` (`Pug.Scheduling.Worker`), a hosted service | Polls the coordinator, runs one attended job at a time, heartbeats, reports |
 | Job handler | `IScheduledJobHandler` + `IScheduledJobHandlerFactory` (`Pug.Scheduling.JobHandler.Abstractions`) | Your code: executes one run of a job type and returns a `JobOutcome` |
 
 Both facades are the same contract in-process and over HTTP, exceptions included. A worker cannot tell whether its coordinator is local or remote.

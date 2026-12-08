@@ -38,14 +38,14 @@ namespace Pug.Scheduling.Worker
 	/// <see cref="UnrecordedSuccesses"/> store; when the occurrence is claimed again, the outcome is
 	/// replayed instead of running the handler a second time.
 	/// </summary>
-	public sealed class SchedulerWorker : BackgroundService, ISchedulerWorker
+	public sealed class ScheduleWorker : BackgroundService, IScheduleWorker
 	{
 		private readonly IExecutionCoordinator _coordinator;
 		private readonly IScheduledJobHandlerFactoryRegistry _handlerFactories;
 		private readonly WorkerOptions _options;
 		private readonly int _worker;
 		private readonly TimeProvider _timeProvider;
-		private readonly ILogger<SchedulerWorker> _logger;
+		private readonly ILogger<ScheduleWorker> _logger;
 
 		// Successful outcomes this worker, or a peer sharing the store, could not get recorded;
 		// replayed when their occurrence is claimed again (D29).
@@ -106,12 +106,12 @@ namespace Pug.Scheduling.Worker
 		/// when their occurrence is claimed again. Share one store among every worker of the host on
 		/// the same coordinator (AddSchedulingWorkers does); null gives the worker a store of its own.
 		/// </param>
-		public SchedulerWorker( IExecutionCoordinator coordinator,
+		public ScheduleWorker( IExecutionCoordinator coordinator,
 								IScheduledJobHandlerFactoryRegistry handlerFactories,
 								WorkerOptions options,
 								int number,
 								TimeProvider timeProvider,
-								ILogger<SchedulerWorker> logger,
+								ILogger<ScheduleWorker> logger,
 								UnrecordedSuccesses unrecordedSuccesses = null )
 		{
 			_coordinator = coordinator ?? throw new ArgumentNullException( nameof(coordinator) );

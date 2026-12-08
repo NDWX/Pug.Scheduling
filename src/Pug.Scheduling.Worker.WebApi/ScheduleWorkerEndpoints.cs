@@ -9,37 +9,37 @@ using Pug.Scheduling.WebApi.Models;
 
 namespace Pug.Scheduling.Worker.WebApi;
 
-public static class SchedulerWorkerEndpoints
+public static class ScheduleWorkerEndpoints
 {
 	/// <summary>
 	/// Maps management endpoints for the workers hosted in this process, under
-	/// <see cref="SchedulerWorkerEndpointOptions.BasePath"/> (default <c>workers</c>), onto the given route builder; individual workers are addressed by
-	/// their host-wide worker number through <see cref="ISchedulerWorkerRegistry"/>. They live in
+	/// <see cref="ScheduleWorkerEndpointOptions.BasePath"/> (default <c>workers</c>), onto the given route builder; individual workers are addressed by
+	/// their host-wide worker number through <see cref="IScheduleWorkerRegistry"/>. They live in
 	/// their own package because a worker may be hosted out-of-process, where the host reaches the
 	/// scheduler solely through the execution coordinator's transport and has no reason to
 	/// reference the scheduler's own WebApi.
 	/// Unlike the schedule endpoints, these enforce authorization themselves:
-	/// <see cref="ISchedulerWorker"/> performs none, so every caller requires an explicit
+	/// <see cref="IScheduleWorker"/> performs none, so every caller requires an explicit
 	/// <see cref="WorkerSecurityOperations"/> grant on
-	/// <see cref="SecurityObjectTypes.SchedulerWorker"/> qualified by the worker's claimant
+	/// <see cref="SecurityObjectTypes.ScheduleWorker"/> qualified by the worker's claimant
 	/// identity. There is no owner exemption — worker management is an operator concern.
 	/// The group also requires an authenticated caller whom the host's
 	/// <see cref="ISecurityManager"/> maps to a principal, plus the policies of
-	/// <see cref="SchedulerWorkerEndpointOptions.AuthorizationPolicies"/> (the host's
+	/// <see cref="ScheduleWorkerEndpointOptions.AuthorizationPolicies"/> (the host's
 	/// <c>DefaultPolicy</c> when it sets none);
 	/// neither a host policy nor <c>AllowAnonymous()</c> on the returned group lifts that (401
 	/// without authentication, 403 without a principal), so the grant checks below always have a
 	/// principal to ask.
 	/// Returns the endpoints' route group so the host can add further conventions to them.
 	/// </summary>
-	public static RouteGroupBuilder MapSchedulerWorkerEndpoints( this IEndpointRouteBuilder routes,
-																	SchedulerWorkerEndpointOptions? options = null )
+	public static RouteGroupBuilder MapScheduleWorkerEndpoints( this IEndpointRouteBuilder routes,
+																	ScheduleWorkerEndpointOptions? options = null )
 	{
-		options ??= new SchedulerWorkerEndpointOptions();
+		options ??= new ScheduleWorkerEndpointOptions();
 
 		// The policies are the host's transport gate: they decide who may call this API at all.
 		// They are not the grant decisions: each handler below still checks the caller's
-		// WorkerSecurityOperations grant, because ISchedulerWorker performs none of its own.
+		// WorkerSecurityOperations grant, because IScheduleWorker performs none of its own.
 		RouteGroupBuilder group = routes.MapGroup( ApiBasePaths.Normalize( options.BasePath, nameof(options.BasePath) ) );
 
 		// An authenticated user is always required, whatever the host's policies; they are added
@@ -47,30 +47,30 @@ public static class SchedulerWorkerEndpoints
 		ApiAccess.RequireAuthenticatedPrincipal( group, options.AuthorizationPolicies, nameof(options) );
 
 		group.MapGet( "", GetWorkers )
-			.WithName( "GetSchedulerWorkers" )
-			.WithTags( "SchedulerWorker" )
+			.WithName( "GetScheduleWorkers" )
+			.WithTags( "ScheduleWorker" )
 			.WithSummary( "Get runtime status of the workers hosted in this process that the caller may view" )
 			.Produces<WorkerInfo[]>( StatusCodes.Status200OK );
 
 		group.MapGet( "{worker:int}", GetWorkerInfo )
-			.WithName( "GetSchedulerWorkerInfo" )
-			.WithTags( "SchedulerWorker" )
+			.WithName( "GetScheduleWorkerInfo" )
+			.WithTags( "ScheduleWorker" )
 			.WithSummary( "Get runtime status of a worker hosted in this process" )
 			.Produces<WorkerInfo>( StatusCodes.Status200OK )
 			.Produces( StatusCodes.Status403Forbidden )
 			.Produces( StatusCodes.Status404NotFound );
 
 		group.MapPost( "{worker:int}/pause", PauseWorker )
-			.WithName( "PauseSchedulerWorker" )
-			.WithTags( "SchedulerWorker" )
+			.WithName( "PauseScheduleWorker" )
+			.WithTags( "ScheduleWorker" )
 			.WithSummary( "Stop the worker claiming further jobs" )
 			.Produces<WorkerInfo>( StatusCodes.Status200OK )
 			.Produces( StatusCodes.Status403Forbidden )
 			.Produces( StatusCodes.Status404NotFound );
 
 		group.MapPost( "{worker:int}/resume", ResumeWorker )
-			.WithName( "ResumeSchedulerWorker" )
-			.WithTags( "SchedulerWorker" )
+			.WithName( "ResumeScheduleWorker" )
+			.WithTags( "ScheduleWorker" )
 			.WithSummary( "Resume job claiming by the worker" )
 			.Produces<WorkerInfo>( StatusCodes.Status200OK )
 			.Produces( StatusCodes.Status403Forbidden )
@@ -89,7 +89,7 @@ public static class SchedulerWorkerEndpoints
 									operation,
 									new NounQualifier
 									{
-										Type = SecurityObjectTypes.SchedulerWorker,
+										Type = SecurityObjectTypes.ScheduleWorker,
 										Identifier = claimant
 									},
 									string.Empty
@@ -99,7 +99,7 @@ public static class SchedulerWorkerEndpoints
 	// Lists only the workers whose claimant the caller may view; an empty list rather than 403
 	// when there are none, since the caller may be entitled to workers another host runs.
 	private static async Task<IResult> GetWorkers(
-		[FromServices] ISchedulerWorkerRegistry registry,
+		[FromServices] IScheduleWorkerRegistry registry,
 		[FromServices] ISecurityManager securityManager )
 	{
 		List<WorkerInfo> visible = new();
@@ -107,7 +107,7 @@ public static class SchedulerWorkerEndpoints
 		// Grants are per claimant, and a group's workers share one, so each is checked once.
 		Dictionary<string, bool> authorized = new();
 
-		foreach( ISchedulerWorker worker in registry.Workers )
+		foreach( IScheduleWorker worker in registry.Workers )
 		{
 			WorkerInfo info = worker.GetInfo();
 
@@ -128,10 +128,10 @@ public static class SchedulerWorkerEndpoints
 
 	private static async Task<IResult> GetWorkerInfo(
 		int worker,
-		[FromServices] ISchedulerWorkerRegistry registry,
+		[FromServices] IScheduleWorkerRegistry registry,
 		[FromServices] ISecurityManager securityManager )
 	{
-		ISchedulerWorker? instance = registry.Find( worker );
+		IScheduleWorker? instance = registry.Find( worker );
 
 		if( instance is null )
 			return Results.NotFound();
@@ -149,17 +149,17 @@ public static class SchedulerWorkerEndpoints
 
 	private static Task<IResult> PauseWorker(
 		int worker,
-		[FromServices] ISchedulerWorkerRegistry registry,
+		[FromServices] IScheduleWorkerRegistry registry,
 		[FromServices] ISecurityManager securityManager ) =>
 		SetPausedAsync( registry.Find( worker ), securityManager, paused: true );
 
 	private static Task<IResult> ResumeWorker(
 		int worker,
-		[FromServices] ISchedulerWorkerRegistry registry,
+		[FromServices] IScheduleWorkerRegistry registry,
 		[FromServices] ISecurityManager securityManager ) =>
 		SetPausedAsync( registry.Find( worker ), securityManager, paused: false );
 
-	private static async Task<IResult> SetPausedAsync( ISchedulerWorker? worker, ISecurityManager securityManager,
+	private static async Task<IResult> SetPausedAsync( IScheduleWorker? worker, ISecurityManager securityManager,
 													bool paused )
 	{
 		if( worker is null )

@@ -24,11 +24,11 @@ The host supplies what the library never chooses for itself:
 | The engine's ADO.NET provider | `Npgsql`, or `Microsoft.Data.Sqlite` (the full package: the SQLite store references only `Microsoft.Data.Sqlite.Core`, so the host supplies the native bundle) |
 | `Pug.Scheduling.WebApi` | `MapSchedulingEndpoints`, `MapExecutionCoordinatorEndpoints`, `MapSchedulingAdministrationEndpoints`. Skip it for in-process-only use |
 | `Pug.Scheduling.Worker.DependencyInjection` | Workers in this process (`scheduling-workers`) |
-| `Pug.Scheduling.Worker.WebApi` | `MapSchedulerWorkerEndpoints`, only where workers run (`scheduling-workers`) |
+| `Pug.Scheduling.Worker.WebApi` | `MapScheduleWorkerEndpoints`, only where workers run (`scheduling-workers`) |
 | `Pug.Application.Security` | `SecurityManager`, unless you have your own `ISecurityManager`. The library references `Pug.Application.Security.Abstractions` 3.1.0 |
 | `dbup-postgresql` / `dbup-sqlite` | Applying the schema (any migration tool works) |
 
-The implementation packages target **net10.0**, so the host does too. The contracts (`Models`, `Abstractions`, `JobHandler.Abstractions`, `WebApi.Models`, `Client`) also target net6.0 and net8.0. Keep every `Pug.Scheduling.*` package at one version.
+The implementation packages target **net10.0**, so the host does too. The contracts (the `Models`, `Abstractions`, `Common` and `WebApi` models projects, `JobHandler.Abstractions`, and both clients) also target net6.0 and net8.0. Keep every `Pug.Scheduling.*` package at one version.
 
 ## A complete host (Postgres, workers in-process and remote)
 
@@ -203,7 +203,7 @@ What is checked (constants: `SecurityOperations` in `Pug.Scheduling.Abstractions
 | Read, update, delete, pause, resume, enable, disable, run-now, read runs | `GET_INFO`, `SET_DEFINITION`, `DELETE`, `PAUSE`, `RESUME`, `ENABLE`, `DISABLE`, `RUN_NOW`, `GET_RUN_HISTORY` | `{ Domain, Type = "SCHEDULE", Identifier = schedule }` | the caller owns it (**owner rule**: `Owner.Type == "USER"` and `Owner.Identifier` is the caller's) |
 | Register for another owner | `CREATE_ON_BEHALF` | `{ Domain = definition's, Type = owner.Type, Identifier = owner.Identifier }` | the owner is omitted or is the caller. There is no `CREATE` operation: registering for oneself needs no grant |
 | Claim, renew, abandon, complete | `CLAIM_JOBS`, `RENEW_CLAIM`, `ABANDON_CLAIM`, `REPORT_COMPLETION` | `{ Domain, Type = "EXECUTION_COORDINATOR", Identifier = claimant }`: a dedicated claim's domain, each domain a shared claim tries, or the run's domain | `CurrentPrincipal` is null; a renewal, release or report of a run that does not exist (no domain to check in: answered as not held or unknown) |
-| Worker management | `GET_INFO`, `PAUSE`, `RESUME` | `{ Type = "SCHEDULER_WORKER", Identifier = claimant }`, no domain | never; no owner rule |
+| Worker management | `GET_INFO`, `PAUSE`, `RESUME` | `{ Type = "SCHEDULE_WORKER", Identifier = claimant }`, no domain | never; no owner rule |
 | Read or set a domain's settings | `GET_DOMAIN_SETTINGS`, `SET_DOMAIN_SETTINGS` (`AdministrationSecurityOperations`) | `{ Domain, Type = "SCHEDULING_DOMAIN" }` | never; no owner rule |
 | List, add or remove a domain's exclusions from shared claims | `GET_DOMAIN_EXCLUSIONS`, `ADD_DOMAIN_EXCLUSION`, `REMOVE_DOMAIN_EXCLUSION` | `{ Domain, Type = "SCHEDULING_DOMAIN" }`; a listing without a domain checks each domain it read and drops those not granted | never; no owner rule |
 
@@ -211,7 +211,7 @@ What is checked (constants: `SecurityOperations` in `Pug.Scheduling.Abstractions
   - **a dedicated host** (its groups set `WorkerOptions.Domain`): in its domain, on the full qualifier (domain, `EXECUTION_COORDINATOR`, its claimant);
   - **a shared host:** in every domain it should serve. How "any domain" is expressed is your provider's. Pug.Authorized looks a grant up from the exact object (domain, `EXECUTION_COORDINATOR`, claimant), to the type in the domain (domain, `EXECUTION_COORDINATOR`), to the operation in the domain on no type (domain), both of which let a host act as **every claimant in that domain**, to the operation on no object, which covers **every domain and every claimant**. **Under Pug.Authorized a shared host's grant is the operation on no object**, so give it only to a shared host's service principal, which may then act as any claimant.
   - A shared claim skips a domain its claimant lacks `CLAIM_JOBS` in (logged at Error once per claimant and domain, for at most 10,000 such pairs) and is never refused for missing grants: it answers no job, so a shared claimant granted nowhere shows only through those Errors, never as `WorkerInfo.Fault` = `CLAIM_REFUSED`.
-- **Decide on `( resource.Type, operation )`, never on the operation alone.** `GET_INFO`, `PAUSE` and `RESUME` exist for both `SCHEDULE` and `SCHEDULER_WORKER`, and `CREATE_ON_BEHALF` arrives with the owner's type (`USER`, …) as its resource type.
+- **Decide on `( resource.Type, operation )`, never on the operation alone.** `GET_INFO`, `PAUSE` and `RESUME` exist for both `SCHEDULE` and `SCHEDULE_WORKER`, and `CREATE_ON_BEHALF` arrives with the owner's type (`USER`, …) as its resource type.
 - **Tenancy is yours:** `Domain` is on every schedule qualifier. Your provider decides which domains a principal may act in.
 - **Payloads are not secret:** anyone holding `LIST` or `GET_INFO` on a schedule reads its `Payload`. Keep credentials out of it; store a reference the handler resolves.
 
@@ -271,7 +271,7 @@ Every time the facades decide on or record is read from **`ISchedulingClock`** i
 
 | Topology | This host | Elsewhere |
 |---|---|---|
-| **All-in-one** | `AddScheduling`, job types, handlers and `AddSchedulingWorkers`; `MapSchedulingEndpoints` (+ `MapSchedulerWorkerEndpoints`). No coordinator endpoints. SQLite works | nothing |
+| **All-in-one** | `AddScheduling`, job types, handlers and `AddSchedulingWorkers`; `MapSchedulingEndpoints` (+ `MapScheduleWorkerEndpoints`). No coordinator endpoints. SQLite works | nothing |
 | **Scheduler + coordinator, remote workers** | `AddScheduling`, job types; `MapSchedulingEndpoints` and `MapExecutionCoordinatorEndpoints`; a service identity per worker group, granted the coordinator operations on its claimant | worker hosts bind `ExecutionCoordinatorClient` (`scheduling-workers`) and reference no store |
 | **API-only** | `AddScheduling`, job types; `MapSchedulingEndpoints` only, no workers | jobs execute in hosts on the same Postgres store with in-process workers, or in remote workers through a coordinator host |
 

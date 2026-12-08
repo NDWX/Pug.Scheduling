@@ -40,7 +40,7 @@ public sealed class SchedulingApiFixture : IAsyncLifetime
 	// How each API is mapped; null maps it with its defaults, as a host that configures nothing.
 	private readonly SchedulingEndpointOptions? _schedulingOptions;
 	private readonly ExecutionCoordinatorEndpointOptions? _coordinatorOptions;
-	private readonly SchedulerWorkerEndpointOptions? _workerOptions;
+	private readonly ScheduleWorkerEndpointOptions? _workerOptions;
 	private readonly Action<AuthorizationOptions>? _configureAuthorization;
 
 	// Conventions the host adds to every API's returned route group (AllowAnonymous(), say).
@@ -52,7 +52,7 @@ public sealed class SchedulingApiFixture : IAsyncLifetime
 
 	// For the suites that host the APIs under a custom base path or policies.
 	internal SchedulingApiFixture( SchedulingEndpointOptions? scheduling, ExecutionCoordinatorEndpointOptions? coordinator,
-									SchedulerWorkerEndpointOptions? workers, Action<AuthorizationOptions>? configureAuthorization,
+									ScheduleWorkerEndpointOptions? workers, Action<AuthorizationOptions>? configureAuthorization,
 									Action<RouteGroupBuilder>? configureGroups = null )
 	{
 		_schedulingOptions = scheduling;
@@ -80,9 +80,9 @@ public sealed class SchedulingApiFixture : IAsyncLifetime
 
 	// Worker 1 claims any job type under WorkerClaimant; worker 2 only JobType under
 	// OtherWorkerClaimant.
-	internal FakeSchedulerWorker Worker { get; } = new( WorkerClaimant, 1 );
+	internal FakeScheduleWorker Worker { get; } = new( WorkerClaimant, 1 );
 
-	internal FakeSchedulerWorker OtherWorker { get; } = new( OtherWorkerClaimant, 2, JobType );
+	internal FakeScheduleWorker OtherWorker { get; } = new( OtherWorkerClaimant, 2, JobType );
 
 	internal static JsonSerializerOptions JsonOptions { get; } = new( JsonSerializerDefaults.Web );
 
@@ -146,7 +146,7 @@ public sealed class SchedulingApiFixture : IAsyncLifetime
 				coordinatorOptions: new ExecutionCoordinatorOptions { ClaimCandidates = 100 } );
 		services.AddSchedulableJobType( JobType );
 
-		services.AddSingleton<ISchedulerWorkerRegistry>( new FakeSchedulerWorkerRegistry( Worker, OtherWorker ) );
+		services.AddSingleton<IScheduleWorkerRegistry>( new FakeScheduleWorkerRegistry( Worker, OtherWorker ) );
 	}
 
 	private void Configure( IApplicationBuilder app )
@@ -164,7 +164,7 @@ public sealed class SchedulingApiFixture : IAsyncLifetime
 					{
 						endpoints.MapSchedulingEndpoints( _schedulingOptions ),
 						endpoints.MapExecutionCoordinatorEndpoints( _coordinatorOptions ),
-						endpoints.MapSchedulerWorkerEndpoints( _workerOptions ),
+						endpoints.MapScheduleWorkerEndpoints( _workerOptions ),
 						endpoints.MapSchedulingAdministrationEndpoints()
 					};
 

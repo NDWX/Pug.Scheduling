@@ -9,11 +9,11 @@ namespace Pug.Scheduling.Worker.DependencyInjection
 	{
 		/// <summary>
 		/// Registers a group of <see cref="WorkerOptions.Workers"/> identical
-		/// <see cref="SchedulerWorker"/> hosted services claiming as <see cref="WorkerOptions.Claimant"/>
+		/// <see cref="ScheduleWorker"/> hosted services claiming as <see cref="WorkerOptions.Claimant"/>
 		/// (and only <see cref="WorkerOptions.JobType"/>, if set). Call once per group. Worker numbers
 		/// are host-wide and deterministic: 1..N across all groups, in registration order, so a
 		/// restarted host re-takes its own claims.
-		/// Also registers <see cref="ISchedulerWorkerRegistry"/> (the management surface over every
+		/// Also registers <see cref="IScheduleWorkerRegistry"/> (the management surface over every
 		/// hosted worker) and the <see cref="IScheduledJobHandlerFactoryRegistry"/> that resolves
 		/// handler factories registered with <see cref="AddScheduledJobHandler{THandler}"/> or
 		/// <see cref="AddScheduledJobHandlerFactory{TFactory}"/>. The host must provide logging.
@@ -37,18 +37,18 @@ namespace Pug.Scheduling.Worker.DependencyInjection
 			options ??= new WorkerOptions();
 			options.Validate();
 
-			SchedulerWorkerRegistrations registrations = GetOrAddRegistrations( serviceCollection );
+			ScheduleWorkerRegistrations registrations = GetOrAddRegistrations( serviceCollection );
 
-			SchedulerWorkerGroup group = registrations.Add( options, coordinator );
+			ScheduleWorkerGroup group = registrations.Add( options, coordinator );
 
 			serviceCollection.TryAddSingleton<IScheduledJobHandlerFactoryRegistry>(
 					provider => new JobHandlerFactoryRegistry( provider ) );
 
 			// Built once from the final registrations, after every group has been added.
-			serviceCollection.TryAddSingleton<SchedulerWorkerRegistry>( registrations.CreateRegistry );
+			serviceCollection.TryAddSingleton<ScheduleWorkerRegistry>( registrations.CreateRegistry );
 
-			serviceCollection.TryAddSingleton<ISchedulerWorkerRegistry>(
-					provider => provider.GetRequiredService<SchedulerWorkerRegistry>() );
+			serviceCollection.TryAddSingleton<IScheduleWorkerRegistry>(
+					provider => provider.GetRequiredService<ScheduleWorkerRegistry>() );
 
 			// One IHostedService registration per worker, each resolving the registry's instance.
 			// Not AddHostedService: it uses TryAddEnumerable, which deduplicates factory
@@ -59,7 +59,7 @@ namespace Pug.Scheduling.Worker.DependencyInjection
 				int worker = group.FirstWorker + index;
 
 				serviceCollection.AddSingleton<IHostedService>(
-						provider => provider.GetRequiredService<SchedulerWorkerRegistry>().Find( worker ) );
+						provider => provider.GetRequiredService<ScheduleWorkerRegistry>().Find( worker ) );
 			}
 
 			return serviceCollection;
@@ -108,16 +108,16 @@ namespace Pug.Scheduling.Worker.DependencyInjection
 				throw new ArgumentException( "Value cannot be null or whitespace.", nameof(jobType) );
 		}
 
-		private static SchedulerWorkerRegistrations GetOrAddRegistrations( IServiceCollection serviceCollection )
+		private static ScheduleWorkerRegistrations GetOrAddRegistrations( IServiceCollection serviceCollection )
 		{
 			ServiceDescriptor existing = serviceCollection.FirstOrDefault(
-					descriptor => descriptor.ServiceType == typeof(SchedulerWorkerRegistrations) &&
+					descriptor => descriptor.ServiceType == typeof(ScheduleWorkerRegistrations) &&
 								descriptor.ImplementationInstance is not null );
 
-			if( existing?.ImplementationInstance is SchedulerWorkerRegistrations registrations )
+			if( existing?.ImplementationInstance is ScheduleWorkerRegistrations registrations )
 				return registrations;
 
-			SchedulerWorkerRegistrations created = new();
+			ScheduleWorkerRegistrations created = new();
 
 			serviceCollection.AddSingleton( created );
 

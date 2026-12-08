@@ -12,20 +12,21 @@ Design rationale for every major shape lives in [`docs/DECISIONS.md`](docs/DECIS
 | Package | What it is for |
 |---|---|
 | `Pug.Scheduling.Models` | Entities and wire contracts. Referenced by everything. |
+| `Pug.Scheduling.ExecutionCoordinator.Models` · `.Worker.Models` | `ClaimedJob`, `ScheduledJobContext` and `JobOutcome` (a claim, the run a handler receives, its result), and `WorkerInfo` (a worker's status), each beside its contract; namespace `Pug.Scheduling.Models`. |
 | `Pug.Scheduling.Common` | `SecurityObjectTypes` and `TimerBounds`, shared by every side. |
 | `Pug.Scheduling.Abstractions` | `IScheduler`, `ISchedulingAdministration`, `IScheduleRetention`, options, the scheduler's security constants. |
 | `Pug.Scheduling.ExecutionCoordinator.Abstractions` | `IExecutionCoordinator`, the workers' only surface, with its exceptions and security constants. |
-| `Pug.Scheduling.Worker.Abstractions` | `ISchedulerWorker`, `ISchedulerWorkerRegistry` and `WorkerSecurityOperations`, worker management. |
+| `Pug.Scheduling.Worker.Abstractions` | `IScheduleWorker`, `IScheduleWorkerRegistry` and `WorkerSecurityOperations`, worker management. |
 | `Pug.Scheduling` | The facades: `Scheduler` (management), `SchedulingAdministration` (domain settings) and `ExecutionCoordinator` (execution), plus `ScheduleRetention`. |
 | `Pug.Scheduling.Data.Abstractions` · `.Data.Dapper` · `.Data.Postgres` · `.Data.SQLite` | Schedule store contract (storage primitives and `UnitsOfWork`), the shared Dapper session, and the Postgres and SQLite providers. |
 | `Pug.Scheduling.JobHandler.Abstractions` | `IScheduledJobHandler`, `IScheduledJobHandlerFactory` and its registry — all a handler author references. |
-| `Pug.Scheduling.Worker` | `SchedulerWorker` — the execution pump, one attended job at a time — and `WorkerOptions`. |
+| `Pug.Scheduling.Worker` | `ScheduleWorker` — the execution pump, one attended job at a time — and `WorkerOptions`. |
 | `Pug.Scheduling.Worker.DependencyInjection` | `AddSchedulingWorkers` (one call per worker group), `AddScheduledJobHandler<T>`, `AddScheduledJobHandlerFactory<T>` — the worker host's DI. |
 | `Pug.Scheduling.DependencyInjection` | `AddScheduling`, `AddScheduleRetention` (opt-in), job type registration (`AddSchedulableJobType`, `AddJobPayloadValidator`). |
 | `Pug.Scheduling.Services` | The hosted services: `ScheduleRetentionService`, which `AddScheduleRetention` registers, or a host constructs itself. |
-| `Pug.Scheduling.WebApi.Models` | HTTP surface contracts shared by the endpoints and the clients. |
+| `Pug.Scheduling.WebApi.Common` · `.WebApi.Models` · `.ExecutionCoordinator.WebApi.Models` | HTTP surface contracts shared by the endpoints and the clients: those every surface shares, the scheduler's and administration's, and the coordinator's. |
 | `Pug.Scheduling.WebApi` | `MapSchedulingEndpoints()`, `MapExecutionCoordinatorEndpoints()`, `MapSchedulingAdministrationEndpoints()`. |
-| `Pug.Scheduling.Worker.WebApi` | `MapSchedulerWorkerEndpoints()` — separate so a worker host references nothing it does not need. |
+| `Pug.Scheduling.Worker.WebApi` | `MapScheduleWorkerEndpoints()` — separate so a worker host references nothing it does not need. |
 | `Pug.Scheduling.Client` | `SchedulerClient` and `SchedulingAdministrationClient` over the HTTP surfaces. |
 | `Pug.Scheduling.ExecutionCoordinator.Client` | `ExecutionCoordinatorClient` over the coordinator endpoints, for remote worker hosts. |
 
@@ -272,7 +273,7 @@ the API's base path and authorization policies, and returns the endpoints' route
 ```csharp
 app.MapSchedulingEndpoints();            // schedules/...
 app.MapExecutionCoordinatorEndpoints();  // executionCoordinator/...   (only if workers run elsewhere)
-app.MapSchedulerWorkerEndpoints();       // workers/...                (only if workers run here)
+app.MapScheduleWorkerEndpoints();       // workers/...                (only if workers run here)
 app.MapSchedulingAdministrationEndpoints(); // schedulingDomains/settings?domain=...
 
 // A different base path, and a policy (registered by the host with AddAuthorization) gating the API.
@@ -312,7 +313,7 @@ services.AddScheduledJobHandler<ReportJobHandler>( "report" );
 services.AddSchedulingWorkers( new WorkerOptions { Claimant = workerIdentity, Workers = 2 } );
 ```
 
-`SchedulerWorker` is unchanged by this: it is written against `IExecutionCoordinator` and never
+`ScheduleWorker` is unchanged by this: it is written against `IExecutionCoordinator` and never
 learns which implementation it holds.
 
 ## Worker groups
@@ -392,7 +393,7 @@ outcomes.
   `SET_DOMAIN_SETTINGS`, `GET_DOMAIN_EXCLUSIONS`, `ADD_DOMAIN_EXCLUSION`, `REMOVE_DOMAIN_EXCLUSION`) on
   `SecurityObjectTypes.SchedulingDomain`, qualified by the domain. No owner exemption. Listing the
   exclusions without a domain returns those of the domains the caller is granted only.
-- **Worker management** — `WorkerSecurityOperations` on `SecurityObjectTypes.SchedulerWorker`,
+- **Worker management** — `WorkerSecurityOperations` on `SecurityObjectTypes.ScheduleWorker`,
   qualified by the addressed worker's claimant; `GET workers` lists only the workers the caller
   may view. No owner exemption: this is an operator concern.
 

@@ -8,7 +8,7 @@ namespace Pug.Scheduling
 
 		// Worker instances are not domain-scoped: management grants are qualified by the worker's
 		// claimant identity only.
-		public static string SchedulerWorker => "SCHEDULER_WORKER";
+		public static string ScheduleWorker => "SCHEDULE_WORKER";
 
 		// A domain's own settings and exclusions (ISchedulingAdministration): qualified by the domain.
 		public static string SchedulingDomain => "SCHEDULING_DOMAIN";

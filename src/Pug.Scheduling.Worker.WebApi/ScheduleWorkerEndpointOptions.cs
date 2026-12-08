@@ -5,7 +5,7 @@ namespace Pug.Scheduling.Worker.WebApi;
 /// <summary>
 /// How the worker management endpoints are mapped: where, and under which authorization policies.
 /// </summary>
-public class SchedulerWorkerEndpointOptions
+public class ScheduleWorkerEndpointOptions
 {
 	/// <summary>
 	/// The API's first route segment(s). Leading and trailing <c>/</c> are ignored; it must not be

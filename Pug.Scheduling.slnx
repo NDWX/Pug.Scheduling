@@ -14,6 +14,7 @@
   <Folder Name="/Worker/">
     <Project Path="src/Pug.Scheduling.JobHandler.Abstractions/Pug.Scheduling.JobHandler.Abstractions.csproj" />
     <Project Path="src/Pug.Scheduling.Worker.Abstractions/Pug.Scheduling.Worker.Abstractions.csproj" />
+    <Project Path="src/Pug.Scheduling.Worker.Models/Pug.Scheduling.Worker.Models.csproj" />
     <Project Path="src/Pug.Scheduling.Worker.DependencyInjection/Pug.Scheduling.Worker.DependencyInjection.csproj" />
     <Project Path="src/Pug.Scheduling.Worker.WebApi/Pug.Scheduling.Worker.WebApi.csproj" />
     <Project Path="src/Pug.Scheduling.Worker/Pug.Scheduling.Worker.csproj" />
@@ -21,9 +22,12 @@
   <Project Path="src/Pug.Scheduling.Common/Pug.Scheduling.Common.csproj" />
   <Project Path="src/Pug.Scheduling.Abstractions/Pug.Scheduling.Abstractions.csproj" />
   <Project Path="src/Pug.Scheduling.ExecutionCoordinator.Abstractions/Pug.Scheduling.ExecutionCoordinator.Abstractions.csproj" />
+  <Project Path="src/Pug.Scheduling.ExecutionCoordinator.Models/Pug.Scheduling.ExecutionCoordinator.Models.csproj" />
   <Project Path="src/Pug.Scheduling.Data.Abstractions/Pug.Scheduling.Data.Abstractions.csproj" />
   <Project Path="src/Pug.Scheduling/Pug.Scheduling.csproj" />
+  <Project Path="src/Pug.Scheduling.WebApi.Common/Pug.Scheduling.WebApi.Common.csproj" />
   <Project Path="src/Pug.Scheduling.WebApi.Models/Pug.Scheduling.WebApi.Models.csproj" />
+  <Project Path="src/Pug.Scheduling.ExecutionCoordinator.WebApi.Models/Pug.Scheduling.ExecutionCoordinator.WebApi.Models.csproj" />
   <Project Path="src/Pug.Scheduling.WebApi/Pug.Scheduling.WebApi.csproj" />
   <Project Path="src/Pug.Scheduling.Client/Pug.Scheduling.Client.csproj" />
   <Project Path="src/Pug.Scheduling.ExecutionCoordinator.Client/Pug.Scheduling.ExecutionCoordinator.Client.csproj" />

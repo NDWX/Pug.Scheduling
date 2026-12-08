@@ -1,4 +1,4 @@
-namespace Pug.Scheduling.Models
+namespace Pug.Scheduling
 {
 	// Well-known values of ScheduleRun.Result and RunSummary.Result.
 	public static class RunResults

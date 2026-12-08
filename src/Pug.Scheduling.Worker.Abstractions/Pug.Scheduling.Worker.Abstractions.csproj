@@ -18,7 +18,7 @@
 	</PropertyGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="../Pug.Scheduling.Models/Pug.Scheduling.Models.csproj" />
+		<ProjectReference Include="../Pug.Scheduling.Worker.Models/Pug.Scheduling.Worker.Models.csproj" />
 		<ProjectReference Include="../Pug.Scheduling.Common/Pug.Scheduling.Common.csproj" />
 	</ItemGroup>
 

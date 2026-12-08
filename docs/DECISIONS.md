@@ -1793,9 +1793,11 @@ references nothing it does not need, the contracts are split (user decisions):
 
 | Project | Types | Namespace |
 |---|---|---|
-| `Pug.Scheduling.Common` | `SecurityObjectTypes`, `TimerBounds`: shared by every side | `Pug.Scheduling` |
+| `Pug.Scheduling.Common` | `SecurityObjectTypes`, `TimerBounds`, `RunResults`: shared by every side | `Pug.Scheduling` |
 | `Pug.Scheduling.ExecutionCoordinator.Abstractions` | `IExecutionCoordinator`, `ClaimNotHeldException`, `UnknownRunException`, `CoordinatorSecurityOperations` | `Pug.Scheduling` |
-| `Pug.Scheduling.Worker.Abstractions` | `ISchedulerWorker`, `ISchedulerWorkerRegistry`, `WorkerSecurityOperations` | `Pug.Scheduling.Worker` |
+| `Pug.Scheduling.Worker.Abstractions` | `IScheduleWorker`, `IScheduleWorkerRegistry`, `WorkerSecurityOperations`, `WorkerFaults` | `Pug.Scheduling.Worker` |
+| `Pug.Scheduling.ExecutionCoordinator.Models` | `ClaimedJob`, `ScheduledJobContext`, `JobOutcome` | `Pug.Scheduling.Models` |
+| `Pug.Scheduling.Worker.Models` | `WorkerInfo` | `Pug.Scheduling.Models` |
 | `Pug.Scheduling.Abstractions` | the rest: the scheduler host's contracts | `Pug.Scheduling.Abstractions` |
 
 - **Namespaces.** The coordinator's contract is in `Pug.Scheduling`, not
@@ -1817,6 +1819,42 @@ references nothing it does not need, the contracts are split (user decisions):
   compiled into the coordinator client as a linked source file, as `Pug.Scheduling.Worker.WebApi` does
   with `ApiAccess.cs`. A remote worker host (`Pug.Scheduling.Worker.DependencyInjection` and
   `Pug.Scheduling.ExecutionCoordinator.Client`) therefore receives none of the scheduler's contracts.
+- **The worker types are renamed `ScheduleWorker`** (user decision): `IScheduleWorker`,
+  `IScheduleWorkerRegistry`, `ScheduleWorker`, `ScheduleWorkerRegistry`, `ScheduleWorkerEndpoints`
+  (`MapScheduleWorkerEndpoints()`, endpoint names `GetScheduleWorkers`, `GetScheduleWorkerInfo`,
+  `PauseScheduleWorker`, `ResumeScheduleWorker`), `ScheduleWorkerEndpointOptions`,
+  `ScheduleWorkerRegistrations` and `ScheduleWorkerGroup`, and the security object type
+  `SecurityObjectTypes.ScheduleWorker` with the value `SCHEDULE_WORKER`. Grants stored under
+  `SCHEDULER_WORKER` must be granted again under the new value. The decisions above this one keep the
+  old names, as they were written.
+- **String constants** (user decision): of the string-constant classes in Models, only `RunResults` is
+  shared across packages, by the worker (which reports `SUCCEEDED`, `FAILED`, `TIMED_OUT`) and by the
+  scheduler and coordinator (which write `SKIPPED` and `ABORTED`), so it moves to Common.
+  `WorkerFaults`, used by the worker alone for `WorkerInfo.Fault`, moves to the worker contracts.
+  `OccurrenceStatuses`, `RunTriggers` and `MisfireHandlings` stay in Models: only the scheduler side
+  (with retention and the store's SQL) uses them.
+- **Models beside their contracts** (user decision): `ClaimedJob` moves to
+  `Pug.Scheduling.ExecutionCoordinator.Models` (referenced by the coordinator contract; it references
+  Models for `ScheduledJobContext`) and `WorkerInfo` to `Pug.Scheduling.Worker.Models` (referenced by the
+  worker contracts, which no longer reference Models; it references nothing). Both keep the namespace
+  `Pug.Scheduling.Models`, so no code changed but the project references.
+- **The run and its outcome** (user decision): `JobOutcome` moves to
+  `Pug.Scheduling.ExecutionCoordinator.Models` too, and `ScheduledJobContext` with it, since Models'
+  `ScheduleRun.Outcome` and `OccurrenceInfo.LastOutcome` embed `JobOutcome`, and the coordinator's
+  models referencing Models (for `ClaimedJob.Context`) would otherwise make a cycle. The coordinator's
+  models now reference only `Pug.Effable`; Models references them. The coordinator contract and the job
+  handler contract reference them and not Models, so `Pug.Scheduling.Worker` and a handler library no
+  longer receive Models.
+- **The Web API models split the same way** (user decision), all keeping the namespace
+  `Pug.Scheduling.WebApi.Models`: `Pug.Scheduling.WebApi.Common` (`ApiBasePaths`, `BadRequestResultInfo`:
+  every surface's; references nothing), `Pug.Scheduling.ExecutionCoordinator.WebApi.Models`
+  (`JobRunClaimRequest`, `JobRunCompletion`; references the coordinator's models and WebApi.Common) and
+  `Pug.Scheduling.WebApi.Models` (the scheduler's and administration's; references Models and
+  WebApi.Common). The coordinator client references the coordinator's Web API models, and
+  `Pug.Scheduling.Worker.WebApi` only WebApi.Common. A remote worker host
+  (`Pug.Scheduling.Worker.DependencyInjection` and `Pug.Scheduling.ExecutionCoordinator.Client`) now
+  receives no scheduler package at all: neither `Pug.Scheduling.Abstractions` nor Models nor the
+  scheduler's Web API models.
 
 ## Verification conventions
 

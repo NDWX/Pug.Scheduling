@@ -29,7 +29,7 @@
 
 	<ItemGroup>
 		<ProjectReference Include="../Pug.Scheduling.Worker.Abstractions/Pug.Scheduling.Worker.Abstractions.csproj" />
-		<ProjectReference Include="../Pug.Scheduling.WebApi.Models/Pug.Scheduling.WebApi.Models.csproj" />
+		<ProjectReference Include="../Pug.Scheduling.WebApi.Common/Pug.Scheduling.WebApi.Common.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>

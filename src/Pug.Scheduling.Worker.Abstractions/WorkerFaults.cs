@@ -1,4 +1,4 @@
-namespace Pug.Scheduling.Models
+namespace Pug.Scheduling.Worker
 {
 	// Well-known values of WorkerInfo.Fault: why the coordinator is currently refusing a worker. A
 	// fault never pauses the worker — it keeps retrying, and the fault clears by itself once the

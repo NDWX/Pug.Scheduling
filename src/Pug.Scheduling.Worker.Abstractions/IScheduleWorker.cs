@@ -9,7 +9,7 @@ namespace Pug.Scheduling.Worker
 	//
 	// Deliberately synchronous: this manages the locally hosted worker instance, not a remote
 	// one. Workers still reach the scheduler only through IExecutionCoordinator.
-	public interface ISchedulerWorker
+	public interface IScheduleWorker
 	{
 		WorkerInfo GetInfo();
 

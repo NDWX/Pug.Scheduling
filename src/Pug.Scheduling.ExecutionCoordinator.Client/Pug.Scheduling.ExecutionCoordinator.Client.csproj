@@ -26,7 +26,7 @@
 
 	<ItemGroup>
 		<ProjectReference Include="../Pug.Scheduling.ExecutionCoordinator.Abstractions/Pug.Scheduling.ExecutionCoordinator.Abstractions.csproj" />
-		<ProjectReference Include="../Pug.Scheduling.WebApi.Models/Pug.Scheduling.WebApi.Models.csproj" />
+		<ProjectReference Include="../Pug.Scheduling.ExecutionCoordinator.WebApi.Models/Pug.Scheduling.ExecutionCoordinator.WebApi.Models.csproj" />
 	</ItemGroup>
 
 	<!-- The failure translation both client packages share; it depends on neither surface's contracts. -->

@@ -31,7 +31,7 @@ namespace Pug.Scheduling
 	// - Refused: NotAuthorized (Pug.Application.Security; 403 over HTTP). The caller's claimant lacks
 	//   the operation's CoordinatorSecurityOperations grant — or the security provider is failing
 	//   closed while its backend is down, which reads the same. It concerns the caller, not the run.
-	//   SchedulerWorker therefore treats a refused renewal or report as unconfirmed (retried within
+	//   ScheduleWorker therefore treats a refused renewal or report as unconfirmed (retried within
 	//   the lease), and a refused claim as a reason to poll more slowly; it never pauses itself.
 	// - Not held: RenewClaimAsync/AbandonClaimAsync answering false, ClaimNotHeldException,
 	//   UnknownRunException. The claim is gone (lapsed and put back, re-taken, finished, deleted); normal at run
