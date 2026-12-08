@@ -10,7 +10,7 @@ namespace Pug.Scheduling.Tests;
 /// <summary>
 /// Round-trips <see cref="IExecutionCoordinator"/> through the API client — the binding an
 /// out-of-process worker host uses. The claim/renew/report cycle must behave exactly as the
-/// in-process coordinator does, since <c>SchedulerWorker</c> is written against the interface and
+/// in-process coordinator does, since <c>ScheduleWorker</c> is written against the interface and
 /// never learns which one it holds.
 /// </summary>
 public class ExecutionCoordinatorClientTests : IClassFixture<SchedulingApiFixture>
@@ -19,7 +19,7 @@ public class ExecutionCoordinatorClientTests : IClassFixture<SchedulingApiFixtur
 	private const string Worker = "remote-client-worker";
 	private const string OtherWorker = "remote-client-worker-2";
 
-	// Above 1, which the SchedulerWorker below claims as: each test claims as a worker number of
+	// Above 1, which the ScheduleWorker below claims as: each test claims as a worker number of
 	// its own, so claims another test left live are never handed back to it.
 	private static int _lastWorkerNumber = 100;
 
@@ -215,7 +215,7 @@ public class ExecutionCoordinatorClientTests : IClassFixture<SchedulingApiFixtur
 
 		// The deployment this package exists for: a real worker whose only link to the scheduler
 		// is the HTTP coordinator client.
-		using Worker.SchedulerWorker worker = new(
+		using Worker.ScheduleWorker worker = new(
 				_coordinator,
 				SingleFactoryRegistry.For(
 						"test",
@@ -235,7 +235,7 @@ public class ExecutionCoordinatorClientTests : IClassFixture<SchedulingApiFixtur
 				},
 				1,
 				TimeProvider.System,
-				NullLogger<Worker.SchedulerWorker>.Instance );
+				NullLogger<Worker.ScheduleWorker>.Instance );
 
 		await worker.StartAsync( CancellationToken.None );
 

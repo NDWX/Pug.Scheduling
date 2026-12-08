@@ -462,7 +462,9 @@ is history.
 (`IScheduler`) and `ExecutionCoordinatorClient` (`IExecutionCoordinator`), the latter being what an
 out-of-process worker host binds so `SchedulerWorker` runs unchanged against a remote scheduler
 (user directive). Built on `Pug.HttpApiClient` 0.6.0; the package references only Abstractions, so
-a worker host pulls in no ASP.NET-referencing package.
+a worker host pulls in no ASP.NET-referencing package. **Amended (D35):** `ExecutionCoordinatorClient` now has a package of
+its own, `Pug.Scheduling.ExecutionCoordinator.Client`, so a worker host also pulls in none of the
+scheduler's contracts.
 
 - **Substitutability is the contract.** The clients reproduce the facades' documented exceptions,
   reversing the endpoints' mapping: 403 → `NotAuthorized`, 404 → `UnknownScheduleException` /
@@ -1782,6 +1784,78 @@ last, with the user's decisions marked.
   comes up empty costs a second, redundant write unit for its waiting read. Accepted: it is cheap, and
   the coordinator does not know the provider.
 
+## D35 — The abstractions split by audience
+
+`Pug.Scheduling.Abstractions` held three audiences' contracts: the scheduler host's (`IScheduler`,
+`ISchedulingAdministration`, retention, options), the coordinator's, which workers call, and worker
+management's. Every worker project referenced all of it. Following D28's rule that a worker host
+references nothing it does not need, the contracts are split (user decisions):
+
+| Project | Types | Namespace |
+|---|---|---|
+| `Pug.Scheduling.Common` | `SecurityObjectTypes`, `TimerBounds`, `RunResults`: shared by every side | `Pug.Scheduling` |
+| `Pug.Scheduling.ExecutionCoordinator.Abstractions` | `IExecutionCoordinator`, `ClaimNotHeldException`, `UnknownRunException`, `CoordinatorSecurityOperations` | `Pug.Scheduling` |
+| `Pug.Scheduling.Worker.Abstractions` | `IScheduleWorker`, `IScheduleWorkerRegistry`, `WorkerSecurityOperations`, `WorkerFaults` | `Pug.Scheduling.Worker` |
+| `Pug.Scheduling.ExecutionCoordinator.Models` | `ClaimedJob`, `ScheduledJobContext`, `JobOutcome` | `Pug.Scheduling.Models` |
+| `Pug.Scheduling.Worker.Models` | `WorkerInfo` | `Pug.Scheduling.Models` |
+| `Pug.Scheduling.Abstractions` | the rest: the scheduler host's contracts | `Pug.Scheduling.Abstractions` |
+
+- **Namespaces.** The coordinator's contract is in `Pug.Scheduling`, not
+  `Pug.Scheduling.ExecutionCoordinator`: a namespace of that name would clash with the
+  `Pug.Scheduling.ExecutionCoordinator` class wherever both are seen (CS0434). Code anywhere under
+  `Pug.Scheduling` resolves the `Pug.Scheduling` types without a `using`.
+- **References.** The three new projects are contracts (`net6.0;net8.0;net10.0`). Common references
+  nothing; the coordinator and worker contracts reference Models and Common, as does
+  `Pug.Scheduling.Abstractions`. `Pug.Scheduling.Worker` references the coordinator, worker and job
+  handler contracts and no longer `Pug.Scheduling.Abstractions`; `Pug.Scheduling.Worker.WebApi`
+  references only the worker contracts (and `WebApi.Models`). `Pug.Scheduling` and
+  `Pug.Scheduling.WebApi` serve both surfaces and reference both.
+- **The clients split the same way** (user decision). `ExecutionCoordinatorClient` moves into
+  `Pug.Scheduling.ExecutionCoordinator.Client` (namespace `Pug.Scheduling.Client`, unchanged, for the same
+  clash as above), which references the coordinator contract and `WebApi.Models` only;
+  `Pug.Scheduling.Client` keeps `SchedulerClient` and `SchedulingAdministrationClient` and no longer
+  references the coordinator contract. The failure translation both share, `ApiFailures`, now depends
+  on neither surface (the run-now 409 mapping moved into `SchedulerClient`, its only caller) and is
+  compiled into the coordinator client as a linked source file, as `Pug.Scheduling.Worker.WebApi` does
+  with `ApiAccess.cs`. A remote worker host (`Pug.Scheduling.Worker.DependencyInjection` and
+  `Pug.Scheduling.ExecutionCoordinator.Client`) therefore receives none of the scheduler's contracts.
+- **The worker types are renamed `ScheduleWorker`** (user decision): `IScheduleWorker`,
+  `IScheduleWorkerRegistry`, `ScheduleWorker`, `ScheduleWorkerRegistry`, `ScheduleWorkerEndpoints`
+  (`MapScheduleWorkerEndpoints()`, endpoint names `GetScheduleWorkers`, `GetScheduleWorkerInfo`,
+  `PauseScheduleWorker`, `ResumeScheduleWorker`), `ScheduleWorkerEndpointOptions`,
+  `ScheduleWorkerRegistrations` and `ScheduleWorkerGroup`, and the security object type
+  `SecurityObjectTypes.ScheduleWorker` with the value `SCHEDULE_WORKER`. Grants stored under
+  `SCHEDULER_WORKER` must be granted again under the new value. The decisions above this one keep the
+  old names, as they were written.
+- **String constants** (user decision): of the string-constant classes in Models, only `RunResults` is
+  shared across packages, by the worker (which reports `SUCCEEDED`, `FAILED`, `TIMED_OUT`) and by the
+  scheduler and coordinator (which write `SKIPPED` and `ABORTED`), so it moves to Common.
+  `WorkerFaults`, used by the worker alone for `WorkerInfo.Fault`, moves to the worker contracts.
+  `OccurrenceStatuses`, `RunTriggers` and `MisfireHandlings` stay in Models: only the scheduler side
+  (with retention and the store's SQL) uses them.
+- **Models beside their contracts** (user decision): `ClaimedJob` moves to
+  `Pug.Scheduling.ExecutionCoordinator.Models` (referenced by the coordinator contract; it references
+  Models for `ScheduledJobContext`) and `WorkerInfo` to `Pug.Scheduling.Worker.Models` (referenced by the
+  worker contracts, which no longer reference Models; it references nothing). Both keep the namespace
+  `Pug.Scheduling.Models`, so no code changed but the project references.
+- **The run and its outcome** (user decision): `JobOutcome` moves to
+  `Pug.Scheduling.ExecutionCoordinator.Models` too, and `ScheduledJobContext` with it, since Models'
+  `ScheduleRun.Outcome` and `OccurrenceInfo.LastOutcome` embed `JobOutcome`, and the coordinator's
+  models referencing Models (for `ClaimedJob.Context`) would otherwise make a cycle. The coordinator's
+  models now reference only `Pug.Effable`; Models references them. The coordinator contract and the job
+  handler contract reference them and not Models, so `Pug.Scheduling.Worker` and a handler library no
+  longer receive Models.
+- **The Web API models split the same way** (user decision), all keeping the namespace
+  `Pug.Scheduling.WebApi.Models`: `Pug.Scheduling.WebApi.Common` (`ApiBasePaths`, `BadRequestResultInfo`:
+  every surface's; references nothing), `Pug.Scheduling.ExecutionCoordinator.WebApi.Models`
+  (`JobRunClaimRequest`, `JobRunCompletion`; references the coordinator's models and WebApi.Common) and
+  `Pug.Scheduling.WebApi.Models` (the scheduler's and administration's; references Models and
+  WebApi.Common). The coordinator client references the coordinator's Web API models, and
+  `Pug.Scheduling.Worker.WebApi` only WebApi.Common. A remote worker host
+  (`Pug.Scheduling.Worker.DependencyInjection` and `Pug.Scheduling.ExecutionCoordinator.Client`) now
+  receives no scheduler package at all: neither `Pug.Scheduling.Abstractions` nor Models nor the
+  scheduler's Web API models.
+
 ## Verification conventions
 
 Completion gate: `dotnet build Pug.Scheduling.slnx -warnaserror -m:1` clean **and**
@@ -1850,6 +1924,10 @@ Docker run `--filter "Category!=Postgres"`. The HTTP/API suites stay on SQLite.
   failures and extra windows, limits on misfire skips per schedule and per claim, the bound stated and
   measured, the deterministic and stress tests on both providers, and the measurement harness extended
   (D34) — **implemented, awaiting review**.
+- **The abstractions split by audience** — `Pug.Scheduling.Common`, `Pug.Scheduling.ExecutionCoordinator.Abstractions`
+  and `Pug.Scheduling.Worker.Abstractions` out of `Pug.Scheduling.Abstractions`, and
+  `Pug.Scheduling.ExecutionCoordinator.Client` out of `Pug.Scheduling.Client` (D35) — **implemented,
+  awaiting review**.
 - **Phase 1 COMPLETE.** Carry-over: webhook dispatch (D14, superseded by D19: a webhook is now a
   handler) still deferred.
 - **Phase 2** `Pug.ReportConfigurations` (sub-phases 2a–2e, same shape as this repo).

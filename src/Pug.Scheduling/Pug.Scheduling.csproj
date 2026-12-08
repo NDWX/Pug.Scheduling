@@ -24,6 +24,7 @@
 
 	<ItemGroup>
 		<ProjectReference Include="../Pug.Scheduling.Abstractions/Pug.Scheduling.Abstractions.csproj" />
+		<ProjectReference Include="../Pug.Scheduling.ExecutionCoordinator.Abstractions/Pug.Scheduling.ExecutionCoordinator.Abstractions.csproj" />
 		<ProjectReference Include="../Pug.Scheduling.Data.Abstractions/Pug.Scheduling.Data.Abstractions.csproj" />
 	</ItemGroup>
 

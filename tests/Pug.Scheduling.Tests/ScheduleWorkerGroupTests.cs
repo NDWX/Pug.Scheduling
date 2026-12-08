@@ -21,7 +21,7 @@ namespace Pug.Scheduling.Tests;
 /// filtering.
 /// </summary>
 // The fixture is declared by the concrete subclasses.
-public abstract class SchedulerWorkerGroupTests<TScheduleDatabase>
+public abstract class ScheduleWorkerGroupTests<TScheduleDatabase>
 	where TScheduleDatabase : class, IScheduleDatabaseFixture
 {
 	// Records every claim and claims nothing.
@@ -123,7 +123,7 @@ public abstract class SchedulerWorkerGroupTests<TScheduleDatabase>
 
 	private readonly TScheduleDatabase _scheduleDatabase;
 
-	protected SchedulerWorkerGroupTests( TScheduleDatabase scheduleDatabase )
+	protected ScheduleWorkerGroupTests( TScheduleDatabase scheduleDatabase )
 	{
 		_scheduleDatabase = scheduleDatabase;
 	}
@@ -150,9 +150,9 @@ public abstract class SchedulerWorkerGroupTests<TScheduleDatabase>
 
 		using ServiceProvider provider = services.BuildServiceProvider();
 
-		SchedulerWorkerRegistry registry = provider.GetRequiredService<SchedulerWorkerRegistry>();
+		ScheduleWorkerRegistry registry = provider.GetRequiredService<ScheduleWorkerRegistry>();
 
-		Assert.Same( registry, provider.GetRequiredService<ISchedulerWorkerRegistry>() );
+		Assert.Same( registry, provider.GetRequiredService<IScheduleWorkerRegistry>() );
 
 		Assert.Equal(
 				new (string, int, string?)[]
@@ -174,7 +174,7 @@ public abstract class SchedulerWorkerGroupTests<TScheduleDatabase>
 			Assert.Same( registry.Find( number ), hosted[number - 1] );
 
 		Assert.Null( registry.Find( 6 ) );
-		Assert.Null( ( (ISchedulerWorkerRegistry)registry ).Find( 0 ) );
+		Assert.Null( ( (IScheduleWorkerRegistry)registry ).Find( 0 ) );
 	}
 
 	[Fact]
@@ -192,7 +192,7 @@ public abstract class SchedulerWorkerGroupTests<TScheduleDatabase>
 
 		using ServiceProvider provider = services.BuildServiceProvider();
 
-		Assert.Equal( 1, Assert.Single( provider.GetRequiredService<ISchedulerWorkerRegistry>().Workers ).GetInfo().Worker );
+		Assert.Equal( 1, Assert.Single( provider.GetRequiredService<IScheduleWorkerRegistry>().Workers ).GetInfo().Worker );
 	}
 
 	[Fact]
@@ -426,7 +426,7 @@ public abstract class SchedulerWorkerGroupTests<TScheduleDatabase>
 				new WorkerOptions { Claimant = "refused", JobType = jobType, PollInterval = FastPoll },
 				coordinator );
 
-		ISchedulerWorker worker = Assert.Single( host.Services.GetRequiredService<ISchedulerWorkerRegistry>().Workers );
+		IScheduleWorker worker = Assert.Single( host.Services.GetRequiredService<IScheduleWorkerRegistry>().Workers );
 
 		await host.StartAsync();
 
@@ -574,9 +574,9 @@ public abstract class SchedulerWorkerGroupTests<TScheduleDatabase>
 
 		await using ServiceProvider provider = services.BuildServiceProvider();
 
-		SchedulerWorkerRegistry registry = provider.GetRequiredService<SchedulerWorkerRegistry>();
+		ScheduleWorkerRegistry registry = provider.GetRequiredService<ScheduleWorkerRegistry>();
 
-		SchedulerWorker first = registry.Find( 1 ), second = registry.Find( 2 ), separate = registry.Find( 3 );
+		ScheduleWorker first = registry.Find( 1 ), second = registry.Find( 2 ), separate = registry.Find( 3 );
 
 		await first.StartAsync( CancellationToken.None );
 
@@ -718,20 +718,20 @@ public abstract class SchedulerWorkerGroupTests<TScheduleDatabase>
 	}
 }
 
-public sealed class SqliteSchedulerWorkerGroupTests
-	: SchedulerWorkerGroupTests<SqliteScheduleDatabaseFixture>, IClassFixture<SqliteScheduleDatabaseFixture>
+public sealed class SqliteScheduleWorkerGroupTests
+	: ScheduleWorkerGroupTests<SqliteScheduleDatabaseFixture>, IClassFixture<SqliteScheduleDatabaseFixture>
 {
-	public SqliteSchedulerWorkerGroupTests( SqliteScheduleDatabaseFixture scheduleDatabase )
+	public SqliteScheduleWorkerGroupTests( SqliteScheduleDatabaseFixture scheduleDatabase )
 		: base( scheduleDatabase )
 	{
 	}
 }
 
 [Trait( "Category", "Postgres" )]
-public sealed class PostgresSchedulerWorkerGroupTests
-	: SchedulerWorkerGroupTests<PostgresScheduleDatabaseFixture>, IClassFixture<PostgresScheduleDatabaseFixture>
+public sealed class PostgresScheduleWorkerGroupTests
+	: ScheduleWorkerGroupTests<PostgresScheduleDatabaseFixture>, IClassFixture<PostgresScheduleDatabaseFixture>
 {
-	public PostgresSchedulerWorkerGroupTests( PostgresScheduleDatabaseFixture scheduleDatabase )
+	public PostgresScheduleWorkerGroupTests( PostgresScheduleDatabaseFixture scheduleDatabase )
 		: base( scheduleDatabase )
 	{
 	}

@@ -1,6 +1,6 @@
 using Pug.Scheduling.Models;
 
-namespace Pug.Scheduling.Abstractions
+namespace Pug.Scheduling.Worker
 {
 	// Management surface of a worker instance: pause/resume claiming and inspect runtime status.
 	// Pausing stops new claims; jobs already executing run to completion. Authorization is the
@@ -9,7 +9,7 @@ namespace Pug.Scheduling.Abstractions
 	//
 	// Deliberately synchronous: this manages the locally hosted worker instance, not a remote
 	// one. Workers still reach the scheduler only through IExecutionCoordinator.
-	public interface ISchedulerWorker
+	public interface IScheduleWorker
 	{
 		WorkerInfo GetInfo();
 

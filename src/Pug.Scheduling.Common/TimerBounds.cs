@@ -1,6 +1,6 @@
 using System;
 
-namespace Pug.Scheduling.Abstractions
+namespace Pug.Scheduling
 {
 	// The range of durations the framework hands to timers (CancellationTokenSource, Task.Delay),
 	// which reject anything longer than about 49.7 days. Defined once so that the scheduler

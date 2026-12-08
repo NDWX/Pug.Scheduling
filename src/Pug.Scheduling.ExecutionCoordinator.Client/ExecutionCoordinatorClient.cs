@@ -3,7 +3,6 @@ using System.Net;
 using System.Net.Http.Json;
 using Pug.HttpApiClient;
 using Pug.HttpApiClient.Json;
-using Pug.Scheduling.Abstractions;
 using Pug.Scheduling.Models;
 using Pug.Scheduling.WebApi.Models;
 
@@ -12,7 +11,7 @@ namespace Pug.Scheduling.Client;
 /// <summary>
 /// <see cref="IExecutionCoordinator"/> over the routes mapped by
 /// <c>MapExecutionCoordinatorEndpoints()</c> — what an out-of-process worker host binds so its
-/// <c>SchedulerWorker</c> runs unchanged against a remote scheduler. Due-ness, claim semantics,
+/// <c>ScheduleWorker</c> runs unchanged against a remote scheduler. Due-ness, claim semantics,
 /// misfire handling, retry scheduling, and next-occurrence computation stay on the server, and
 /// the worker still never reaches a data store.
 /// The <see cref="IHttpApiClient"/>'s decorators carry the worker's credentials; the server-side

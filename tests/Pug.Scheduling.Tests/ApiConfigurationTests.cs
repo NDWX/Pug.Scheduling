@@ -12,6 +12,7 @@ using Pug.Scheduling.Models;
 using Pug.Scheduling.Tests.Infrastructure;
 using Pug.Scheduling.WebApi;
 using Pug.Scheduling.WebApi.Models;
+using Pug.Scheduling.Worker;
 using Pug.Scheduling.Worker.WebApi;
 
 namespace Pug.Scheduling.Tests;
@@ -44,7 +45,7 @@ public class ApiConfigurationTests
 		new(
 				new SchedulingEndpointOptions { BasePath = "api/v1/schedules" },
 				new ExecutionCoordinatorEndpointOptions { BasePath = "/internal/coordinator/" },
-				new SchedulerWorkerEndpointOptions { BasePath = "ops/workers" },
+				new ScheduleWorkerEndpointOptions { BasePath = "ops/workers" },
 				null );
 
 	// A host-registered policy requiring a claim, which the test caller carries only when it sends
@@ -53,7 +54,7 @@ public class ApiConfigurationTests
 		new(
 				new SchedulingEndpointOptions { AuthorizationPolicies = new[] { PolicyName } },
 				new ExecutionCoordinatorEndpointOptions { AuthorizationPolicies = new[] { PolicyName } },
-				new SchedulerWorkerEndpointOptions { AuthorizationPolicies = new[] { PolicyName } },
+				new ScheduleWorkerEndpointOptions { AuthorizationPolicies = new[] { PolicyName } },
 				options => options.AddPolicy(
 						PolicyName, policy => policy.RequireClaim( TestAuthenticationHandler.ScopeClaim, "scheduling" ) ) );
 
@@ -224,7 +225,7 @@ public class ApiConfigurationTests
 		new(
 				new SchedulingEndpointOptions { AuthorizationPolicies = new[] { PermissivePolicy } },
 				new ExecutionCoordinatorEndpointOptions { AuthorizationPolicies = new[] { PermissivePolicy } },
-				new SchedulerWorkerEndpointOptions { AuthorizationPolicies = new[] { PermissivePolicy } },
+				new ScheduleWorkerEndpointOptions { AuthorizationPolicies = new[] { PermissivePolicy } },
 				options => options.AddPolicy( PermissivePolicy, policy => policy.RequireAssertion( _ => true ) ) );
 
 	private const string PermissivePolicy = "anyone";
@@ -305,7 +306,7 @@ public class ApiConfigurationTests
 
 		foreach( string operation in new[] { WorkerSecurityOperations.GetInfo, WorkerSecurityOperations.Pause } )
 			fixture.Authorizations.Grant(
-					user, operation, SecurityObjectTypes.SchedulerWorker, identifier: SchedulingApiFixture.WorkerClaimant );
+					user, operation, SecurityObjectTypes.ScheduleWorker, identifier: SchedulingApiFixture.WorkerClaimant );
 	}
 
 	// #34: a host policy that admits anonymous callers is added to the always-required
@@ -484,7 +485,7 @@ public class ApiConfigurationTests
 				() => routes.MapExecutionCoordinatorEndpoints(
 						new ExecutionCoordinatorEndpointOptions { BasePath = basePath } ) );
 		Assert.Throws<ArgumentException>(
-				() => routes.MapSchedulerWorkerEndpoints( new SchedulerWorkerEndpointOptions { BasePath = basePath } ) );
+				() => routes.MapScheduleWorkerEndpoints( new ScheduleWorkerEndpointOptions { BasePath = basePath } ) );
 
 		Assert.Throws<ArgumentException>( () => new SchedulerClient( null!, basePath ) );
 		Assert.Throws<ArgumentException>( () => new ExecutionCoordinatorClient( null!, basePath ) );
@@ -504,8 +505,8 @@ public class ApiConfigurationTests
 				() => routes.MapExecutionCoordinatorEndpoints(
 						new ExecutionCoordinatorEndpointOptions { AuthorizationPolicies = policies } ) );
 		Assert.Throws<ArgumentException>(
-				() => routes.MapSchedulerWorkerEndpoints(
-						new SchedulerWorkerEndpointOptions { AuthorizationPolicies = policies } ) );
+				() => routes.MapScheduleWorkerEndpoints(
+						new ScheduleWorkerEndpointOptions { AuthorizationPolicies = policies } ) );
 	}
 
 	// Just enough of a host to map endpoints onto, for the tests that only watch the mapping throw.

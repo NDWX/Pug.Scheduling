@@ -2,7 +2,6 @@ using System.Net;
 using System.Text.Json;
 using Pug.Application.Security;
 using Pug.HttpApiClient;
-using Pug.Scheduling.Abstractions;
 using Pug.Scheduling.WebApi.Models;
 
 namespace Pug.Scheduling.Client;
@@ -16,10 +15,13 @@ namespace Pug.Scheduling.Client;
 /// covers "you did not authenticate", and it is not the caller's argument that is at fault.
 /// Every other failure status surfaces as <see cref="HttpApiRequestException"/>; a call that returns
 /// the raw response must pass it through <see cref="EnsureSuccess"/> for that to hold.
+/// Compiled into both client packages (Pug.Scheduling.Client and, as a linked source file,
+/// Pug.Scheduling.ExecutionCoordinator.Client), so it must not depend on either surface's contracts:
+/// a call's own exceptions are passed in (unknownResource, conflict) or built by its client.
 /// </summary>
 internal static class ApiFailures
 {
-	private static readonly JsonSerializerOptions JsonOptions = new( JsonSerializerDefaults.Web );
+	internal static readonly JsonSerializerOptions JsonOptions = new( JsonSerializerDefaults.Web );
 
 	// conflict, when given, is the exception a 409 stands for on the call (a deleted schedule's).
 	internal static async Task<T> TranslateAsync<T>( Func<Task<T>> call, Func<Exception>? unknownResource = null,
@@ -71,28 +73,6 @@ internal static class ApiFailures
 					unknownResource,
 					conflict
 				).ConfigureAwait( false );
-
-	// The run-now route's 409 is a refused run-now (RunNowRefusedResultInfo) or a deleted schedule
-	// (ScheduleDeletedResultInfo); both bodies carry a reason, and DELETED tells the second apart. A
-	// body that does not deserialize still yields a RunNowRefusedException, with an empty reason.
-	internal static Exception AsRunNowConflict( string schedule, HttpApiRequestException exception )
-	{
-		RunNowRefusedResultInfo? info = null;
-
-		if( !string.IsNullOrWhiteSpace( exception.ResponseMessage ) )
-			try
-			{
-				info = JsonSerializer.Deserialize<RunNowRefusedResultInfo>( exception.ResponseMessage, JsonOptions );
-			}
-			catch( JsonException )
-			{
-				// Not a structured body — the reason is simply unknown.
-			}
-
-		return info?.Reason == ScheduleDeletedResultInfo.DeletedReason
-					? new ScheduleDeletedException( schedule )
-					: new RunNowRefusedException( schedule, info?.Reason ?? string.Empty );
-	}
 
 	// The facade reports validation failures as ArgumentException; the endpoint renders those as
 	// BadRequestResultInfo, so the client reverses exactly that mapping. A body that does not

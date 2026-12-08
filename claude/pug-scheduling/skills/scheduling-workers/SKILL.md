@@ -1,11 +1,11 @@
 ---
 name: scheduling-workers
-description: Use when hosting Pug.Scheduling workers, in the scheduler's process or in a separate worker host, i.e. AddSchedulingWorkers and worker groups, host-wide worker numbering, claimants, JobType filters and dedicated (per-domain) or shared groups, a remote worker binding ExecutionCoordinatorClient with per-group credentials and the coordinator grants it needs (CLAIM_JOBS, RENEW_CLAIM, ABANDON_CLAIM, REPORT_COMPLETION), WorkerOptions (PollInterval, HeartbeatInterval, CancellationGrace, MaxDetachedHandlers, AbandonTimeout), timeouts, heartbeats and leases, detached handlers, graceful shutdown and restart takeover, or the worker management endpoints (MapSchedulerWorkerEndpoints, WorkerInfo, pause and resume).
+description: Use when hosting Pug.Scheduling workers, in the scheduler's process or in a separate worker host, i.e. AddSchedulingWorkers and worker groups, host-wide worker numbering, claimants, JobType filters and dedicated (per-domain) or shared groups, a remote worker binding ExecutionCoordinatorClient with per-group credentials and the coordinator grants it needs (CLAIM_JOBS, RENEW_CLAIM, ABANDON_CLAIM, REPORT_COMPLETION), WorkerOptions (PollInterval, HeartbeatInterval, CancellationGrace, MaxDetachedHandlers, AbandonTimeout), timeouts, heartbeats and leases, detached handlers, graceful shutdown and restart takeover, or the worker management endpoints (MapScheduleWorkerEndpoints, WorkerInfo, pause and resume).
 ---
 
 # Hosting Pug.Scheduling workers
 
-A **worker** (`SchedulerWorker`, a `BackgroundService`) polls `IExecutionCoordinator` for a due run, creates the job type's handler, executes it while renewing the claim, and reports the outcome. It never touches a store, so it runs unchanged against the in-process coordinator or against a remote one over HTTP. **Each worker attends one job at a time.**
+A **worker** (`ScheduleWorker`, a `BackgroundService`) polls `IExecutionCoordinator` for a due run, creates the job type's handler, executes it while renewing the claim, and reports the outcome. It never touches a store, so it runs unchanged against the in-process coordinator or against a remote one over HTTP. **Each worker attends one job at a time.**
 
 For writing handlers see `scheduling-job-handler`. For hosting the scheduler and coordinator see `scheduling-host`. For what an occurrence, a run, a lease, a re-take and a put-back mean see `scheduling-concepts`.
 
@@ -13,8 +13,8 @@ For writing handlers see `scheduling-job-handler`. For hosting the scheduler and
 
 | Host | Packages |
 |---|---|
-| **In-process** (beside `AddScheduling`) | `Pug.Scheduling.Worker.DependencyInjection` (brings `Pug.Scheduling.Worker` and `Pug.Scheduling.JobHandler.Abstractions`). The coordinator is the one `AddScheduling` registers. `Pug.Scheduling.Worker.WebApi` for the management endpoints |
-| **Remote worker host** | `Pug.Scheduling.Worker.DependencyInjection` and `Pug.Scheduling.Client` (brings `Pug.HttpApiClient`), plus `Microsoft.Extensions.Http` for `AddHttpClient` and a credentials decorator, e.g. `ClientCredentialsDecorator` from `Pug.HttpApiClient.OAuth2`. **Not** `Pug.Scheduling`, `Pug.Scheduling.DependencyInjection`, any `Pug.Scheduling.Data.*` or `Pug.Scheduling.WebApi`: a remote worker reaches the scheduler only through the coordinator endpoints. These packages pull in no ASP.NET; add `Pug.Scheduling.Worker.WebApi` only if the host also serves worker management |
+| **In-process** (beside `AddScheduling`) | `Pug.Scheduling.Worker.DependencyInjection` (brings `Pug.Scheduling.Worker`, `Pug.Scheduling.JobHandler.Abstractions`, and the contracts the worker uses: `Pug.Scheduling.ExecutionCoordinator.Abstractions`, `Pug.Scheduling.Worker.Abstractions` and `Pug.Scheduling.Common`; not the scheduler's `Pug.Scheduling.Abstractions`). The coordinator is the one `AddScheduling` registers. `Pug.Scheduling.Worker.WebApi` for the management endpoints |
+| **Remote worker host** | `Pug.Scheduling.Worker.DependencyInjection` and `Pug.Scheduling.ExecutionCoordinator.Client` (brings `Pug.HttpApiClient`), plus `Microsoft.Extensions.Http` for `AddHttpClient` and a credentials decorator, e.g. `ClientCredentialsDecorator` from `Pug.HttpApiClient.OAuth2`. **Not** `Pug.Scheduling`, `Pug.Scheduling.Abstractions`, `Pug.Scheduling.Client`, `Pug.Scheduling.DependencyInjection`, any `Pug.Scheduling.Data.*` or `Pug.Scheduling.WebApi`: a remote worker reaches the scheduler only through the coordinator endpoints. These packages pull in no ASP.NET; add `Pug.Scheduling.Worker.WebApi` only if the host also serves worker management |
 | **Handler libraries** | `Pug.Scheduling.JobHandler.Abstractions` only (`scheduling-job-handler`) |
 
 The worker packages target net10.0.
@@ -39,9 +39,9 @@ services.AddSchedulingWorkers(
 
 - **Call it once per group.** A group is `Workers` identical workers sharing a `Claimant` and an optional `JobType` filter.
 - **Numbers are host-wide and deterministic:** 1..N across every group, in registration order. Each worker holds its claims as `claimant/number`.
-- **Each worker is its own `IHostedService`.** The call also registers `ISchedulerWorkerRegistry` and the handler factory registry. Never register `SchedulerWorker` yourself, and never through `AddHostedService`: it deduplicates by type and would drop every worker after the first.
+- **Each worker is its own `IHostedService`.** The call also registers `IScheduleWorkerRegistry` and the handler factory registry. Never register `ScheduleWorker` yourself, and never through `AddHostedService`: it deduplicates by type and would drop every worker after the first.
 - **The coordinator factory** supplies the group's `IExecutionCoordinator`. It is invoked once per group, at startup, and the group's workers share the result. Without it, the group resolves `IExecutionCoordinator` from the container: the in-process one from `AddScheduling`, or a client you registered. A factory returning null throws `InvalidOperationException` at startup.
-- **Invalid options throw `ArgumentException`** (naming the property) at the call, and the group consumes no numbers. The host must provide logging (`ILogger<SchedulerWorker>`).
+- **Invalid options throw `ArgumentException`** (naming the property) at the call, and the group consumes no numbers. The host must provide logging (`ILogger<ScheduleWorker>`).
 - **One `JobType` per group**, or null for any type. To serve several types exclusively, register several groups.
 - **One `Domain` per group, or none.** A **dedicated** group (`Domain` set) claims that domain's work only, exclusions notwithstanding. A **shared** group (`Domain` null) is offered every domain with claimable work in turn, by a rotation the coordinator keeps per job-type filter, except work an exclusion leaves to the domain's dedicated groups (`scheduling-concepts`, "Domains"). A host that gives several tenants dedicated workers registers one group per domain:
 
@@ -53,7 +53,7 @@ services.AddSchedulingWorkers( new WorkerOptions { Claimant = "jobs-host-a-tenan
 
 ## A remote worker host
 
-The worker binds `ExecutionCoordinatorClient` (`Pug.Scheduling.Client`) to the scheduler host's coordinator endpoints. `new ExecutionCoordinatorClient( IHttpApiClient httpClient, string basePath = "executionCoordinator" )`:
+The worker binds `ExecutionCoordinatorClient` (`Pug.Scheduling.ExecutionCoordinator.Client`, namespace `Pug.Scheduling.Client`) to the scheduler host's coordinator endpoints. `new ExecutionCoordinatorClient( IHttpApiClient httpClient, string basePath = "executionCoordinator" )`:
 
 - `basePath` must match the host's `ExecutionCoordinatorEndpointOptions.BasePath`;
 - the `HttpApiClient`'s message decorators carry the credentials;
@@ -129,7 +129,7 @@ Validated by `WorkerOptions.Validate()`, at `AddSchedulingWorkers` and again by 
 
 - **The run's timeout** is the schedule's (`ClaimedJob.Timeout`; `SchedulerOptions.DefaultTimeout`, 10 min, when the definition sets none). The worker enforces it and passes it to the handler. A timeout outside `0..TimerBounds.Maximum` (from a misbehaving remote coordinator) fails the run without starting the handler.
 - **The lease is independent of the timeout.** A claim is valid for `LeaseDuration` (server side, default 2 min), handed to the worker as `ClaimedJob.ClaimDuration`. The worker renews it every `HeartbeatInterval` (capped as above), from the first beat after the claim until the run is reported or detached. A three-hour job holds a two-minute lease by heartbeats.
-- **The worker times the claim itself.** Its deadline is the moment it sent the claim (or the last confirmed renewal) plus `ClaimDuration`, less a 0.5 s tolerance (`SchedulerWorker.LeaseTolerance`), on its own monotonic clock, so it gives up before the coordinator could hand the run to a peer. A claim whose `ClaimDuration` is under 1 s (`SchedulerWorker.MinimumClaimDuration`; the coordinator itself requires 10 s) fails the run without starting the handler.
+- **The worker times the claim itself.** Its deadline is the moment it sent the claim (or the last confirmed renewal) plus `ClaimDuration`, less a 0.5 s tolerance (`ScheduleWorker.LeaseTolerance`), on its own monotonic clock, so it gives up before the coordinator could hand the run to a peer. A claim whose `ClaimDuration` is under 1 s (`ScheduleWorker.MinimumClaimDuration`; the coordinator itself requires 10 s) fails the run without starting the handler.
   - A renewal that **fails** (network error, 401, 403, 5xx, timeout) is logged at Warning and retried at the next beat. If no renewal is confirmed before the deadline, the claim is **lost**. A hung renewal is waited on only until the deadline.
   - A renewal answered **false** means the claim is lost: the occurrence was put back or claimed again after a lapse. A pause, disable or delete of the schedule does not end the run: its occurrence is PAUSING or CANCELLING, its renewals still succeed and its report is recorded; releasing it on shutdown makes it PAUSED or CANCELLED.
   - On a lost claim the worker cancels the handler and abandons the run **without reporting**, even if the handler then finishes cleanly.
@@ -198,12 +198,12 @@ A worker presenting the **same claimant and number** is the same lease holder. A
 `Pug.Scheduling.Worker.WebApi` manages the workers **hosted in the serving process**, addressed by worker number. Map it in the process that runs them. That process then needs authentication and an `ISecurityManager` (`scheduling-host`), remote worker hosts included.
 
 ```csharp
-app.MapSchedulerWorkerEndpoints( new SchedulerWorkerEndpointOptions { BasePath = "ops/workers", AuthorizationPolicies = new[] { "operators" } } );
+app.MapScheduleWorkerEndpoints( new ScheduleWorkerEndpointOptions { BasePath = "ops/workers", AuthorizationPolicies = new[] { "operators" } } );
 ```
 
 - **Options:** `BasePath` (default `workers`) and `AuthorizationPolicies` (default: your `DefaultPolicy`), as for the scheduler's endpoints. The call returns the `RouteGroupBuilder`.
 - **An authenticated caller with a principal is always required.** No policy and no `.AllowAnonymous()` on the group lifts it: no authentication is 401, and an authenticated caller your `ISecurityManager` maps to no principal is 403. Use a bearer or API-key scheme, not cookies, which turn 401 and 403 into redirects.
-- **These endpoints check the grants themselves:** `WorkerSecurityOperations` (`GET_INFO`, `PAUSE`, `RESUME`) on `{ Type = "SCHEDULER_WORKER", Identifier = the worker's claimant }`. There is no owner rule.
+- **These endpoints check the grants themselves:** `WorkerSecurityOperations` (`GET_INFO`, `PAUSE`, `RESUME`) on `{ Type = "SCHEDULE_WORKER", Identifier = the worker's claimant }`. There is no owner rule.
 
 | Route | Success | Errors |
 |---|---|---|
@@ -211,7 +211,7 @@ app.MapSchedulerWorkerEndpoints( new SchedulerWorkerEndpointOptions { BasePath =
 | `GET workers/{worker}` | 200 `WorkerInfo` | 401, 403, 404 unknown number |
 | `POST workers/{worker}/pause` · `/resume` | 200 `WorkerInfo`, after the change | 401, 403, 404 |
 
-`WorkerInfo` (`Pug.Scheduling.Models`):
+`WorkerInfo` (`Pug.Scheduling.Worker.Models`, namespace `Pug.Scheduling.Models`):
 
 | Field | Meaning |
 |---|---|
@@ -225,7 +225,7 @@ app.MapSchedulerWorkerEndpoints( new SchedulerWorkerEndpointOptions { BasePath =
 | `DetachedJobs` | Detached handlers still running. At `MaxDetachedHandlers` the worker is not claiming |
 
 - **Pause** stops new claims; a run in progress continues to completion. It is held **in memory**: a restarted process starts unpaused. **Resume** lifts the pause only; a fault is not the worker's to clear. Pausing and resuming a refused worker cuts its `RefusedPollRetryInterval` wait short, so it claims again at once once the grant is in place. To stop a schedule rather than a worker, pause the schedule (`scheduling-api`).
-- **In code:** `ISchedulerWorkerRegistry` (`Workers`, `Find( number )`) gives each `ISchedulerWorker` (`GetInfo()`, `Pause()`, `Resume()`). It performs no authorization of its own.
+- **In code:** `IScheduleWorkerRegistry` (`Workers`, `Find( number )`) gives each `IScheduleWorker` (`GetInfo()`, `Pause()`, `Resume()`). Both are in `Pug.Scheduling.Worker.Abstractions`, namespace `Pug.Scheduling.Worker`. It performs no authorization of its own.
 - There is no management client: call the routes with any HTTP client.
 
 ## Pitfalls

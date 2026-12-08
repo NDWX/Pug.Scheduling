@@ -1,4 +1,3 @@
-using Pug.Scheduling.Abstractions;
 
 namespace Pug.Scheduling.Worker
 {
@@ -33,7 +32,7 @@ namespace Pug.Scheduling.Worker
 
 		// Claim-renewal cadence during job execution. The worker caps it at a third of its window for
 		// the claim (ClaimedJob.ClaimDuration, the coordinator's lease, less
-		// SchedulerWorker.LeaseTolerance), so a longer value still leaves a renewal and a retry within
+		// ScheduleWorker.LeaseTolerance), so a longer value still leaves a renewal and a retry within
 		// each lease; shorter leaves more retries. Positive, and within TimerBounds.Maximum.
 		public TimeSpan HeartbeatInterval { get; init; } = TimeSpan.FromSeconds( 30 );
 

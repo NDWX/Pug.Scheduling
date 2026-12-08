@@ -1,13 +1,13 @@
-using Pug.Scheduling.Abstractions;
 using Pug.Scheduling.Models;
+using Pug.Scheduling.Worker;
 
 namespace Pug.Scheduling.Tests.Infrastructure;
 
 /// <summary>
-/// Stands in for a hosted <c>SchedulerWorker</c> in endpoint tests: the management endpoints
+/// Stands in for a hosted <c>ScheduleWorker</c> in endpoint tests: the management endpoints
 /// only need the surface, and a real worker would claim the schedules the tests register.
 /// </summary>
-internal sealed class FakeSchedulerWorker : ISchedulerWorker
+internal sealed class FakeScheduleWorker : IScheduleWorker
 {
 	private readonly string _claimant;
 	private readonly int _worker;
@@ -16,7 +16,7 @@ internal sealed class FakeSchedulerWorker : ISchedulerWorker
 	private volatile bool _paused;
 	private volatile string? _fault;
 
-	internal FakeSchedulerWorker( string claimant, int worker, string? jobType = null )
+	internal FakeScheduleWorker( string claimant, int worker, string? jobType = null )
 	{
 		_claimant = claimant;
 		_worker = worker;
@@ -37,27 +37,27 @@ internal sealed class FakeSchedulerWorker : ISchedulerWorker
 
 	public void Pause() => _paused = true;
 
-	// As SchedulerWorker does while the coordinator refuses its claims; independent of the pause.
+	// As ScheduleWorker does while the coordinator refuses its claims; independent of the pause.
 	internal void SetFault( string? fault ) => _fault = fault;
 
 	public void Resume() => _paused = false;
 }
 
 /// <summary>
-/// Registry over a fixed set of <see cref="ISchedulerWorker"/> instances, addressed by the
+/// Registry over a fixed set of <see cref="IScheduleWorker"/> instances, addressed by the
 /// number each reports.
 /// </summary>
-internal sealed class FakeSchedulerWorkerRegistry : ISchedulerWorkerRegistry
+internal sealed class FakeScheduleWorkerRegistry : IScheduleWorkerRegistry
 {
-	private readonly ISchedulerWorker[] _workers;
+	private readonly IScheduleWorker[] _workers;
 
-	internal FakeSchedulerWorkerRegistry( params ISchedulerWorker[] workers )
+	internal FakeScheduleWorkerRegistry( params IScheduleWorker[] workers )
 	{
 		_workers = workers;
 	}
 
-	public IReadOnlyCollection<ISchedulerWorker> Workers => _workers;
+	public IReadOnlyCollection<IScheduleWorker> Workers => _workers;
 
-	public ISchedulerWorker Find( int worker ) =>
+	public IScheduleWorker Find( int worker ) =>
 		_workers.FirstOrDefault( candidate => candidate.GetInfo().Worker == worker )!;
 }

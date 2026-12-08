@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFrameworks>net6.0;net8.0;net10.0</TargetFrameworks>
+		<Product>Pug.Scheduling</Product>
+		<Title>Pug.Scheduling.Worker.Abstractions</Title>
+		<Authors>Andrian</Authors>
+		<Description>Worker management contracts of the Pug.Scheduling job scheduling framework: the hosted worker, the worker registry and their security operations.</Description>
+		<RepositoryType>Git</RepositoryType>
+		<RepositoryUrl>https://github.com/NDWX/Pug.Scheduling.git</RepositoryUrl>
+		<AssemblyVersion>0.0.0.1</AssemblyVersion>
+		<FileVersion>0.0.0.1</FileVersion>
+		<PackageVersion>0.0.1</PackageVersion>
+		<PackageTags>Pug Scheduling Framework Worker Abstractions</PackageTags>
+		<PackageLicenseExpression>Apache-2.0+</PackageLicenseExpression>
+		<License>Apache2.0</License>
+		<PackageRequireLicenseAcceptance>true</PackageRequireLicenseAcceptance>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="../Pug.Scheduling.Worker.Models/Pug.Scheduling.Worker.Models.csproj" />
+		<ProjectReference Include="../Pug.Scheduling.Common/Pug.Scheduling.Common.csproj" />
+	</ItemGroup>
+
+</Project>

@@ -1,7 +1,6 @@
 using Microsoft.Extensions.Logging;
 using System.Diagnostics;
 using Pug.Application.Security;
-using Pug.Scheduling.Abstractions;
 using Pug.Scheduling.JobHandler.Abstractions;
 using Pug.Scheduling.Models;
 
@@ -14,7 +13,7 @@ namespace Pug.Scheduling.Worker
 	/// the release of the claim on shutdown (D27), the report with its retries, and remembering or
 	/// forgetting a success. One instance per claim, used once.
 	///
-	/// What stays with <see cref="SchedulerWorker"/>: claiming, pausing, counting active and detached
+	/// What stays with <see cref="ScheduleWorker"/>: claiming, pausing, counting active and detached
 	/// jobs, and signalling its pump. The worker counts a detached handler through the two callbacks
 	/// it passes in: one when the handler is detached, one when it ends.
 	/// </summary>
@@ -27,7 +26,7 @@ namespace Pug.Scheduling.Worker
 		private readonly UnrecordedSuccesses _unrecordedSuccesses;
 
 		// The worker's logger: its category, so hosts' log filters see no difference.
-		private readonly ILogger<SchedulerWorker> _logger;
+		private readonly ILogger<ScheduleWorker> _logger;
 
 		private readonly ClaimedJob _job;
 
@@ -44,7 +43,7 @@ namespace Pug.Scheduling.Worker
 					WorkerOptions options,
 					int worker,
 					UnrecordedSuccesses unrecordedSuccesses,
-					ILogger<SchedulerWorker> logger,
+					ILogger<ScheduleWorker> logger,
 					ClaimedJob job,
 					long claimRequested,
 					Func<int> onDetached,
@@ -95,7 +94,7 @@ namespace Pug.Scheduling.Worker
 
 			// The caller has checked claimDuration against MinimumClaimDuration (Unexecutable).
 			public LeaseDeadline( TimeSpan claimDuration, long claimRequested )
-				: this( claimRequested, claimDuration - SchedulerWorker.LeaseTolerance )
+				: this( claimRequested, claimDuration - ScheduleWorker.LeaseTolerance )
 			{
 			}
 
@@ -259,8 +258,8 @@ namespace Pug.Scheduling.Worker
 			if( !TimerBounds.Contains( _job.Timeout ) )
 				error = $"Job timeout {_job.Timeout} is outside the supported range (0 to {TimerBounds.Maximum}); " +
 						"the job was not executed.";
-			else if( _job.ClaimDuration < SchedulerWorker.MinimumClaimDuration || _job.ClaimDuration > TimerBounds.Maximum )
-				error = $"Claim duration {_job.ClaimDuration} is outside the range the worker can time ({SchedulerWorker.MinimumClaimDuration} " +
+			else if( _job.ClaimDuration < ScheduleWorker.MinimumClaimDuration || _job.ClaimDuration > TimerBounds.Maximum )
+				error = $"Claim duration {_job.ClaimDuration} is outside the range the worker can time ({ScheduleWorker.MinimumClaimDuration} " +
 						$"to {TimerBounds.Maximum}); the job was not executed.";
 			else
 				return null;
@@ -569,11 +568,11 @@ namespace Pug.Scheduling.Worker
 			{
 				// Phase 1: until the handler finishes or the run is stopped (timeout, claim lost,
 				// host stopping); no other limit.
-				await SchedulerWorker.WaitForAsync( run, Timeout.InfiniteTimeSpan, cancellation.Token ).ConfigureAwait( false );
+				await ScheduleWorker.WaitForAsync( run, Timeout.InfiniteTimeSpan, cancellation.Token ).ConfigureAwait( false );
 
 				// Phase 2: stopped but still running; bounded by CancellationGrace, never cancelled.
 				if( !run.IsCompleted )
-					await SchedulerWorker.WaitForAsync( run, _options.CancellationGrace, CancellationToken.None ).ConfigureAwait( false );
+					await ScheduleWorker.WaitForAsync( run, _options.CancellationGrace, CancellationToken.None ).ConfigureAwait( false );
 
 				return run.IsCompleted;
 			}

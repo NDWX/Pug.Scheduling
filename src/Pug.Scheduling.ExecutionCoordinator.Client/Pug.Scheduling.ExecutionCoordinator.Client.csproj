@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFrameworks>net6.0;net8.0;net10.0</TargetFrameworks>
+		<Nullable>enable</Nullable>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Product>Pug.Scheduling</Product>
+		<Title>Pug.Scheduling.ExecutionCoordinator.Client</Title>
+		<Authors>Andrian</Authors>
+		<Description>HTTP API client for the Pug.Scheduling execution coordinator: what an out-of-process worker host claims, renews, releases and reports through.</Description>
+		<RepositoryType>Git</RepositoryType>
+		<RepositoryUrl>https://github.com/NDWX/Pug.Scheduling.git</RepositoryUrl>
+		<AssemblyVersion>0.0.0.1</AssemblyVersion>
+		<FileVersion>0.0.0.1</FileVersion>
+		<PackageVersion>0.0.1</PackageVersion>
+		<PackageTags>Pug Scheduling Framework ExecutionCoordinator Client</PackageTags>
+		<PackageLicenseExpression>Apache-2.0+</PackageLicenseExpression>
+		<License>Apache2.0</License>
+		<PackageRequireLicenseAcceptance>true</PackageRequireLicenseAcceptance>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<PackageReference Include="Pug.Application.Security.Abstractions" Version="3.1.0" />
+		<PackageReference Include="Pug.HttpApiClient" Version="0.6.0" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="../Pug.Scheduling.ExecutionCoordinator.Abstractions/Pug.Scheduling.ExecutionCoordinator.Abstractions.csproj" />
+		<ProjectReference Include="../Pug.Scheduling.ExecutionCoordinator.WebApi.Models/Pug.Scheduling.ExecutionCoordinator.WebApi.Models.csproj" />
+	</ItemGroup>
+
+	<!-- The failure translation both client packages share; it depends on neither surface's contracts. -->
+	<ItemGroup>
+		<Compile Include="../Pug.Scheduling.Client/ApiFailures.cs" Link="ApiFailures.cs" />
+	</ItemGroup>
+
+</Project>

@@ -1,6 +1,6 @@
-namespace Pug.Scheduling.Abstractions
+namespace Pug.Scheduling.Worker
 {
-	// Operations checked against SecurityObjectTypes.SchedulerWorker, one per ISchedulerWorker
+	// Operations checked against SecurityObjectTypes.ScheduleWorker, one per IScheduleWorker
 	// capability. Unlike schedule operations these have no owner exemption — worker management is
 	// an operator concern, so every caller requires an explicit grant.
 	public static class WorkerSecurityOperations

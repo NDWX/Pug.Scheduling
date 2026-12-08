@@ -13,7 +13,7 @@ Running a job somewhere else, such as calling a webhook or another service, is a
 
 | Package | For |
 |---|---|
-| `Pug.Scheduling.JobHandler.Abstractions` | `IScheduledJobHandler`, `IScheduledJobHandlerFactory`. All a handler library needs. Targets `net6.0`, `net8.0` and `net10.0`, and depends only on `Pug.Scheduling.Models` (`ScheduledJobContext`, `JobOutcome`) |
+| `Pug.Scheduling.JobHandler.Abstractions` | `IScheduledJobHandler`, `IScheduledJobHandlerFactory`. All a handler library needs. Targets `net6.0`, `net8.0` and `net10.0`, and depends only on `Pug.Scheduling.ExecutionCoordinator.Models` (`ScheduledJobContext`, `JobOutcome`; namespace `Pug.Scheduling.Models`) |
 | `Pug.Scheduling.Worker.DependencyInjection` | `AddScheduledJobHandler<T>`, `AddScheduledJobHandlerFactory<T>`, in the worker host (`net10.0`) |
 | `Pug.Scheduling.DependencyInjection` | `AddSchedulableJobType`, `AddJobPayloadValidator<T>`, in the scheduler host |
 | `Pug.Scheduling.Abstractions` | `IJobPayloadValidator` |
@@ -35,7 +35,7 @@ namespace Pug.Scheduling.JobHandler.Abstractions
 }
 ```
 
-`ScheduledJobContext` (`Pug.Scheduling.Models`):
+`ScheduledJobContext` (`Pug.Scheduling.ExecutionCoordinator.Models`, namespace `Pug.Scheduling.Models`):
 
 | Field | Meaning |
 |---|---|

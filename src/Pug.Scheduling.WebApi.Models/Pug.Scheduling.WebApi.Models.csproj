@@ -6,7 +6,7 @@
 		<Product>Pug.Scheduling</Product>
 		<Title>Pug.Scheduling.WebApi.Models</Title>
 		<Authors>Andrian</Authors>
-		<Description>Request and response contracts shared by the Pug.Scheduling Web API endpoints and their clients.</Description>
+		<Description>Request and response contracts of the Pug.Scheduling schedule management and domain administration Web APIs, shared by their endpoints and clients.</Description>
 		<RepositoryType>Git</RepositoryType>
 		<RepositoryUrl>https://github.com/NDWX/Pug.Scheduling.git</RepositoryUrl>
 		<AssemblyVersion>0.0.0.1</AssemblyVersion>
@@ -20,6 +20,7 @@
 
 	<ItemGroup>
 		<ProjectReference Include="../Pug.Scheduling.Models/Pug.Scheduling.Models.csproj" />
+		<ProjectReference Include="../Pug.Scheduling.WebApi.Common/Pug.Scheduling.WebApi.Common.csproj" />
 	</ItemGroup>
 
 </Project>
