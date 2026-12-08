@@ -6,6 +6,7 @@ using Pug.Application.Data;
 using Pug.Application.Security;
 using Pug.Scheduling.Abstractions;
 using Pug.Scheduling.Data.Abstractions;
+using Pug.Scheduling.Services;
 
 namespace Pug.Scheduling.DependencyInjection
 {

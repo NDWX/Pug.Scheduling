@@ -19,6 +19,7 @@ Design rationale for every major shape lives in [`docs/DECISIONS.md`](docs/DECIS
 | `Pug.Scheduling.Worker` | `SchedulerWorker` — the execution pump, one attended job at a time — and `WorkerOptions`. |
 | `Pug.Scheduling.Worker.DependencyInjection` | `AddSchedulingWorkers` (one call per worker group), `AddScheduledJobHandler<T>`, `AddScheduledJobHandlerFactory<T>` — the worker host's DI. |
 | `Pug.Scheduling.DependencyInjection` | `AddScheduling`, `AddScheduleRetention` (opt-in), job type registration (`AddSchedulableJobType`, `AddJobPayloadValidator`). |
+| `Pug.Scheduling.Services` | The hosted services: `ScheduleRetentionService`, which `AddScheduleRetention` registers, or a host constructs itself. |
 | `Pug.Scheduling.WebApi.Models` | HTTP surface contracts shared by the endpoints and the clients. |
 | `Pug.Scheduling.WebApi` | `MapSchedulingEndpoints()`, `MapExecutionCoordinatorEndpoints()`, `MapSchedulingAdministrationEndpoints()`. |
 | `Pug.Scheduling.Worker.WebApi` | `MapSchedulerWorkerEndpoints()` — separate so a worker host references nothing it does not need. |

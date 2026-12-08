@@ -20,6 +20,7 @@
 
 	<ItemGroup>
 		<ProjectReference Include="../Pug.Scheduling/Pug.Scheduling.csproj" />
+		<ProjectReference Include="../Pug.Scheduling.Services/Pug.Scheduling.Services.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>

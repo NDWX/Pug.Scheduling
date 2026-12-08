@@ -1358,7 +1358,10 @@ schedules' own retention period and the separate administration facade (marked b
   - **Trigger** (user decision): `IScheduleRetention.RemoveExpiredAsync( CancellationToken )`,
     implemented by `ScheduleRetention`, and an opt-in hosted service registered by
     `AddScheduleRetention( ScheduleRetentionOptions )` that sweeps at start-up and then `Interval` after
-    each sweep ends. In-process only: no route and no security operation.
+    each sweep ends. In-process only: no route and no security operation. The hosted service,
+    `ScheduleRetentionService`, lives in `Pug.Scheduling.Services` (#62; user decision): public, so a
+    host that wires its own hosted services constructs it itself, and the home of every hosted service
+    of the framework; `Pug.Scheduling.DependencyInjection` only registers it.
   - **Options:** `ScheduleRetentionOptions { RetentionPeriod = 30 days, DeletedScheduleRetentionPeriod
     = 90 days, Interval = 1 hour }` (plan decision), with `Validate()`: both periods at least 1 day, the
     interval positive and within `TimerBounds`.

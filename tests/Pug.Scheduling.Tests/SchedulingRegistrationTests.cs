@@ -8,6 +8,7 @@ using Pug.Application.Security;
 using Pug.Scheduling.Abstractions;
 using Pug.Scheduling.Data.Abstractions;
 using Pug.Scheduling.DependencyInjection;
+using Pug.Scheduling.Services;
 using Pug.Scheduling.Tests.Infrastructure;
 using DapperData = Pug.Scheduling.Data.SQLite.DapperData;
 
@@ -99,6 +100,40 @@ public class SchedulingRegistrationTests
 		using ServiceProvider provider = services.BuildServiceProvider();
 
 		Assert.IsType<ScheduleRetention>( provider.GetRequiredService<IScheduleRetention>() );
+	}
+
+	// The service constructed directly, as a host that wires its own hosted services would: it sweeps at
+	// start-up and ends when the host stops.
+	[Fact]
+	public async Task AConstructedRetentionServiceSweepsAtStartUpAndStops()
+	{
+		CountingRetention retention = new();
+
+		using ScheduleRetentionService service =
+			new( retention, TimeSpan.FromDays( 1 ), NullLogger<ScheduleRetentionService>.Instance );
+
+		await service.StartAsync( CancellationToken.None );
+
+		// Bounded only so that a service that never sweeps fails rather than hangs.
+		await retention.Swept.Task.WaitAsync( TimeSpan.FromSeconds( 10 ) );
+
+		await service.StopAsync( CancellationToken.None );
+
+		Assert.Equal( 1, retention.Sweeps );
+		Assert.True( service.ExecuteTask!.IsCompleted );
+	}
+
+	[Fact]
+	public void TheRetentionServiceRefusesInvalidArguments()
+	{
+		CountingRetention retention = new();
+		ILogger<ScheduleRetentionService> logger = NullLogger<ScheduleRetentionService>.Instance;
+
+		Assert.Throws<ArgumentNullException>( () => new ScheduleRetentionService( null!, TimeSpan.FromHours( 1 ), logger ) );
+		Assert.Throws<ArgumentNullException>( () => new ScheduleRetentionService( retention, TimeSpan.FromHours( 1 ), null! ) );
+		Assert.Throws<ArgumentOutOfRangeException>( () => new ScheduleRetentionService( retention, TimeSpan.Zero, logger ) );
+		Assert.Throws<ArgumentOutOfRangeException>(
+				() => new ScheduleRetentionService( retention, TimerBounds.Maximum + TimeSpan.FromMilliseconds( 1 ), logger ) );
 	}
 
 	[Theory]
