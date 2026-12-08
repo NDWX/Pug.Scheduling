@@ -1,7 +1,7 @@
 using System.Threading.Tasks;
 using Pug.Scheduling.Models;
 
-namespace Pug.Scheduling.Abstractions
+namespace Pug.Scheduling
 {
 	// Execution-side facade between workers and the scheduler: workers poll and claim due
 	// occurrences, heartbeat their claims, and report outcomes exclusively through this surface —

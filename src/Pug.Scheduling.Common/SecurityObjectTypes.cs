@@ -1,4 +1,4 @@
-namespace Pug.Scheduling.Abstractions
+namespace Pug.Scheduling
 {
 	// Object types under which scheduling ACLs are registered in the authorization store.
 	public static class SecurityObjectTypes

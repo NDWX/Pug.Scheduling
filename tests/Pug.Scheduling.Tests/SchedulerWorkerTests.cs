@@ -4,7 +4,6 @@ using System.Security.Authentication;
 using Microsoft.Extensions.Logging.Abstractions;
 using Pug.Application.Security;
 using Pug.Effable;
-using Pug.Scheduling.Abstractions;
 using Pug.Scheduling.JobHandler.Abstractions;
 using Pug.Scheduling.Models;
 using Pug.Scheduling.Tests.Infrastructure;

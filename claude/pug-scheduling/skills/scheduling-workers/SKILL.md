@@ -13,8 +13,8 @@ For writing handlers see `scheduling-job-handler`. For hosting the scheduler and
 
 | Host | Packages |
 |---|---|
-| **In-process** (beside `AddScheduling`) | `Pug.Scheduling.Worker.DependencyInjection` (brings `Pug.Scheduling.Worker` and `Pug.Scheduling.JobHandler.Abstractions`). The coordinator is the one `AddScheduling` registers. `Pug.Scheduling.Worker.WebApi` for the management endpoints |
-| **Remote worker host** | `Pug.Scheduling.Worker.DependencyInjection` and `Pug.Scheduling.Client` (brings `Pug.HttpApiClient`), plus `Microsoft.Extensions.Http` for `AddHttpClient` and a credentials decorator, e.g. `ClientCredentialsDecorator` from `Pug.HttpApiClient.OAuth2`. **Not** `Pug.Scheduling`, `Pug.Scheduling.DependencyInjection`, any `Pug.Scheduling.Data.*` or `Pug.Scheduling.WebApi`: a remote worker reaches the scheduler only through the coordinator endpoints. These packages pull in no ASP.NET; add `Pug.Scheduling.Worker.WebApi` only if the host also serves worker management |
+| **In-process** (beside `AddScheduling`) | `Pug.Scheduling.Worker.DependencyInjection` (brings `Pug.Scheduling.Worker`, `Pug.Scheduling.JobHandler.Abstractions`, and the contracts the worker uses: `Pug.Scheduling.ExecutionCoordinator.Abstractions`, `Pug.Scheduling.Worker.Abstractions` and `Pug.Scheduling.Common`; not the scheduler's `Pug.Scheduling.Abstractions`). The coordinator is the one `AddScheduling` registers. `Pug.Scheduling.Worker.WebApi` for the management endpoints |
+| **Remote worker host** | `Pug.Scheduling.Worker.DependencyInjection` and `Pug.Scheduling.ExecutionCoordinator.Client` (brings `Pug.HttpApiClient`), plus `Microsoft.Extensions.Http` for `AddHttpClient` and a credentials decorator, e.g. `ClientCredentialsDecorator` from `Pug.HttpApiClient.OAuth2`. **Not** `Pug.Scheduling`, `Pug.Scheduling.Abstractions`, `Pug.Scheduling.Client`, `Pug.Scheduling.DependencyInjection`, any `Pug.Scheduling.Data.*` or `Pug.Scheduling.WebApi`: a remote worker reaches the scheduler only through the coordinator endpoints. These packages pull in no ASP.NET; add `Pug.Scheduling.Worker.WebApi` only if the host also serves worker management |
 | **Handler libraries** | `Pug.Scheduling.JobHandler.Abstractions` only (`scheduling-job-handler`) |
 
 The worker packages target net10.0.
@@ -53,7 +53,7 @@ services.AddSchedulingWorkers( new WorkerOptions { Claimant = "jobs-host-a-tenan
 
 ## A remote worker host
 
-The worker binds `ExecutionCoordinatorClient` (`Pug.Scheduling.Client`) to the scheduler host's coordinator endpoints. `new ExecutionCoordinatorClient( IHttpApiClient httpClient, string basePath = "executionCoordinator" )`:
+The worker binds `ExecutionCoordinatorClient` (`Pug.Scheduling.ExecutionCoordinator.Client`, namespace `Pug.Scheduling.Client`) to the scheduler host's coordinator endpoints. `new ExecutionCoordinatorClient( IHttpApiClient httpClient, string basePath = "executionCoordinator" )`:
 
 - `basePath` must match the host's `ExecutionCoordinatorEndpointOptions.BasePath`;
 - the `HttpApiClient`'s message decorators carry the credentials;
@@ -225,7 +225,7 @@ app.MapSchedulerWorkerEndpoints( new SchedulerWorkerEndpointOptions { BasePath =
 | `DetachedJobs` | Detached handlers still running. At `MaxDetachedHandlers` the worker is not claiming |
 
 - **Pause** stops new claims; a run in progress continues to completion. It is held **in memory**: a restarted process starts unpaused. **Resume** lifts the pause only; a fault is not the worker's to clear. Pausing and resuming a refused worker cuts its `RefusedPollRetryInterval` wait short, so it claims again at once once the grant is in place. To stop a schedule rather than a worker, pause the schedule (`scheduling-api`).
-- **In code:** `ISchedulerWorkerRegistry` (`Workers`, `Find( number )`) gives each `ISchedulerWorker` (`GetInfo()`, `Pause()`, `Resume()`). It performs no authorization of its own.
+- **In code:** `ISchedulerWorkerRegistry` (`Workers`, `Find( number )`) gives each `ISchedulerWorker` (`GetInfo()`, `Pause()`, `Resume()`). Both are in `Pug.Scheduling.Worker.Abstractions`, namespace `Pug.Scheduling.Worker`. It performs no authorization of its own.
 - There is no management client: call the routes with any HTTP client.
 
 ## Pitfalls

@@ -1,6 +1,6 @@
 using Pug.Scheduling.Models;
 
-namespace Pug.Scheduling.Abstractions
+namespace Pug.Scheduling.Worker
 {
 	// Management surface of a worker instance: pause/resume claiming and inspect runtime status.
 	// Pausing stops new claims; jobs already executing run to completion. Authorization is the

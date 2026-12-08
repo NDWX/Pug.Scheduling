@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 
-namespace Pug.Scheduling.Abstractions
+namespace Pug.Scheduling.Worker
 {
 	// The workers hosted in this process, addressed by their host-wide worker number. Management
 	// surfaces reach individual ISchedulerWorker instances through it; like ISchedulerWorker it

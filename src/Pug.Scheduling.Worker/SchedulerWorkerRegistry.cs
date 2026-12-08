@@ -1,4 +1,3 @@
-using Pug.Scheduling.Abstractions;
 
 namespace Pug.Scheduling.Worker
 {

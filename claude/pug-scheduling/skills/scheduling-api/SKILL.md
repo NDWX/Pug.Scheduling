@@ -16,7 +16,8 @@ Code against the interface and choose the implementation in DI. For what the sta
 
 | Package | For |
 |---|---|
-| `Pug.Scheduling.Abstractions` | `IScheduler`, `ISchedulingAdministration`, `AdministrationSecurityOperations`, `UnknownScheduleException`, `RunNowRefusedException` (with `RunNowRefusals`), `ScheduleDeletedException`, `SecurityOperations`, `SchedulerOptions`, `TimerBounds` |
+| `Pug.Scheduling.Abstractions` | `IScheduler`, `ISchedulingAdministration`, `AdministrationSecurityOperations`, `UnknownScheduleException`, `RunNowRefusedException` (with `RunNowRefusals`), `ScheduleDeletedException`, `SecurityOperations`, `SchedulerOptions` |
+| `Pug.Scheduling.Common` | `TimerBounds` and `SecurityObjectTypes`, in namespace `Pug.Scheduling` |
 | `Pug.Scheduling.Models` | `ScheduleDefinition`, `Recurrence`, `MisfirePolicy`, `RetryPolicy`, `ScheduleInfo`, `OccurrenceInfo`, `ScheduleRun`, `ScheduleStateRequirement`, `DomainSettings`, and the string constants `MisfireHandlings`, `OccurrenceStatuses`, `RunTriggers`, `RunResults`. Brings in `Pug.Effable`, whose `Reference` is the owner type (`using Pug.Effable;`) |
 | `Pug.Scheduling.Client` | `SchedulerClient` and `SchedulingAdministrationClient`, on `Pug.HttpApiClient`. Targets `net6.0`, `net8.0` and `net10.0` |
 | `Pug.Scheduling.WebApi.Models` | `ScheduleRegistration` (the registration body), `DomainSettingsRequest` (the domain settings body), `RunNowRefusedResultInfo`, `ScheduleDeletedResultInfo` and `BadRequestResultInfo`, for callers reading raw HTTP responses |

@@ -19,6 +19,7 @@ using Pug.Scheduling.DependencyInjection;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Routing;
 using Pug.Scheduling.WebApi;
+using Pug.Scheduling.Worker;
 using Pug.Scheduling.Worker.WebApi;
 
 namespace Pug.Scheduling.Tests.Infrastructure;

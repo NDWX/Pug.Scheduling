@@ -12,7 +12,10 @@ Design rationale for every major shape lives in [`docs/DECISIONS.md`](docs/DECIS
 | Package | What it is for |
 |---|---|
 | `Pug.Scheduling.Models` | Entities and wire contracts. Referenced by everything. |
-| `Pug.Scheduling.Abstractions` | `IScheduler`, `ISchedulingAdministration`, `IExecutionCoordinator`, `IScheduleRetention`, `ISchedulerWorker`, `ISchedulerWorkerRegistry`, options, security constants. |
+| `Pug.Scheduling.Common` | `SecurityObjectTypes` and `TimerBounds`, shared by every side. |
+| `Pug.Scheduling.Abstractions` | `IScheduler`, `ISchedulingAdministration`, `IScheduleRetention`, options, the scheduler's security constants. |
+| `Pug.Scheduling.ExecutionCoordinator.Abstractions` | `IExecutionCoordinator`, the workers' only surface, with its exceptions and security constants. |
+| `Pug.Scheduling.Worker.Abstractions` | `ISchedulerWorker`, `ISchedulerWorkerRegistry` and `WorkerSecurityOperations`, worker management. |
 | `Pug.Scheduling` | The facades: `Scheduler` (management), `SchedulingAdministration` (domain settings) and `ExecutionCoordinator` (execution), plus `ScheduleRetention`. |
 | `Pug.Scheduling.Data.Abstractions` · `.Data.Dapper` · `.Data.Postgres` · `.Data.SQLite` | Schedule store contract (storage primitives and `UnitsOfWork`), the shared Dapper session, and the Postgres and SQLite providers. |
 | `Pug.Scheduling.JobHandler.Abstractions` | `IScheduledJobHandler`, `IScheduledJobHandlerFactory` and its registry — all a handler author references. |
@@ -23,7 +26,8 @@ Design rationale for every major shape lives in [`docs/DECISIONS.md`](docs/DECIS
 | `Pug.Scheduling.WebApi.Models` | HTTP surface contracts shared by the endpoints and the clients. |
 | `Pug.Scheduling.WebApi` | `MapSchedulingEndpoints()`, `MapExecutionCoordinatorEndpoints()`, `MapSchedulingAdministrationEndpoints()`. |
 | `Pug.Scheduling.Worker.WebApi` | `MapSchedulerWorkerEndpoints()` — separate so a worker host references nothing it does not need. |
-| `Pug.Scheduling.Client` | `SchedulerClient`, `SchedulingAdministrationClient` and `ExecutionCoordinatorClient` over the HTTP surfaces. |
+| `Pug.Scheduling.Client` | `SchedulerClient` and `SchedulingAdministrationClient` over the HTTP surfaces. |
+| `Pug.Scheduling.ExecutionCoordinator.Client` | `ExecutionCoordinatorClient` over the coordinator endpoints, for remote worker hosts. |
 
 ## Concepts
 
@@ -293,7 +297,7 @@ endpoints (a gateway, say) must register one; without it every request is a 500.
 
 ## Hosting a worker out-of-process
 
-The worker host references `Pug.Scheduling.Worker.DependencyInjection` and `Pug.Scheduling.Client` — no data stores, no
+The worker host references `Pug.Scheduling.Worker.DependencyInjection` and `Pug.Scheduling.ExecutionCoordinator.Client` — no data stores, no
 server-side packages — and binds the coordinator to its HTTP client:
 
 ```csharp

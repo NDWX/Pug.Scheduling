@@ -1,6 +1,6 @@
 // Program.cs of a remote worker host (scheduling-workers skill): workers that reach the scheduler only
 // through its execution coordinator endpoints. Packages: Pug.Scheduling.Worker.DependencyInjection,
-// Pug.Scheduling.Client, Microsoft.Extensions.Hosting, Microsoft.Extensions.Http, Pug.HttpApiClient.OAuth2
+// Pug.Scheduling.ExecutionCoordinator.Client, Microsoft.Extensions.Hosting, Microsoft.Extensions.Http, Pug.HttpApiClient.OAuth2
 // (for ClientCredentialsDecorator; any IHttpRequestMessageDecorator that adds credentials will do), and the
 // libraries holding your handlers. No store, no Pug.Scheduling, no ASP.NET.
 //

@@ -4,7 +4,6 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Pug.Application.Security;
-using Pug.Scheduling.Abstractions;
 using Pug.Scheduling.Models;
 using Pug.Scheduling.WebApi.Models;
 

@@ -462,7 +462,9 @@ is history.
 (`IScheduler`) and `ExecutionCoordinatorClient` (`IExecutionCoordinator`), the latter being what an
 out-of-process worker host binds so `SchedulerWorker` runs unchanged against a remote scheduler
 (user directive). Built on `Pug.HttpApiClient` 0.6.0; the package references only Abstractions, so
-a worker host pulls in no ASP.NET-referencing package.
+a worker host pulls in no ASP.NET-referencing package. **Amended (D35):** `ExecutionCoordinatorClient` now has a package of
+its own, `Pug.Scheduling.ExecutionCoordinator.Client`, so a worker host also pulls in none of the
+scheduler's contracts.
 
 - **Substitutability is the contract.** The clients reproduce the facades' documented exceptions,
   reversing the endpoints' mapping: 403 → `NotAuthorized`, 404 → `UnknownScheduleException` /
@@ -1782,6 +1784,40 @@ last, with the user's decisions marked.
   comes up empty costs a second, redundant write unit for its waiting read. Accepted: it is cheap, and
   the coordinator does not know the provider.
 
+## D35 — The abstractions split by audience
+
+`Pug.Scheduling.Abstractions` held three audiences' contracts: the scheduler host's (`IScheduler`,
+`ISchedulingAdministration`, retention, options), the coordinator's, which workers call, and worker
+management's. Every worker project referenced all of it. Following D28's rule that a worker host
+references nothing it does not need, the contracts are split (user decisions):
+
+| Project | Types | Namespace |
+|---|---|---|
+| `Pug.Scheduling.Common` | `SecurityObjectTypes`, `TimerBounds`: shared by every side | `Pug.Scheduling` |
+| `Pug.Scheduling.ExecutionCoordinator.Abstractions` | `IExecutionCoordinator`, `ClaimNotHeldException`, `UnknownRunException`, `CoordinatorSecurityOperations` | `Pug.Scheduling` |
+| `Pug.Scheduling.Worker.Abstractions` | `ISchedulerWorker`, `ISchedulerWorkerRegistry`, `WorkerSecurityOperations` | `Pug.Scheduling.Worker` |
+| `Pug.Scheduling.Abstractions` | the rest: the scheduler host's contracts | `Pug.Scheduling.Abstractions` |
+
+- **Namespaces.** The coordinator's contract is in `Pug.Scheduling`, not
+  `Pug.Scheduling.ExecutionCoordinator`: a namespace of that name would clash with the
+  `Pug.Scheduling.ExecutionCoordinator` class wherever both are seen (CS0434). Code anywhere under
+  `Pug.Scheduling` resolves the `Pug.Scheduling` types without a `using`.
+- **References.** The three new projects are contracts (`net6.0;net8.0;net10.0`). Common references
+  nothing; the coordinator and worker contracts reference Models and Common, as does
+  `Pug.Scheduling.Abstractions`. `Pug.Scheduling.Worker` references the coordinator, worker and job
+  handler contracts and no longer `Pug.Scheduling.Abstractions`; `Pug.Scheduling.Worker.WebApi`
+  references only the worker contracts (and `WebApi.Models`). `Pug.Scheduling` and
+  `Pug.Scheduling.WebApi` serve both surfaces and reference both.
+- **The clients split the same way** (user decision). `ExecutionCoordinatorClient` moves into
+  `Pug.Scheduling.ExecutionCoordinator.Client` (namespace `Pug.Scheduling.Client`, unchanged, for the same
+  clash as above), which references the coordinator contract and `WebApi.Models` only;
+  `Pug.Scheduling.Client` keeps `SchedulerClient` and `SchedulingAdministrationClient` and no longer
+  references the coordinator contract. The failure translation both share, `ApiFailures`, now depends
+  on neither surface (the run-now 409 mapping moved into `SchedulerClient`, its only caller) and is
+  compiled into the coordinator client as a linked source file, as `Pug.Scheduling.Worker.WebApi` does
+  with `ApiAccess.cs`. A remote worker host (`Pug.Scheduling.Worker.DependencyInjection` and
+  `Pug.Scheduling.ExecutionCoordinator.Client`) therefore receives none of the scheduler's contracts.
+
 ## Verification conventions
 
 Completion gate: `dotnet build Pug.Scheduling.slnx -warnaserror -m:1` clean **and**
@@ -1850,6 +1886,10 @@ Docker run `--filter "Category!=Postgres"`. The HTTP/API suites stay on SQLite.
   failures and extra windows, limits on misfire skips per schedule and per claim, the bound stated and
   measured, the deterministic and stress tests on both providers, and the measurement harness extended
   (D34) — **implemented, awaiting review**.
+- **The abstractions split by audience** — `Pug.Scheduling.Common`, `Pug.Scheduling.ExecutionCoordinator.Abstractions`
+  and `Pug.Scheduling.Worker.Abstractions` out of `Pug.Scheduling.Abstractions`, and
+  `Pug.Scheduling.ExecutionCoordinator.Client` out of `Pug.Scheduling.Client` (D35) — **implemented,
+  awaiting review**.
 - **Phase 1 COMPLETE.** Carry-over: webhook dispatch (D14, superseded by D19: a webhook is now a
   handler) still deferred.
 - **Phase 2** `Pug.ReportConfigurations` (sub-phases 2a–2e, same shape as this repo).

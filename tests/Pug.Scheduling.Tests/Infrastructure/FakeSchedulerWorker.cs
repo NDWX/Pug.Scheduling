@@ -1,5 +1,5 @@
-using Pug.Scheduling.Abstractions;
 using Pug.Scheduling.Models;
+using Pug.Scheduling.Worker;
 
 namespace Pug.Scheduling.Tests.Infrastructure;
 

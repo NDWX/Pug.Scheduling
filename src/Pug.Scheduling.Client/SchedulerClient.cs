@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Text.Json;
 using Pug.Effable;
 using Pug.HttpApiClient;
 using Pug.HttpApiClient.Json;
@@ -139,11 +140,33 @@ public class SchedulerClient : ApiClient, IScheduler
 					}
 					catch( HttpApiRequestException exception ) when( exception.ResponseStatusCode == HttpStatusCode.Conflict )
 					{
-						throw ApiFailures.AsRunNowConflict( identifier, exception );
+						throw AsRunNowConflict( identifier, exception );
 					}
 				},
 				() => new UnknownScheduleException( identifier )
 			);
+
+	// The run-now route's 409 is a refused run-now (RunNowRefusedResultInfo) or a deleted schedule
+	// (ScheduleDeletedResultInfo); both bodies carry a reason, and DELETED tells the second apart. A
+	// body that does not deserialize still yields a RunNowRefusedException, with an empty reason.
+	private static Exception AsRunNowConflict( string schedule, HttpApiRequestException exception )
+	{
+		RunNowRefusedResultInfo? info = null;
+
+		if( !string.IsNullOrWhiteSpace( exception.ResponseMessage ) )
+			try
+			{
+				info = JsonSerializer.Deserialize<RunNowRefusedResultInfo>( exception.ResponseMessage, ApiFailures.JsonOptions );
+			}
+			catch( JsonException )
+			{
+				// Not a structured body — the reason is simply unknown.
+			}
+
+		return info?.Reason == ScheduleDeletedResultInfo.DeletedReason
+					? new ScheduleDeletedException( schedule )
+					: new RunNowRefusedException( schedule, info?.Reason ?? string.Empty );
+	}
 
 	// A state action on one schedule; action is the route's last segment. queries is null when
 	// there is nothing to ask (see Queries).

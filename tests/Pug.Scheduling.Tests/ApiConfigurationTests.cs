@@ -12,6 +12,7 @@ using Pug.Scheduling.Models;
 using Pug.Scheduling.Tests.Infrastructure;
 using Pug.Scheduling.WebApi;
 using Pug.Scheduling.WebApi.Models;
+using Pug.Scheduling.Worker;
 using Pug.Scheduling.Worker.WebApi;
 
 namespace Pug.Scheduling.Tests;

@@ -1,6 +1,5 @@
 using Pug.Application.Security;
 using Pug.Effable;
-using Pug.Scheduling.Abstractions;
 
 namespace Pug.Scheduling
 {

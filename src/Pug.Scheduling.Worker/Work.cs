@@ -1,7 +1,6 @@
 using Microsoft.Extensions.Logging;
 using System.Diagnostics;
 using Pug.Application.Security;
-using Pug.Scheduling.Abstractions;
 using Pug.Scheduling.JobHandler.Abstractions;
 using Pug.Scheduling.Models;
 

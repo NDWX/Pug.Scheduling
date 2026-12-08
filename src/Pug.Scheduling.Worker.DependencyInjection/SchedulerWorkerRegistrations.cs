@@ -1,6 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Pug.Scheduling.Abstractions;
 using Pug.Scheduling.JobHandler.Abstractions;
 
 namespace Pug.Scheduling.Worker.DependencyInjection

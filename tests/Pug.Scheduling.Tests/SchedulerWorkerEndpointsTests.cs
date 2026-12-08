@@ -1,7 +1,7 @@
 using System.Net;
-using Pug.Scheduling.Abstractions;
 using Pug.Scheduling.Models;
 using Pug.Scheduling.Tests.Infrastructure;
+using Pug.Scheduling.Worker;
 using Pug.Scheduling.Worker.WebApi;
 
 namespace Pug.Scheduling.Tests;

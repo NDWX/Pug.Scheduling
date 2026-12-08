@@ -195,7 +195,7 @@ The facades and the worker management endpoints ask `ISecurityManager.CurrentPri
   - **Register `ISecurityManager` in every host that maps the scheduling or coordinator endpoints**, a gateway included: the filter resolves it, and without it every request is a 500.
 - **Warning: any other transport in front of the coordinator must establish the principal itself.** Your own controller, a gRPC service or a message consumer calling `IExecutionCoordinator` gets none of the above. The coordinator takes a call without a principal for an in-process one, so every coordinator grant is skipped for that transport's callers.
 
-What is checked (constants in `Pug.Scheduling.Abstractions`: `SecurityOperations`, `CoordinatorSecurityOperations`, `WorkerSecurityOperations`, `SecurityObjectTypes`; the qualifiers are built by `Pug.Scheduling.ResourceQualifiers`):
+What is checked (constants: `SecurityOperations` in `Pug.Scheduling.Abstractions`, `CoordinatorSecurityOperations` in `Pug.Scheduling.ExecutionCoordinator.Abstractions`, `WorkerSecurityOperations` in `Pug.Scheduling.Worker.Abstractions` (namespace `Pug.Scheduling.Worker`), `SecurityObjectTypes` in `Pug.Scheduling.Common`; the qualifiers are built by `Pug.Scheduling.ResourceQualifiers`):
 
 | Call | Operation(s) | Resource (`NounQualifier`) | Not checked when |
 |---|---|---|---|
