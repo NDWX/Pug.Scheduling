@@ -24,4 +24,5 @@
   <Project Path="src/Pug.Scheduling.WebApi/Pug.Scheduling.WebApi.csproj" />
   <Project Path="src/Pug.Scheduling.Client/Pug.Scheduling.Client.csproj" />
   <Project Path="src/Pug.Scheduling.DependencyInjection/Pug.Scheduling.DependencyInjection.csproj" />
+  <Project Path="src/Pug.Scheduling.Services/Pug.Scheduling.Services.csproj" />
 </Solution>

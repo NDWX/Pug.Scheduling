@@ -19,7 +19,7 @@ The host supplies what the library never chooses for itself:
 
 | Package | For |
 |---|---|
-| `Pug.Scheduling.DependencyInjection` | `AddScheduling`, `AddScheduleRetention`, `AddSchedulableJobType`, `AddJobPayloadValidator<T>`. Brings in `Pug.Scheduling` (the facades, the clocks, `ResourceQualifiers`), `Pug.Scheduling.Abstractions` and `Pug.Scheduling.Models` |
+| `Pug.Scheduling.DependencyInjection` | `AddScheduling`, `AddScheduleRetention`, `AddSchedulableJobType`, `AddJobPayloadValidator<T>`. Brings in `Pug.Scheduling` (the facades, the clocks, `ResourceQualifiers`), `Pug.Scheduling.Abstractions`, `Pug.Scheduling.Models` and `Pug.Scheduling.Services` (the hosted `ScheduleRetentionService`, which a host that wires its own hosted services may construct itself) |
 | `Pug.Scheduling.Data.Postgres` or `Pug.Scheduling.Data.SQLite` | The store, `DapperData` |
 | The engine's ADO.NET provider | `Npgsql`, or `Microsoft.Data.Sqlite` (the full package: the SQLite store references only `Microsoft.Data.Sqlite.Core`, so the host supplies the native bundle) |
 | `Pug.Scheduling.WebApi` | `MapSchedulingEndpoints`, `MapExecutionCoordinatorEndpoints`, `MapSchedulingAdministrationEndpoints`. Skip it for in-process-only use |
