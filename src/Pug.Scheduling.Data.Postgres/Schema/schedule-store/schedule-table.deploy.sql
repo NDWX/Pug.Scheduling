@@ -1,0 +1,30 @@
+create table schedule(
+	identifier character varying not null primary key,
+	domain character varying not null,
+	ownerType character varying not null,
+	owner character varying not null,
+	name character varying not null,
+	jobType character varying not null,
+	payload character varying,
+	cronExpression character varying,
+	intervalSeconds bigint,
+	timeZone character varying not null,
+	notBefore timestamp with time zone,
+	notAfter timestamp with time zone,
+	misfireHandling character varying not null,
+	misfireThresholdSeconds bigint not null,
+	maxAttempts integer not null,
+	retryBackoffSeconds bigint not null,
+	timeoutSeconds bigint not null,
+	allowMultipleInstances boolean not null default false,
+	enabled boolean not null,
+	paused boolean not null,
+	lastRun character varying,
+	registration character varying not null,
+	lastUpdate character varying,
+	lastPaused character varying,
+	lastEnabled character varying,
+	deleted character varying
+);
+create index ixScheduleDomain on schedule(domain, owner);
+create index ixScheduleDeleted on schedule(identifier) where deleted is not null;

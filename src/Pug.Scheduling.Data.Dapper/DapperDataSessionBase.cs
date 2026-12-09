@@ -11,7 +11,8 @@ namespace Pug.Scheduling.Data.Dapper
 	// subclasses it with its dialect: the clause that locks a row read in each RowLock mode, how a
 	// list parameter is matched, its current-time expression, and how stored timestamps are read back. Everything else -
 	// statements, parameters, the flat row shapes and their composition into the models - is written
-	// once here. The schema scripts stay with each provider's DapperData.
+	// once here. The schema's SQL stays with each provider, in its Schema/<plan>/<step>.*.sql resources
+	// listed by its ScheduleStoreSchema manifest.
 	//
 	// Occurrence statuses appear in the SQL as literals (interpolated from OccurrenceStatuses), not
 	// as parameters: a partial index on a status is used only when the query states the same literal,

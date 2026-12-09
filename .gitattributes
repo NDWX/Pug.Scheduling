@@ -1,0 +1,3 @@
+# The schema step SQL and its lock are hashed, so they keep LF line endings on every operating system.
+*.sql text eol=lf
+*.lock text eol=lf

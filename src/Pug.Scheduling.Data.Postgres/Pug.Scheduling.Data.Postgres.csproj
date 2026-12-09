@@ -20,11 +20,25 @@
 	</PropertyGroup>
 
 	<ItemGroup>
+		<InternalsVisibleTo Include="Pug.Scheduling.Tests" />
+	</ItemGroup>
+
+	<ItemGroup>
 		<ProjectReference Include="../Pug.Scheduling.Data.Dapper/Pug.Scheduling.Data.Dapper.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>
 		<PackageReference Include="Pug.Application.Data" Version="1.4.1" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<!-- Each schema step's SQL, listed and ordered by ScheduleStoreSchema. The logical name is
+		     Schema/<plan>/<file> with forward slashes on every operating system (RecursiveDir holds the
+		     OS's separator), and WithCulture="false" keeps the build from reading a ".xx" segment of a
+		     file name as a culture. -->
+		<EmbeddedResource Include="Schema/**/*.sql"
+		                  LogicalName="Schema/$([System.String]::Copy('%(RecursiveDir)').Replace('\','/'))%(Filename)%(Extension)"
+		                  WithCulture="false" />
 	</ItemGroup>
 
 </Project>
