@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text;
 using System.Text.RegularExpressions;
 using Pug.Application.Data;
 
@@ -102,6 +103,9 @@ namespace Pug.Scheduling.Data.Dapper
 			_releaseSteps = releaseSteps;
 			_unreleasedSteps = unreleasedSteps;
 			Steps = releaseSteps.SelectMany( steps => steps ).Concat( unreleasedSteps ).ToArray();
+			ReleasedSteps = releases.Zip( releaseSteps, ( release, steps ) => steps.Select( step => ( release.Name, step ) ) )
+									.SelectMany( steps => steps )
+									.ToArray();
 		}
 
 		// The store the manifest describes, as the manifest's error messages name it.
@@ -118,6 +122,10 @@ namespace Pug.Scheduling.Data.Dapper
 		// The release the package needs the database to hold: the last one, or null before the first.
 		public string? CurrentRelease => Releases.Count == 0 ? null : Releases[ Releases.Count - 1 ].Name;
 
+		// Every released step with the name of its release, in the order they run: what the schema lock
+		// (SchemaLock) freezes.
+		internal IReadOnlyList<(string Release, SchemaStep Step)> ReleasedSteps { get; }
+
 		// The steps as Pug.Application.Data schema versions: each release is a version numbered by its
 		// position (1 for the first), and the unreleased plans, when there are any, are the version after
 		// the last release. Each step is one upgrade script named by its identity, whose script is the
@@ -133,6 +141,79 @@ namespace Pug.Scheduling.Data.Dapper
 				versions.Add( new SchemaVersion( versions.Count + 1, _unreleasedSteps.Select( ToUpgradeScript ).ToArray() ) );
 
 			return versions;
+		}
+
+		// The schema as one SQL file for a database administrator to run by hand (the DBA file): the steps
+		// of the releases after afterRelease, or of every release when afterRelease is null (a new
+		// database), each in a transaction of its own. It holds released steps only: a database that ran a
+		// plan no release has shipped could not be migrated by any later release's file, since the plan
+		// may still change or move before it is released. An afterRelease the manifest does not list is
+		// refused with an ArgumentException.
+		public string Render( string? afterRelease ) => Render( afterRelease, false );
+
+		// Render, with the unreleased plans appended after the releases when includeUnreleased is set: the
+		// tests apply today's schema this way before the first release. The header then says the file is
+		// for testing only.
+		internal string Render( string? afterRelease, bool includeUnreleased )
+		{
+			int first = 0;
+
+			if( afterRelease is not null )
+			{
+				int index = Releases.Select( release => release.Name ).ToList().IndexOf( afterRelease );
+
+				if( index < 0 )
+					throw new ArgumentException( $"Release '{afterRelease}' is not in the manifest of the {Store}.", nameof( afterRelease ) );
+
+				first = index + 1;
+			}
+
+			string[] covered = Releases.Skip( first ).Select( release => release.Name ).ToArray();
+			bool unreleased = includeUnreleased && Unreleased.Count > 0;
+
+			// The file's line endings are LF whatever the operating system, like the steps' SQL.
+			StringBuilder file = new();
+
+			void Line( string text ) => file.Append( text ).Append( '\n' );
+
+			Line( $"-- Pug.Scheduling: the schema upgrade of the {Store}, to run by hand." );
+			Line( $"-- Releases applied: {( covered.Length == 0 ? "none" : string.Join( ", ", covered ) )}." );
+
+			if( unreleased )
+				Line( $"-- FOR TESTING ONLY: it also applies the unreleased plans {string.Join( ", ", Unreleased.Select( plan => plan.Name ) )}; " +
+					  "never run it on a database that is kept." );
+
+			Line( afterRelease is null
+				? "-- The database must be new: it must hold no release and none of the store's tables."
+				: $"-- The database must already hold release {afterRelease} (the release column of its schedulingSchema table)." );
+			Line( "-- A database migrated with such a file is migrated by hand, with the file of each later release, for its" );
+			Line( "-- whole life: no migration tool's journal (DbUp's or Sqetch's) records the steps, so a tool would run them again." );
+			Line( "-- Each step runs in a transaction of its own and ends with its verify, which raises an error when the step" );
+			Line( "-- did not take effect. Run the file with a client that stops at the first error, so the failed step rolls" );
+			Line( "-- back and nothing after it runs: psql -v ON_ERROR_STOP=1 -f <file> on PostgreSQL, the sqlite3 shell with" );
+			Line( "-- -bail (or .bail on) on SQLite. Never run it through Microsoft.Data.Sqlite's ExecuteNonQuery, which discards" );
+			Line( "-- the errors of the statements after the first one that returns rows." );
+
+			// The covered releases' steps, then the unreleased ones when asked for, whose release is null.
+			IEnumerable<(string? Release, SchemaStep Step)> steps =
+				ReleasedSteps.Where( step => covered.Contains( step.Release ) )
+							.Select( step => ( (string?)step.Release, step.Step ) );
+
+			if( unreleased )
+				steps = steps.Concat( _unreleasedSteps.Select( step => ( (string?)null, step ) ) );
+
+			foreach( ( string? release, SchemaStep step ) in steps )
+			{
+				Line( string.Empty );
+				Line( release is null
+					? $"-- step {step.Identity} (unreleased)"
+					: $"-- step {step.Identity} (release {release})" );
+				Line( "begin;" );
+				Line( step.Script.TrimEnd( '\n' ) );
+				Line( "commit;" );
+			}
+
+			return file.ToString();
 		}
 
 		private static UpgradeScript ToUpgradeScript( SchemaStep step ) =>

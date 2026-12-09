@@ -1,0 +1,4 @@
+# The released schema steps of the schedule store (SQLite), in manifest order; a released step never changes.
+# Line: <release> <plan>/<step> <sha256 deploy> <sha256 verify> <sha256 rollback> (lower-case hex, UTF-8, LF).
+# To release: move the unreleased plans into a SchemaRelease named after the package version, then append
+# the lines SchemaLockTests prints. Never edit or remove a line.

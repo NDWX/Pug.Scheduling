@@ -43,6 +43,21 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The providers' schema locks, checked by SchemaLockTests. Embedded in the test assembly, so the
+         tests read the lock they were built with wherever and however they run (dotnet test, an IDE). -->
+    <EmbeddedResource Include="../../src/Pug.Scheduling.Data.Postgres/Schema/schema.lock"
+                      Link="SchemaLocks/Postgres.schema.lock" LogicalName="SchemaLocks/Postgres.schema.lock" />
+    <EmbeddedResource Include="../../src/Pug.Scheduling.Data.SQLite/Schema/schema.lock"
+                      Link="SchemaLocks/SQLite.schema.lock" LogicalName="SchemaLocks/SQLite.schema.lock" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- dotnet test -p:SchemaRelease=true (a release build) turns on SchemaReleaseTests, which fail while
+         any schema plan is unreleased; without the property they are skipped. -->
+    <AssemblyMetadata Include="SchemaRelease" Value="$(SchemaRelease)" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../../src/Pug.Scheduling/Pug.Scheduling.csproj" />
     <ProjectReference Include="../../src/Pug.Scheduling.Data.Postgres/Pug.Scheduling.Data.Postgres.csproj" />
     <ProjectReference Include="../../src/Pug.Scheduling.Data.SQLite/Pug.Scheduling.Data.SQLite.csproj" />

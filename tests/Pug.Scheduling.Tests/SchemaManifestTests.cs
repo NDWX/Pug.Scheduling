@@ -27,13 +27,13 @@ public class SchemaManifestTests
 
 	public static TheoryData<string> Providers => new() { "Postgres", "SQLite" };
 
-	private static SchemaManifest Manifest( string provider ) =>
+	internal static SchemaManifest Manifest( string provider ) =>
 		provider == "Postgres" ? PostgresSchema.Manifest : SqliteSchema.Manifest;
 
-	private static Assembly ProviderAssembly( string provider ) =>
+	internal static Assembly ProviderAssembly( string provider ) =>
 		provider == "Postgres" ? typeof( PostgresSchema ).Assembly : typeof( SqliteSchema ).Assembly;
 
-	private static ISchemaReleaseMarker ReleaseMarker( string provider ) =>
+	internal static ISchemaReleaseMarker ReleaseMarker( string provider ) =>
 		provider == "Postgres" ? new PostgresSchema.ReleaseMarker() : new SqliteSchema.ReleaseMarker();
 
 	[Theory]
@@ -161,22 +161,23 @@ public class SchemaManifestTests
 		Assert.Equal( steps.Select( step => step.Rollback ), scripts.Select( script => script.UpgradeScript.RollbackScript ) );
 	}
 
-	// --- Manifests built from in-memory resources, through the manifest's internal seam ---
+	// --- Manifests built from in-memory resources, through the manifest's internal seam (the lock
+	// and render tests build theirs with these helpers too) ---
 
 	// The marker of the manifests whose release markers no test reads.
-	private static readonly ISchemaReleaseMarker AnyMarker = new SqliteSchema.ReleaseMarker();
+	internal static readonly ISchemaReleaseMarker AnyMarker = new SqliteSchema.ReleaseMarker();
 
 	// The three resources of each named step ("plan/step"), each holding its own name as SQL.
-	private static Dictionary<string, string> Resources( params string[] steps ) =>
+	internal static Dictionary<string, string> Resources( params string[] steps ) =>
 		steps.SelectMany( step => new[] { "deploy", "verify", "rollback" }
 										.Select( kind => $"Schema/{step}.{kind}.sql" ) )
 			.ToDictionary( name => name, name => $"-- {name}\n" );
 
-	private static SchemaManifest Build( Dictionary<string, string> resources, SchemaRelease[] releases,
+	internal static SchemaManifest Build( Dictionary<string, string> resources, SchemaRelease[] releases,
 										SchemaPlan[] unreleased, ISchemaReleaseMarker? marker = null ) =>
 		new( name => resources.GetValueOrDefault( name ), "test store", releases, unreleased, marker ?? AnyMarker );
 
-	private static SchemaPlan Plan( string name, string[] requires, params string[] steps ) => new( name, requires, steps );
+	internal static SchemaPlan Plan( string name, string[] requires, params string[] steps ) => new( name, requires, steps );
 
 	private static string Problems( Action build ) =>
 		Assert.Throws<InvalidOperationException>( build ).Message;
