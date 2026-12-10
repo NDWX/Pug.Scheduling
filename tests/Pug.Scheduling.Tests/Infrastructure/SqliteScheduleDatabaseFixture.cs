@@ -1,15 +1,16 @@
 using Dapper;
-using DbUp;
 using Microsoft.Data.Sqlite;
 using Pug.Application.Data;
 using Pug.Scheduling.Data.Abstractions;
 using DapperData = Pug.Scheduling.Data.SQLite.DapperData;
+using DbUpSchemaMigration = Pug.Scheduling.Data.SQLite.DbUpSchemaMigration;
 
 namespace Pug.Scheduling.Tests.Infrastructure;
 
 /// <summary>
-/// Provisions a fresh, isolated SQLite database for the schedule store (migrated from the
-/// <see cref="DapperData"/> schema scripts).
+/// Provisions a fresh, isolated SQLite file database for the schedule store, migrated the way a host
+/// migrates it: through the DbUp adapter (<see cref="DbUpSchemaMigration"/>), which also sets the WAL
+/// journal mode the store needs.
 /// </summary>
 public sealed class SqliteScheduleDatabaseFixture : IScheduleDatabaseFixture, IAsyncLifetime
 {
@@ -29,11 +30,9 @@ public sealed class SqliteScheduleDatabaseFixture : IScheduleDatabaseFixture, IA
 
 		_connectionString = connectionString;
 
-		DapperData data = new( connectionString, SqliteFactory.Instance );
+		DbUpSchemaMigration.MigrateSchedulingSchema( connectionString );
 
-		UpgradeDatabase( connectionString, data );
-
-		ApplicationData = data;
+		ApplicationData = new DapperData( connectionString, SqliteFactory.Instance );
 
 		return Task.CompletedTask;
 	}
@@ -64,17 +63,6 @@ public sealed class SqliteScheduleDatabaseFixture : IScheduleDatabaseFixture, IA
 
 	// SQLite has no row locks to wait on, and shows no waiting connection.
 	public Task<bool> WaitUntilAUnitWaitsForALockAsync( TimeSpan bound ) => Task.FromResult( false );
-
-	private static void UpgradeDatabase( string connectionString, DapperData data )
-	{
-		SchemaUpgrade.Apply( DeployChanges.To.SqliteDatabase( connectionString ), data.GetSchemaUpgradeScripts() );
-
-		using SqliteConnection connection = new( connectionString );
-		connection.Open();
-		using SqliteCommand cmd = connection.CreateCommand();
-		cmd.CommandText = "PRAGMA journal_mode=WAL;";
-		cmd.ExecuteNonQuery();
-	}
 
 	private void Cleanup()
 	{

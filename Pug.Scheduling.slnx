@@ -3,7 +3,9 @@
     <Project Path="src/Pug.Scheduling.Data.Dapper/Pug.Scheduling.Data.Dapper.csproj" />
     <Project Path="src/Pug.Scheduling.Data.Schema/Pug.Scheduling.Data.Schema.csproj" />
     <Project Path="src/Pug.Scheduling.Data.Postgres/Pug.Scheduling.Data.Postgres.csproj" />
+    <Project Path="src/Pug.Scheduling.Data.Postgres.DbUp/Pug.Scheduling.Data.Postgres.DbUp.csproj" />
     <Project Path="src/Pug.Scheduling.Data.SQLite/Pug.Scheduling.Data.SQLite.csproj" />
+    <Project Path="src/Pug.Scheduling.Data.SQLite.DbUp/Pug.Scheduling.Data.SQLite.DbUp.csproj" />
   </Folder>
   <Folder Name="/benchmarking/">
     <Project Path="benchmarking/Pug.Scheduling.ClaimMeasurement/Pug.Scheduling.ClaimMeasurement.csproj" />

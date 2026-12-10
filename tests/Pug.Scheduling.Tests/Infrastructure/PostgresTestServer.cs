@@ -1,7 +1,4 @@
-using DbUp;
-using DbUp.Engine;
 using Npgsql;
-using Pug.Application.Data;
 using Testcontainers.PostgreSql;
 
 namespace Pug.Scheduling.Tests.Infrastructure;
@@ -49,9 +46,6 @@ internal static class PostgresTestServer
 		return new NpgsqlConnectionStringBuilder( container.GetConnectionString() ) { Database = database }
 				.ConnectionString;
 	}
-
-	public static void UpgradeDatabase( string connectionString, IEnumerable<SchemaUpgradeScript> schemaScripts ) =>
-		SchemaUpgrade.Apply( DeployChanges.To.PostgresqlDatabase( connectionString ), schemaScripts );
 
 	public static async Task DropDatabaseAsync( string connectionString )
 	{

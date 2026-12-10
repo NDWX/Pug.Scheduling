@@ -3,12 +3,14 @@ using Npgsql;
 using Pug.Application.Data;
 using Pug.Scheduling.Data.Abstractions;
 using DapperData = Pug.Scheduling.Data.Postgres.DapperData;
+using DbUpSchemaMigration = Pug.Scheduling.Data.Postgres.DbUpSchemaMigration;
 
 namespace Pug.Scheduling.Tests.Infrastructure;
 
 /// <summary>
-/// Provisions a fresh, isolated PostgreSQL database for the schedule store (migrated from the
-/// <see cref="DapperData"/> schema scripts) in the run's shared container.
+/// Provisions a fresh, isolated PostgreSQL database for the schedule store in the run's shared
+/// container, migrated the way a host migrates it: through the DbUp adapter
+/// (<see cref="DbUpSchemaMigration"/>).
 /// </summary>
 public sealed class PostgresScheduleDatabaseFixture : IScheduleDatabaseFixture, IAsyncLifetime
 {
@@ -20,11 +22,9 @@ public sealed class PostgresScheduleDatabaseFixture : IScheduleDatabaseFixture, 
 	{
 		_connectionString = await PostgresTestServer.CreateDatabaseAsync( "schedule" );
 
-		DapperData data = new( _connectionString, NpgsqlFactory.Instance );
+		DbUpSchemaMigration.MigrateSchedulingSchema( _connectionString );
 
-		PostgresTestServer.UpgradeDatabase( _connectionString, data.GetSchemaUpgradeScripts() );
-
-		ApplicationData = data;
+		ApplicationData = new DapperData( _connectionString, NpgsqlFactory.Instance );
 	}
 
 	// now(), the autocommitted statement's start, rather than the store's clock_timestamp().

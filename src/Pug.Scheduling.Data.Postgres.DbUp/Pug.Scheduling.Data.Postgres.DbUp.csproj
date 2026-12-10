@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFrameworks>net10.0</TargetFrameworks>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+		<!-- The provider's namespace: a namespace ending in ".DbUp" would shadow the DbUp namespace for
+		     every file in it (CS0234). -->
+		<RootNamespace>Pug.Scheduling.Data.Postgres</RootNamespace>
+		<Product>Pug.Scheduling</Product>
+		<Title>Pug.Scheduling.Data.Postgres.DbUp</Title>
+		<Authors>Andrian</Authors>
+		<Description>Migrates the PostgreSQL schedule store of the Pug.Scheduling job scheduling framework with DbUp, in one call, under an advisory lock.</Description>
+		<RepositoryType>Git</RepositoryType>
+		<RepositoryUrl>https://github.com/NDWX/Pug.Scheduling.git</RepositoryUrl>
+		<AssemblyVersion>0.0.0.1</AssemblyVersion>
+		<FileVersion>0.0.0.1</FileVersion>
+		<PackageVersion>0.0.1</PackageVersion>
+		<PackageTags>Pug Scheduling Framework Postgres Data Schema Migration DbUp</PackageTags>
+		<PackageLicenseExpression>Apache-2.0+</PackageLicenseExpression>
+		<License>Apache2.0</License>
+		<PackageRequireLicenseAcceptance>true</PackageRequireLicenseAcceptance>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<InternalsVisibleTo Include="Pug.Scheduling.Tests" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="../Pug.Scheduling.Data.Postgres/Pug.Scheduling.Data.Postgres.csproj" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<!-- dbup-postgresql 7.0.1 needs Npgsql 10.0.1 or later; NpgsqlConnection holds the advisory lock, at the
+		     version the tests and the measurement harness use. -->
+		<PackageReference Include="dbup-postgresql" Version="7.0.1" />
+		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
+		<PackageReference Include="Npgsql" Version="10.0.3" />
+	</ItemGroup>
+
+</Project>
