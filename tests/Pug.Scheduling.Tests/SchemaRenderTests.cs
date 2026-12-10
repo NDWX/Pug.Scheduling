@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 using Dapper;
 using Microsoft.Data.Sqlite;
 using Npgsql;
-using Pug.Scheduling.Data.Dapper;
+using Pug.Scheduling.Data.Schema;
 using Pug.Scheduling.Tests.Infrastructure;
 using static Pug.Scheduling.Tests.SchemaManifestTests;
 

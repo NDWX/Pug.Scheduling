@@ -1,4 +1,4 @@
-namespace Pug.Scheduling.Data.Dapper
+namespace Pug.Scheduling.Data.Schema
 {
 	// The SQL of a release's closing marker step, which a SchemaManifest generates after each release's
 	// plans: it records the release's name in the store's schedulingSchema table, so a host can compare

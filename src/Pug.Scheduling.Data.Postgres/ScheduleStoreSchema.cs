@@ -1,4 +1,4 @@
-using Pug.Scheduling.Data.Dapper;
+using Pug.Scheduling.Data.Schema;
 
 namespace Pug.Scheduling.Data.Postgres
 {

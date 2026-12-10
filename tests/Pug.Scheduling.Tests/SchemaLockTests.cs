@@ -1,4 +1,4 @@
-using Pug.Scheduling.Data.Dapper;
+using Pug.Scheduling.Data.Schema;
 using static Pug.Scheduling.Tests.SchemaManifestTests;
 
 namespace Pug.Scheduling.Tests;

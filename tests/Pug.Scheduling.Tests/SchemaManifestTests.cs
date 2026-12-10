@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 using Microsoft.Data.Sqlite;
 using Npgsql;
 using Pug.Application.Data;
-using Pug.Scheduling.Data.Dapper;
+using Pug.Scheduling.Data.Schema;
 using PostgresSchema = Pug.Scheduling.Data.Postgres.ScheduleStoreSchema;
 using SqliteSchema = Pug.Scheduling.Data.SQLite.ScheduleStoreSchema;
 

@@ -3,7 +3,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Pug.Application.Data;
 
-namespace Pug.Scheduling.Data.Dapper
+namespace Pug.Scheduling.Data.Schema
 {
 	// A store's schema: its released plans, release by release, then the plans no release has shipped
 	// yet (allowed on a branch, refused by a release build). The manifest, not the resource names,

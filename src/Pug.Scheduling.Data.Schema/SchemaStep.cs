@@ -1,4 +1,4 @@
-namespace Pug.Scheduling.Data.Dapper
+namespace Pug.Scheduling.Data.Schema
 {
 	// One step of a store's schema: the SQL that deploys it, the SQL that verifies the deploy took
 	// effect (it raises an error otherwise), and the SQL that rolls it back. A step belongs to a plan,

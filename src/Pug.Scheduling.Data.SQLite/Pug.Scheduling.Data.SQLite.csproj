@@ -25,6 +25,7 @@
 
 	<ItemGroup>
 		<ProjectReference Include="../Pug.Scheduling.Data.Dapper/Pug.Scheduling.Data.Dapper.csproj" />
+		<ProjectReference Include="../Pug.Scheduling.Data.Schema/Pug.Scheduling.Data.Schema.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>

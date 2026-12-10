@@ -1,5 +1,5 @@
 using System.Reflection;
-using Pug.Scheduling.Data.Dapper;
+using Pug.Scheduling.Data.Schema;
 using static Pug.Scheduling.Tests.SchemaManifestTests;
 using PostgresSchema = Pug.Scheduling.Data.Postgres.ScheduleStoreSchema;
 using SqliteSchema = Pug.Scheduling.Data.SQLite.ScheduleStoreSchema;
