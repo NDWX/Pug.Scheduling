@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/DataStores/">
     <Project Path="src/Pug.Scheduling.Data.Dapper/Pug.Scheduling.Data.Dapper.csproj" />
+    <Project Path="src/Pug.Scheduling.Data.Dapper.SchemaValidation/Pug.Scheduling.Data.Dapper.SchemaValidation.csproj" />
     <Project Path="src/Pug.Scheduling.Data.Schema/Pug.Scheduling.Data.Schema.csproj" />
     <Project Path="src/Pug.Scheduling.Data.Postgres/Pug.Scheduling.Data.Postgres.csproj" />
     <Project Path="src/Pug.Scheduling.Data.Postgres.DbUp/Pug.Scheduling.Data.Postgres.DbUp.csproj" />

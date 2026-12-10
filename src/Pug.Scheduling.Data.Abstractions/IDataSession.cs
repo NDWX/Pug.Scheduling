@@ -29,26 +29,6 @@ namespace Pug.Scheduling.Data.Abstractions
 		// practice.
 		Task<DateTime> GetCurrentTimeAsync();
 
-		// == Schema ==
-
-		// The names of the provider's schema releases, oldest first: the releases of its manifest
-		// (ScheduleStoreSchema, in the provider's package). The last one is the release this package needs
-		// the database to hold, and the list is empty before the package's first release. It is a constant
-		// of the package, not read from the database. It is on the session, although it belongs to the
-		// package rather than to a unit, because the session is what every consumer of the store already
-		// reaches through IApplicationData<IDataSession>: the start-up check (SchemaReleaseCheckService in
-		// Pug.Scheduling.Services) then needs no reference to a provider, and the host registers nothing
-		// for it.
-		IReadOnlyList<string> SchemaReleases { get; }
-
-		// The schema release the database records: the release column of the schedulingSchema table's one
-		// row, which the closing marker step of each release writes. Null when the database records none:
-		// the table is missing (the database was never migrated) or holds no row (it was migrated only
-		// with plans that no release has shipped yet). The catalog is read before the table, so a missing
-		// table reads as null rather than failing; a database that cannot be reached fails as any read
-		// does. A plain read.
-		Task<string?> GetSchemaReleaseAsync();
-
 		// == Schedules ==
 
 		// Inserts the schedule row. ScheduleInfo.Occurrences is not stored: occurrences are inserted

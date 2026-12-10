@@ -62,6 +62,7 @@
     <ProjectReference Include="../../src/Pug.Scheduling.Data.Postgres.DbUp/Pug.Scheduling.Data.Postgres.DbUp.csproj" />
     <ProjectReference Include="../../src/Pug.Scheduling.Data.SQLite.DbUp/Pug.Scheduling.Data.SQLite.DbUp.csproj" />
     <ProjectReference Include="../../src/Pug.Scheduling.DependencyInjection/Pug.Scheduling.DependencyInjection.csproj" />
+    <ProjectReference Include="../../src/Pug.Scheduling.Data.Dapper.SchemaValidation/Pug.Scheduling.Data.Dapper.SchemaValidation.csproj" />
     <ProjectReference Include="../../src/Pug.Scheduling.Client/Pug.Scheduling.Client.csproj" />
     <ProjectReference Include="../../src/Pug.Scheduling.ExecutionCoordinator.Client/Pug.Scheduling.ExecutionCoordinator.Client.csproj" />
     <ProjectReference Include="../../src/Pug.Scheduling.WebApi/Pug.Scheduling.WebApi.csproj" />

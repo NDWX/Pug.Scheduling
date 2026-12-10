@@ -1,4 +1,4 @@
-using Pug.Scheduling.Services;
+using Pug.Scheduling.Data.Dapper.SchemaValidation;
 
 namespace Pug.Scheduling.Tests;
 

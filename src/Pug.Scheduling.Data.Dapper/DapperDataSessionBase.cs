@@ -19,7 +19,7 @@ namespace Pug.Scheduling.Data.Dapper
 	// on Postgres under a generic plan and on SQLite always.
 	//
 	// Storage primitives only: no statement here decides anything (see IDataSession).
-	public abstract class DapperDataSessionBase : ApplicationDataSession, IDataSession
+	public abstract class DapperDataSessionBase : ApplicationDataSession, IDataSession, IScheduleStoreSchemaSession
 	{
 		static DapperDataSessionBase()
 		{
@@ -29,7 +29,7 @@ namespace Pug.Scheduling.Data.Dapper
 		}
 
 		// schemaReleases: the names of the provider's schema releases, oldest first (see
-		// IDataSession.SchemaReleases), which the provider takes from its manifest.
+		// IScheduleStoreSchemaSession.SchemaReleases), which the provider takes from its manifest.
 		protected DapperDataSessionBase( IDbConnection databaseSession, IReadOnlyList<string> schemaReleases )
 			: base( databaseSession )
 		{
@@ -264,7 +264,7 @@ namespace Pug.Scheduling.Data.Dapper
 			ReadTimestamp(
 				await Connection.ExecuteScalarAsync<DateTime>( $"select {CurrentTimeExpression};" ).ConfigureAwait( false ) );
 
-		// == Schema ==
+		// == Schema (IScheduleStoreSchemaSession) ==
 
 		public IReadOnlyList<string> SchemaReleases { get; }
 

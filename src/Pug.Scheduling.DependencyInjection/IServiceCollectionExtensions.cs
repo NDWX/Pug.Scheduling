@@ -28,12 +28,6 @@ namespace Pug.Scheduling.DependencyInjection
 		/// coordinator hosts judging leases by their own clocks would let clock skew put back live
 		/// claims.
 		/// </para>
-		/// <para>
-		/// It also registers <see cref="SchemaReleaseCheckService"/>, a hosted service that fails the host's
-		/// start, before any hosted service starts, when the store's database is not at the schema release
-		/// this host's provider package needs (behind or ahead of it) or cannot be read. Migrate the database
-		/// before starting the host.
-		/// </para>
 		/// </summary>
 		public static IServiceCollection AddScheduling( this IServiceCollection serviceCollection,
 														IdentifierGenerator identifierGenerator,
@@ -79,15 +73,6 @@ namespace Pug.Scheduling.DependencyInjection
 							coordinatorOptions ?? new ExecutionCoordinatorOptions(),
 							provider.GetRequiredService<ISchedulingClock>(),
 							provider.GetRequiredService<ILogger<ExecutionCoordinator>>()
-						)
-				);
-
-			// AddHostedService adds the service once, however often this is called: it adds a hosted service
-			// only when none of the same implementation type is registered, a factory's type included.
-			serviceCollection.AddHostedService(
-					provider => new SchemaReleaseCheckService(
-							provider.GetRequiredService<IApplicationData<IDataSession>>(),
-							provider.GetRequiredService<ILogger<SchemaReleaseCheckService>>()
 						)
 				);
 

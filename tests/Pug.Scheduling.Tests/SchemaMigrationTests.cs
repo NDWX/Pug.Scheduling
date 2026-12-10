@@ -6,6 +6,8 @@ using Microsoft.Extensions.Hosting;
 using Npgsql;
 using Pug.Application.Data;
 using Pug.Scheduling.Data.Abstractions;
+using Pug.Scheduling.Data.Dapper;
+using Pug.Scheduling.Data.Dapper.SchemaValidation;
 using Pug.Scheduling.Data.Schema;
 using Pug.Scheduling.DependencyInjection;
 using Pug.Scheduling.Tests.Infrastructure;
@@ -19,9 +21,9 @@ namespace Pug.Scheduling.Tests;
 
 // The DbUp adapters, DbUpSchemaMigration (issue #66), on a fresh database of each provider per test:
 // the provider's manifest applied in order and journaled, a re-run that changes nothing, and a failing
-// verify that fails the migration and leaves its step unapplied and unjournaled. Then the start-up check
-// of the schema release (SchemaReleaseCheckService), on databases migrated by the adapters, in a host
-// started as a real one is.
+// verify that fails the migration and leaves its step unapplied and unjournaled. Then the opt-in start-up
+// check of the schema release (SchemaReleaseCheckService, AddScheduleStoreSchemaValidation), on databases
+// migrated by the adapters, in a host started as a real one is.
 public abstract class SchemaMigrationTests
 {
 	protected abstract string Provider { get; }
@@ -135,8 +137,8 @@ public abstract class SchemaMigrationTests
 	// --- The start-up check of the schema release ---
 
 	private const string MigrateAdvice =
-		"Migrate the database to release 0.2.0 (with MigrateSchedulingSchema from the provider's DbUp package, or with " +
-		"the release's SQL file) before starting the host.";
+		"Migrate the database to release 0.2.0 (with your migration tool, such as MigrateSchedulingSchema from the " +
+		"provider's DbUp package, or the release's SQL file) before starting the host.";
 
 	private static readonly string[] AtFirst = { "0.1.0" };
 
@@ -180,9 +182,10 @@ public abstract class SchemaMigrationTests
 		public Task StopAsync( CancellationToken cancellationToken ) => Task.CompletedTask;
 	}
 
-	// Starts and stops a host over store, as a scheduler host is built: AddScheduling, which registers the
-	// check, comes after another hosted service (earlier), as a host may register its worker groups or
-	// retention first. Returns the start's exception, or null when the host started.
+	// Starts and stops a host over store, as a scheduler host that opts into the check is built:
+	// AddScheduling, then AddScheduleStoreSchemaValidation, which registers the check, come after another
+	// hosted service (earlier), as a host may register its worker groups or retention first. Returns the
+	// start's exception, or null when the host started.
 	private static async Task<Exception?> StartHostAsync( IApplicationData<IDataSession> store, StartRecorder earlier )
 	{
 		using IHost host = new HostBuilder()
@@ -192,6 +195,7 @@ public abstract class SchemaMigrationTests
 								services.AddSingleton( store );
 								services.AddSingleton( SecurityManagerFactory.CreateAlwaysAuthorized() );
 								services.AddScheduling( new SequentialIdGenerator( "schedule" ) );
+								services.AddScheduleStoreSchemaValidation();
 							} )
 							.Build();
 
@@ -210,7 +214,7 @@ public abstract class SchemaMigrationTests
 	}
 
 	// Asserts that the host did not start, with an InvalidOperationException carrying message, and that
-	// the hosted service registered before AddScheduling was never started.
+	// the hosted service registered before the check was never started.
 	private static async Task AssertTheStartFailsAsync( IApplicationData<IDataSession> store, string message )
 	{
 		StartRecorder earlier = new();
@@ -221,8 +225,9 @@ public abstract class SchemaMigrationTests
 		Assert.False( earlier.Started );
 	}
 
+	// The release the database records, read through the provider's session as the check reads it.
 	private static async Task<string?> ReadReleaseAsync( IApplicationData<IDataSession> store ) =>
-		await store.ReadAsync( ( session, _ ) => session.GetSchemaReleaseAsync(), context: 0 );
+		await store.ReadAsync( ( session, _ ) => ( (IScheduleStoreSchemaSession)session ).GetSchemaReleaseAsync(), context: 0 );
 
 	[Fact]
 	public Task TheHostStartsOnADatabaseAtTheReleaseItNeeds() => WithDatabaseAsync( async connectionString =>
@@ -288,7 +293,8 @@ public abstract class SchemaMigrationTests
 	[Fact]
 	public Task BeforeTheFirstReleaseADatabaseRecordingNoReleaseStarts() => WithDatabaseAsync( async connectionString =>
 	{
-		Assert.Empty( await Store( connectionString ).ReadAsync( ( session, _ ) => Task.FromResult( session.SchemaReleases ), context: 0 ) );
+		Assert.Empty( await Store( connectionString ).ReadAsync(
+						( session, _ ) => Task.FromResult( ( (IScheduleStoreSchemaSession)session ).SchemaReleases ), context: 0 ) );
 
 		StartRecorder neverMigrated = new();
 

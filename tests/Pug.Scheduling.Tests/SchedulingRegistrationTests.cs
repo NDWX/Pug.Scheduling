@@ -3,10 +3,12 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 using Pug.Application.Data;
 using Pug.Application.Security;
 using Pug.Scheduling.Abstractions;
 using Pug.Scheduling.Data.Abstractions;
+using Pug.Scheduling.Data.Dapper.SchemaValidation;
 using Pug.Scheduling.DependencyInjection;
 using Pug.Scheduling.Services;
 using Pug.Scheduling.Tests.Infrastructure;
@@ -14,8 +16,9 @@ using DapperData = Pug.Scheduling.Data.SQLite.DapperData;
 
 namespace Pug.Scheduling.Tests;
 
-// The scheduler host's DI for stage 3: the administration facade and the schema release check
-// AddScheduling registers, and the opt-in retention AddScheduleRetention registers.
+// The scheduler host's DI for stage 3: the administration facade AddScheduling registers, the opt-in
+// retention AddScheduleRetention registers, and the opt-in schema release check
+// AddScheduleStoreSchemaValidation registers (Pug.Scheduling.Data.Dapper.SchemaValidation).
 public class SchedulingRegistrationTests
 {
 	// Counts sweeps, and signals the first.
@@ -34,8 +37,8 @@ public class SchedulingRegistrationTests
 		}
 	}
 
-	// What AddScheduling needs from the host. The store is never opened by these tests: none starts the
-	// schema release check, the one hosted service that would read it.
+	// What AddScheduling needs from the host. The store is never opened by these tests: the one that starts
+	// the schema release check registers a store of its own.
 	private static ServiceCollection HostServices()
 	{
 		ServiceCollection services = new();
@@ -59,24 +62,59 @@ public class SchedulingRegistrationTests
 
 		Assert.IsType<SchedulingAdministration>( provider.GetRequiredService<ISchedulingAdministration>() );
 
-		// Retention is opt-in: the one hosted service is the schema release check.
+		// Retention and the schema release check are opt-in.
 		Assert.Null( provider.GetService<IScheduleRetention>() );
-		Assert.IsType<SchemaReleaseCheckService>( Assert.Single( provider.GetServices<IHostedService>() ) );
+		Assert.Empty( provider.GetServices<IHostedService>() );
 	}
 
-	// The schema release check is registered once however often AddScheduling is called, as the host
-	// would otherwise check the database twice.
+	// The schema release check is registered once however often it is added, as the host would otherwise
+	// check the database twice.
 	[Fact]
-	public void AddSchedulingCalledTwiceRegistersOneSchemaReleaseCheck()
+	public void AddScheduleStoreSchemaValidationCalledTwiceRegistersOneCheck()
 	{
 		ServiceCollection services = HostServices();
 
-		services.AddScheduling( new SequentialIdGenerator( "schedule" ) );
-		services.AddScheduling( new SequentialIdGenerator( "schedule" ) );
+		services.AddScheduleStoreSchemaValidation();
+		services.AddScheduleStoreSchemaValidation();
 
 		using ServiceProvider provider = services.BuildServiceProvider();
 
 		Assert.IsType<SchemaReleaseCheckService>( Assert.Single( provider.GetServices<IHostedService>() ) );
+	}
+
+	// A store of the host's own, whose sessions are no Pug.Scheduling Dapper sessions: GetSession hands
+	// out a Moq IDataSession, since a hand-written one would have to implement every member of that large
+	// interface, and the check reads none of them. Moq's default behaviour lets Dispose, which the unit of
+	// work calls, do nothing.
+	private sealed class ForeignStore : IApplicationData<IDataSession>
+	{
+		public IDataSession GetSession() => new Mock<IDataSession>().Object;
+
+		public IEnumerable<SchemaUpgradeScript> GetSchemaUpgradeScripts( int currentVersion ) => [];
+
+		public IEnumerable<SchemaUpgradeScript> GetSchemaUpgradeScripts() => [];
+	}
+
+	// The check validates only the schema the Pug.Scheduling Dapper stores provide: over any other store
+	// the host does not start, and says how to fix its registration.
+	[Fact]
+	public async Task TheSchemaReleaseCheckFailsTheStartOverAStoreWithoutTheSchema()
+	{
+		using IHost host = new HostBuilder()
+							.ConfigureServices( services =>
+							{
+								services.AddSingleton<IApplicationData<IDataSession>>( new ForeignStore() );
+								services.AddScheduleStoreSchemaValidation();
+							} )
+							.Build();
+
+		InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>( () => host.StartAsync() );
+
+		Assert.StartsWith( "The registered schedule store does not provide the schema this check validates, so the host " +
+							"does not start: its sessions (", exception.Message );
+		Assert.EndsWith( ") do not implement IScheduleStoreSchemaSession. Remove AddScheduleStoreSchemaValidation from " +
+						"the host's services, or register a Pug.Scheduling Dapper store (the Postgres or SQLite DapperData).",
+						exception.Message );
 	}
 
 	// One hosted service however often it is added; it sweeps once at start-up, before any interval.

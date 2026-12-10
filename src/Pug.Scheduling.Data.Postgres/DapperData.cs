@@ -11,7 +11,7 @@ namespace Pug.Scheduling.Data.Postgres
 	public class DapperData : ApplicationData<IDataSession>
 	{
 		// The names of the manifest's releases, oldest first, which every session reports
-		// (IDataSession.SchemaReleases).
+		// (IScheduleStoreSchemaSession.SchemaReleases).
 		private readonly IReadOnlyList<string> _schemaReleases;
 
 		public DapperData( string location, DbProviderFactory dataProvider )
