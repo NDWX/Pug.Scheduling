@@ -14,8 +14,8 @@ using DapperData = Pug.Scheduling.Data.SQLite.DapperData;
 
 namespace Pug.Scheduling.Tests;
 
-// The scheduler host's DI for stage 3: the administration facade AddScheduling registers, and the
-// opt-in retention AddScheduleRetention registers.
+// The scheduler host's DI for stage 3: the administration facade and the schema release check
+// AddScheduling registers, and the opt-in retention AddScheduleRetention registers.
 public class SchedulingRegistrationTests
 {
 	// Counts sweeps, and signals the first.
@@ -34,7 +34,8 @@ public class SchedulingRegistrationTests
 		}
 	}
 
-	// What AddScheduling needs from the host. The store is never opened by these tests.
+	// What AddScheduling needs from the host. The store is never opened by these tests: none starts the
+	// schema release check, the one hosted service that would read it.
 	private static ServiceCollection HostServices()
 	{
 		ServiceCollection services = new();
@@ -58,9 +59,24 @@ public class SchedulingRegistrationTests
 
 		Assert.IsType<SchedulingAdministration>( provider.GetRequiredService<ISchedulingAdministration>() );
 
-		// Retention is opt-in.
+		// Retention is opt-in: the one hosted service is the schema release check.
 		Assert.Null( provider.GetService<IScheduleRetention>() );
-		Assert.Empty( provider.GetServices<IHostedService>() );
+		Assert.IsType<SchemaReleaseCheckService>( Assert.Single( provider.GetServices<IHostedService>() ) );
+	}
+
+	// The schema release check is registered once however often AddScheduling is called, as the host
+	// would otherwise check the database twice.
+	[Fact]
+	public void AddSchedulingCalledTwiceRegistersOneSchemaReleaseCheck()
+	{
+		ServiceCollection services = HostServices();
+
+		services.AddScheduling( new SequentialIdGenerator( "schedule" ) );
+		services.AddScheduling( new SequentialIdGenerator( "schedule" ) );
+
+		using ServiceProvider provider = services.BuildServiceProvider();
+
+		Assert.IsType<SchemaReleaseCheckService>( Assert.Single( provider.GetServices<IHostedService>() ) );
 	}
 
 	// One hosted service however often it is added; it sweeps once at start-up, before any interval.

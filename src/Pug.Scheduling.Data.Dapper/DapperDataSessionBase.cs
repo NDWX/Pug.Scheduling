@@ -28,8 +28,12 @@ namespace Pug.Scheduling.Data.Dapper
 			SqlMapper.AddTypeHandler( new JsonTypeHandler<JobOutcome>() );
 		}
 
-		protected DapperDataSessionBase( IDbConnection databaseSession ) : base( databaseSession )
+		// schemaReleases: the names of the provider's schema releases, oldest first (see
+		// IDataSession.SchemaReleases), which the provider takes from its manifest.
+		protected DapperDataSessionBase( IDbConnection databaseSession, IReadOnlyList<string> schemaReleases )
+			: base( databaseSession )
 		{
+			SchemaReleases = schemaReleases;
 		}
 
 		// == Dialect ==
@@ -52,6 +56,11 @@ namespace Pug.Scheduling.Data.Dapper
 		// evaluation rather than fixed at transaction start (see IDataSession.GetCurrentTimeAsync).
 		// Its value is mapped by ReadTimestamp like a stored timestamp.
 		protected abstract string CurrentTimeExpression { get; }
+
+		// A query that answers whether a table named by the parameter @table exists where the connection
+		// resolves an unqualified table name, as a boolean (Postgres) or 0 or 1 (SQLite). It reads the
+		// catalog, never the table, so it does not fail when the table is missing.
+		protected abstract string TableExistsQuery { get; }
 
 		// Maps a timestamp as the provider returns it to the UTC DateTime the domain uses
 		// (DECISIONS D12, D18). The identity by default, for providers whose column type carries
@@ -254,6 +263,24 @@ namespace Pug.Scheduling.Data.Dapper
 		public async Task<DateTime> GetCurrentTimeAsync() =>
 			ReadTimestamp(
 				await Connection.ExecuteScalarAsync<DateTime>( $"select {CurrentTimeExpression};" ).ConfigureAwait( false ) );
+
+		// == Schema ==
+
+		public IReadOnlyList<string> SchemaReleases { get; }
+
+		public async Task<string?> GetSchemaReleaseAsync()
+		{
+			// The catalog first: a select from a missing table would fail, and on Postgres it would also abort
+			// the unit's transaction.
+			bool exists = await Connection.ExecuteScalarAsync<bool>( TableExistsQuery, new { table = "schedulingSchema" } )
+										.ConfigureAwait( false );
+
+			if( !exists )
+				return null;
+
+			return await Connection.QuerySingleOrDefaultAsync<string?>( "select release from schedulingSchema where identifier = 1;" )
+									.ConfigureAwait( false );
+		}
 
 		// == Schedules ==
 

@@ -10,7 +10,8 @@ namespace Pug.Scheduling.Data.SQLite
 	// lacks (ported from Pug.Sal, its DECISIONS D15/D19).
 	public class DapperDataSession : DapperDataSessionBase
 	{
-		public DapperDataSession( IDbConnection databaseSession ) : base( databaseSession )
+		public DapperDataSession( IDbConnection databaseSession, IReadOnlyList<string> schemaReleases )
+			: base( databaseSession, schemaReleases )
 		{
 		}
 
@@ -31,6 +32,10 @@ namespace Pug.Scheduling.Data.SQLite
 		// statement, not fixed for the transaction. SQLite runs in the host's process, so this is
 		// the host's clock: a SQLite store is single-host in practice.
 		protected override string CurrentTimeExpression => "strftime('%Y-%m-%d %H:%M:%f', 'now')";
+
+		// The main database's catalog; SQLite compares table names without regard to case.
+		protected override string TableExistsQuery =>
+			"select exists( select 1 from sqlite_master where type = 'table' and name = @table collate nocase );";
 
 		// SQLite stores timestamps as ISO-8601 text without an offset, so the provider hands them
 		// back as DateTimeKind.Unspecified. Every time in this domain is UTC (and the Postgres

@@ -1,5 +1,4 @@
 using System.Data.Common;
-using System.Reflection;
 using System.Text.RegularExpressions;
 using Dapper;
 using Microsoft.Data.Sqlite;
@@ -158,34 +157,18 @@ public abstract class SchemaRenderApplyTests
 	[Fact]
 	public Task ReleasedFilesApplyInTurnAndRecordTheirRelease() => WithDatabaseAsync( async connectionString =>
 	{
-		Assembly assembly = ProviderAssembly( Provider );
-		Dictionary<string, string> extra = new()
+		Func<string, string?> readResource = ProviderResources( Provider, new Dictionary<string, string>
 		{
 			[ "Schema/extra/extra-table.deploy.sql" ] = "create table extraTable( c integer );\n",
 			[ "Schema/extra/extra-table.verify.sql" ] = SelectNothingFrom( "extraTable" ),
 			[ "Schema/extra/extra-table.rollback.sql" ] = "drop table extraTable;\n"
-		};
-
-		string? ReadResource( string name )
-		{
-			if( extra.TryGetValue( name, out string? sql ) )
-				return sql;
-
-			using Stream? stream = assembly.GetManifestResourceStream( name );
-
-			if( stream is null )
-				return null;
-
-			using StreamReader reader = new( stream );
-
-			return reader.ReadToEnd();
-		}
+		} );
 
 		SchemaRelease first = new( "0.1.0", Manifest.Unreleased );
 		SchemaRelease second = new( "0.2.0", new[] { Plan( "extra", Array.Empty<string>(), "extra-table" ) } );
 
-		SchemaManifest atFirst = new( ReadResource, "test store", new[] { first }, Array.Empty<SchemaPlan>(), ReleaseMarker( Provider ) );
-		SchemaManifest atSecond = new( ReadResource, "test store", new[] { first, second }, Array.Empty<SchemaPlan>(), ReleaseMarker( Provider ) );
+		SchemaManifest atFirst = new( readResource, "test store", new[] { first }, Array.Empty<SchemaPlan>(), ReleaseMarker( Provider ) );
+		SchemaManifest atSecond = new( readResource, "test store", new[] { first, second }, Array.Empty<SchemaPlan>(), ReleaseMarker( Provider ) );
 
 		string newDatabase = atFirst.Render( null );
 

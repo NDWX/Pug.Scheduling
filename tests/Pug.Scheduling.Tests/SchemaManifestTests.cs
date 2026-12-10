@@ -179,6 +179,28 @@ public class SchemaManifestTests
 
 	internal static SchemaPlan Plan( string name, string[] requires, params string[] steps ) => new( name, requires, steps );
 
+	// The provider assembly's resources, with the test's own resources (extra) beside them: the source of
+	// a manifest that releases today's plans and adds steps of the test's.
+	internal static Func<string, string?> ProviderResources( string provider, IReadOnlyDictionary<string, string> extra )
+	{
+		Assembly assembly = ProviderAssembly( provider );
+
+		return name =>
+		{
+			if( extra.TryGetValue( name, out string? sql ) )
+				return sql;
+
+			using Stream? stream = assembly.GetManifestResourceStream( name );
+
+			if( stream is null )
+				return null;
+
+			using StreamReader reader = new( stream );
+
+			return reader.ReadToEnd();
+		};
+	}
+
 	private static string Problems( Action build ) =>
 		Assert.Throws<InvalidOperationException>( build ).Message;
 

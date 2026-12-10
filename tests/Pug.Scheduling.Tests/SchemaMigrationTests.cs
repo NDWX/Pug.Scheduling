@@ -1,18 +1,27 @@
 using System.Data.Common;
 using Dapper;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Npgsql;
+using Pug.Application.Data;
+using Pug.Scheduling.Data.Abstractions;
 using Pug.Scheduling.Data.Schema;
+using Pug.Scheduling.DependencyInjection;
 using Pug.Scheduling.Tests.Infrastructure;
 using static Pug.Scheduling.Tests.SchemaManifestTests;
 using PostgresMigration = Pug.Scheduling.Data.Postgres.DbUpSchemaMigration;
 using SqliteMigration = Pug.Scheduling.Data.SQLite.DbUpSchemaMigration;
+using PostgresData = Pug.Scheduling.Data.Postgres.DapperData;
+using SqliteData = Pug.Scheduling.Data.SQLite.DapperData;
 
 namespace Pug.Scheduling.Tests;
 
 // The DbUp adapters, DbUpSchemaMigration (issue #66), on a fresh database of each provider per test:
 // the provider's manifest applied in order and journaled, a re-run that changes nothing, and a failing
-// verify that fails the migration and leaves its step unapplied and unjournaled.
+// verify that fails the migration and leaves its step unapplied and unjournaled. Then the start-up check
+// of the schema release (SchemaReleaseCheckService), on databases migrated by the adapters, in a host
+// started as a real one is.
 public abstract class SchemaMigrationTests
 {
 	protected abstract string Provider { get; }
@@ -40,6 +49,10 @@ public abstract class SchemaMigrationTests
 	protected abstract Task<string[]> ReadJournalAsync( string connectionString );
 
 	protected abstract Task<bool> TableExistsAsync( string connectionString, string table );
+
+	// The provider's store. With releases, its sessions report them in place of the provider manifest's
+	// releases (DapperData's test seam); without, they report the manifest's: today, none.
+	protected abstract IApplicationData<IDataSession> Store( string connectionString, IReadOnlyList<string>? releases = null );
 
 	private SchemaManifest Manifest => SchemaManifestTests.Manifest( Provider );
 
@@ -119,6 +132,206 @@ public abstract class SchemaMigrationTests
 		Assert.NotNull( exception.InnerException );
 	}
 
+	// --- The start-up check of the schema release ---
+
+	private const string MigrateAdvice =
+		"Migrate the database to release 0.2.0 (with MigrateSchedulingSchema from the provider's DbUp package, or with " +
+		"the release's SQL file) before starting the host.";
+
+	private static readonly string[] AtFirst = { "0.1.0" };
+
+	private static readonly string[] AtSecond = { "0.1.0", "0.2.0" };
+
+	// The manifest of a package with releases: today's plans released as 0.1.0 and, from two releases on,
+	// a release 0.2.0 that adds one table. Each release closes with the provider's marker step, which
+	// records the release in the schedulingSchema table, so the check meets real releases before the first
+	// one ships.
+	private SchemaManifest Released( int releases )
+	{
+		Func<string, string?> resources = ProviderResources( Provider, new Dictionary<string, string>
+		{
+			[ "Schema/extra/extra-table.deploy.sql" ] = "create table extraTable( c integer );\n",
+			[ "Schema/extra/extra-table.verify.sql" ] = SelectNothingFrom( "extraTable" ),
+			[ "Schema/extra/extra-table.rollback.sql" ] = "drop table extraTable;\n"
+		} );
+
+		SchemaRelease[] all =
+		{
+			new( "0.1.0", Manifest.Unreleased ),
+			new( "0.2.0", new[] { Plan( "extra", Array.Empty<string>(), "extra-table" ) } )
+		};
+
+		return new SchemaManifest( resources, "test store", all.Take( releases ).ToArray(), Array.Empty<SchemaPlan>(),
+									ReleaseMarker( Provider ) );
+	}
+
+	// A hosted service that records whether the host started it.
+	private sealed class StartRecorder : IHostedService
+	{
+		public bool Started { get; private set; }
+
+		public Task StartAsync( CancellationToken cancellationToken )
+		{
+			Started = true;
+
+			return Task.CompletedTask;
+		}
+
+		public Task StopAsync( CancellationToken cancellationToken ) => Task.CompletedTask;
+	}
+
+	// Starts and stops a host over store, as a scheduler host is built: AddScheduling, which registers the
+	// check, comes after another hosted service (earlier), as a host may register its worker groups or
+	// retention first. Returns the start's exception, or null when the host started.
+	private static async Task<Exception?> StartHostAsync( IApplicationData<IDataSession> store, StartRecorder earlier )
+	{
+		using IHost host = new HostBuilder()
+							.ConfigureServices( services =>
+							{
+								services.AddSingleton<IHostedService>( earlier );
+								services.AddSingleton( store );
+								services.AddSingleton( SecurityManagerFactory.CreateAlwaysAuthorized() );
+								services.AddScheduling( new SequentialIdGenerator( "schedule" ) );
+							} )
+							.Build();
+
+		try
+		{
+			await host.StartAsync();
+		}
+		catch( Exception exception )
+		{
+			return exception;
+		}
+
+		await host.StopAsync();
+
+		return null;
+	}
+
+	// Asserts that the host did not start, with an InvalidOperationException carrying message, and that
+	// the hosted service registered before AddScheduling was never started.
+	private static async Task AssertTheStartFailsAsync( IApplicationData<IDataSession> store, string message )
+	{
+		StartRecorder earlier = new();
+
+		Exception? exception = await StartHostAsync( store, earlier );
+
+		Assert.Equal( message, Assert.IsType<InvalidOperationException>( exception ).Message );
+		Assert.False( earlier.Started );
+	}
+
+	private static async Task<string?> ReadReleaseAsync( IApplicationData<IDataSession> store ) =>
+		await store.ReadAsync( ( session, _ ) => session.GetSchemaReleaseAsync(), context: 0 );
+
+	[Fact]
+	public Task TheHostStartsOnADatabaseAtTheReleaseItNeeds() => WithDatabaseAsync( async connectionString =>
+	{
+		Migrate( connectionString, Released( 2 ) );
+		IApplicationData<IDataSession> store = Store( connectionString, AtSecond );
+		StartRecorder earlier = new();
+
+		Assert.Equal( "0.2.0", await ReadReleaseAsync( store ) );
+		Assert.Null( await StartHostAsync( store, earlier ) );
+		Assert.True( earlier.Started );
+	} );
+
+	[Fact]
+	public Task TheHostDoesNotStartOnADatabaseBehindIt() => WithDatabaseAsync( async connectionString =>
+	{
+		Migrate( connectionString, Released( 1 ) );
+
+		await AssertTheStartFailsAsync(
+				Store( connectionString, AtSecond ),
+				"The scheduling database is at schema release 0.1.0, but this host needs release 0.2.0. " + MigrateAdvice );
+	} );
+
+	[Fact]
+	public Task TheHostDoesNotStartOnADatabaseAheadOfIt() => WithDatabaseAsync( async connectionString =>
+	{
+		Migrate( connectionString, Released( 2 ) );
+
+		await AssertTheStartFailsAsync(
+				Store( connectionString, AtFirst ),
+				"The scheduling database is at schema release 0.2.0, which this host's package does not know (its latest " +
+				"release is 0.1.0): a newer host migrated it. Upgrade this host's Pug.Scheduling packages before starting it." );
+	} );
+
+	// Migrated with today's manifest, whose plans are all unreleased: the schedulingSchema table exists
+	// but no release marker wrote its row.
+	[Fact]
+	public Task ADatabaseRecordingNoReleaseIsBehindAHostThatNeedsOne() => WithDatabaseAsync( async connectionString =>
+	{
+		Migrate( connectionString );
+
+		Assert.True( await TableExistsAsync( connectionString, "schedulingSchema" ) );
+		Assert.Null( await ReadReleaseAsync( Store( connectionString ) ) );
+
+		await AssertTheStartFailsAsync( Store( connectionString, AtSecond ), NoReleaseMessage );
+	} );
+
+	[Fact]
+	public Task ADatabaseNeverMigratedIsBehindAHostThatNeedsARelease() => WithDatabaseAsync( async connectionString =>
+	{
+		// The catalog is read before the table, so the missing table reads as no release, not as an error.
+		Assert.Null( await ReadReleaseAsync( Store( connectionString ) ) );
+
+		await AssertTheStartFailsAsync( Store( connectionString, AtSecond ), NoReleaseMessage );
+	} );
+
+	private const string NoReleaseMessage =
+		"The scheduling database records no schema release: it was never migrated, or only with schema plans that no " +
+		"release has shipped. This host needs release 0.2.0. " + MigrateAdvice;
+
+	// Today's package has no release: there is nothing to check a database against, so a database migrated
+	// with today's plans starts, and so does one never migrated (it fails at its first query instead).
+	[Fact]
+	public Task BeforeTheFirstReleaseADatabaseRecordingNoReleaseStarts() => WithDatabaseAsync( async connectionString =>
+	{
+		Assert.Empty( await Store( connectionString ).ReadAsync( ( session, _ ) => Task.FromResult( session.SchemaReleases ), context: 0 ) );
+
+		StartRecorder neverMigrated = new();
+
+		Assert.Null( await StartHostAsync( Store( connectionString ), neverMigrated ) );
+		Assert.True( neverMigrated.Started );
+
+		Migrate( connectionString );
+
+		StartRecorder migrated = new();
+
+		Assert.Null( await StartHostAsync( Store( connectionString ), migrated ) );
+		Assert.True( migrated.Started );
+	} );
+
+	// Before the package's first release, a database that records any release was migrated by a newer
+	// package.
+	[Fact]
+	public Task BeforeTheFirstReleaseADatabaseRecordingAReleaseIsAhead() => WithDatabaseAsync( async connectionString =>
+	{
+		Migrate( connectionString, Released( 1 ) );
+
+		await AssertTheStartFailsAsync(
+				Store( connectionString ),
+				"The scheduling database is at schema release 0.1.0, which this host's package does not know (it has no " +
+				"release yet): a newer host migrated it. Upgrade this host's Pug.Scheduling packages before starting it." );
+	} );
+
+	[Fact]
+	public async Task TheHostDoesNotStartOnADatabaseItCannotReach()
+	{
+		StartRecorder earlier = new();
+
+		Exception? exception = await StartHostAsync( Store( UnreachableConnectionString, AtSecond ), earlier );
+
+		InvalidOperationException failure = Assert.IsType<InvalidOperationException>( exception );
+
+		Assert.StartsWith( "The schema release of the scheduling database could not be checked, so the host does not start: " +
+							"reading it failed (", failure.Message );
+		Assert.EndsWith( "). Make sure the host can reach the database with its connection string.", failure.Message );
+		Assert.NotNull( failure.InnerException );
+		Assert.False( earlier.Started );
+	}
+
 	private static string CreatedTable( SchemaStep step ) =>
 		System.Text.RegularExpressions.Regex.Match( step.Deploy, @"^create table (\w+)\(" ).Groups[ 1 ].Value;
 }
@@ -151,6 +364,11 @@ public class SqliteSchemaMigrationTests : SchemaMigrationTests
 	}
 
 	protected override IReadOnlyList<string> Migrate( string connectionString ) => SqliteMigration.MigrateSchedulingSchema( connectionString );
+
+	protected override IApplicationData<IDataSession> Store( string connectionString, IReadOnlyList<string>? releases = null ) =>
+		releases is null
+			? new SqliteData( connectionString, SqliteFactory.Instance )
+			: new SqliteData( connectionString, SqliteFactory.Instance, releases );
 
 	protected override IReadOnlyList<string> Migrate( string connectionString, SchemaManifest manifest ) =>
 		SqliteMigration.MigrateSchedulingSchema( connectionString, manifest, null );
@@ -214,6 +432,11 @@ public class PostgresSchemaMigrationTests : SchemaMigrationTests
 	protected override Task DropDatabaseAsync( string connectionString ) => PostgresTestServer.DropDatabaseAsync( connectionString );
 
 	protected override IReadOnlyList<string> Migrate( string connectionString ) => PostgresMigration.MigrateSchedulingSchema( connectionString );
+
+	protected override IApplicationData<IDataSession> Store( string connectionString, IReadOnlyList<string>? releases = null ) =>
+		releases is null
+			? new PostgresData( connectionString, NpgsqlFactory.Instance )
+			: new PostgresData( connectionString, NpgsqlFactory.Instance, releases );
 
 	protected override IReadOnlyList<string> Migrate( string connectionString, SchemaManifest manifest ) =>
 		PostgresMigration.MigrateSchedulingSchema( connectionString, manifest, null );
