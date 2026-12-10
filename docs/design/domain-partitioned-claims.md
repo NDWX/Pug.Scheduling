@@ -90,7 +90,7 @@ Whether a tenant with dedicated workers also gets help from shared workers is th
   - `jobType` (null meaning every job type);
   - an audit context, recording who added the exclusion and when, as an `ActionContext<Reference>` in JSON like the schedule's `registration`.
 - A unique key on `(domain, jobType)`.
-- A new schema version on both providers. The due-candidate query joins this table.
+- A new schema step on both providers (it became the `domain-exclusions` plan; `docs/schema-steps.md`). The due-candidate query joins this table.
 
 ### 6.3 Management
 

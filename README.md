@@ -18,12 +18,15 @@ Design rationale for every major shape lives in [`docs/DECISIONS.md`](docs/DECIS
 | `Pug.Scheduling.ExecutionCoordinator.Abstractions` | `IExecutionCoordinator`, the workers' only surface, with its exceptions and security constants. |
 | `Pug.Scheduling.Worker.Abstractions` | `IScheduleWorker`, `IScheduleWorkerRegistry` and `WorkerSecurityOperations`, worker management. |
 | `Pug.Scheduling` | The facades: `Scheduler` (management), `SchedulingAdministration` (domain settings) and `ExecutionCoordinator` (execution), plus `ScheduleRetention`. |
-| `Pug.Scheduling.Data.Abstractions` · `.Data.Dapper` · `.Data.Postgres` · `.Data.SQLite` | Schedule store contract (storage primitives and `UnitsOfWork`), the shared Dapper session, and the Postgres and SQLite providers. |
+| `Pug.Scheduling.Data.Abstractions` · `.Data.Dapper` · `.Data.Postgres` · `.Data.SQLite` | Schedule store contract (storage primitives and `UnitsOfWork`), the shared Dapper session, and the Postgres and SQLite providers, each carrying its schema as embedded SQL listed by a manifest. |
+| `Pug.Scheduling.Data.Schema` | The schema's releases, plans and steps, shared by the providers and the migration packages, and the SQL file for database administrators (`SchemaManifest.Render`). |
+| `Pug.Scheduling.Data.Postgres.DbUp` · `.Data.SQLite.DbUp` | Optional: `MigrateSchedulingSchema`, which migrates the store with DbUp in one call. |
+| `Pug.Scheduling.Data.Dapper.SchemaValidation` | Optional: `AddScheduleStoreSchemaValidation()`, a start-up check that the database is at the schema release the provider package needs. |
 | `Pug.Scheduling.JobHandler.Abstractions` | `IScheduledJobHandler`, `IScheduledJobHandlerFactory` and its registry — all a handler author references. |
 | `Pug.Scheduling.Worker` | `ScheduleWorker` — the execution pump, one attended job at a time — and `WorkerOptions`. |
 | `Pug.Scheduling.Worker.DependencyInjection` | `AddSchedulingWorkers` (one call per worker group), `AddScheduledJobHandler<T>`, `AddScheduledJobHandlerFactory<T>` — the worker host's DI. |
 | `Pug.Scheduling.DependencyInjection` | `AddScheduling`, `AddScheduleRetention` (opt-in), job type registration (`AddSchedulableJobType`, `AddJobPayloadValidator`). |
-| `Pug.Scheduling.Services` | The hosted services: `ScheduleRetentionService`, which `AddScheduleRetention` registers, or a host constructs itself. |
+| `Pug.Scheduling.Services` | The scheduler's hosted service: `ScheduleRetentionService`, which `AddScheduleRetention` registers, or a host constructs itself. |
 | `Pug.Scheduling.WebApi.Common` · `.WebApi.Models` · `.ExecutionCoordinator.WebApi.Models` | HTTP surface contracts shared by the endpoints and the clients: those every surface shares, the scheduler's and administration's, and the coordinator's. |
 | `Pug.Scheduling.WebApi` | `MapSchedulingEndpoints()`, `MapExecutionCoordinatorEndpoints()`, `MapSchedulingAdministrationEndpoints()`. |
 | `Pug.Scheduling.Worker.WebApi` | `MapScheduleWorkerEndpoints()` — separate so a worker host references nothing it does not need. |
@@ -185,11 +188,30 @@ services.AddSchedulingWorkers( new WorkerOptions { Workers = 4 } );   // omit wh
 // MaxDetachedHandlers (default 2) and AbandonTimeout (default 5 s).
 ```
 
-The store exposes `GetSchemaUpgradeScripts()`; run them in the order given (schema version, then
-sequence) with DbUp or your migration tool of choice before first use. DbUp sorts by script name, so
-give each script group its own `RunGroupOrder` to keep that order. The schema is one version since
-occurrences became rows (#53); a database created by the earlier scripts must be dropped and
-recreated.
+**Schema.** Migrate the database before the host starts. The provider's DbUp package does it in one
+call:
+
+```csharp
+// Pug.Scheduling.Data.Postgres.DbUp; on SQLite, Pug.Scheduling.Data.SQLite.DbUp has the same call.
+IReadOnlyList<string> applied =
+        Pug.Scheduling.Data.Postgres.DbUpSchemaMigration.MigrateSchedulingSchema( scheduleConnectionString, logger );
+
+services.AddScheduleStoreSchemaValidation();   // optional (Pug.Scheduling.Data.Dapper.SchemaValidation)
+```
+
+`MigrateSchedulingSchema` applies the steps that DbUp's journal (`schedulingschemajournal` on Postgres,
+`schedulingSchemaJournal` on SQLite) does not list yet, each in a transaction of its own, and returns
+their identities; it throws `InvalidOperationException` naming the step that failed. On Postgres,
+hosts that start at once take turns under an advisory lock; on SQLite it also sets WAL mode. A
+database is migrated by one tool for its whole life. A database administrator who migrates by hand
+runs the SQL file that `ScheduleStoreSchema.Manifest.Render( afterRelease )` writes, with
+`psql -v ON_ERROR_STOP=1` or the `sqlite3` shell with `.bail on`, and keeps doing so for every later
+release. The optional `AddScheduleStoreSchemaValidation()` makes the host refuse to start, before any
+hosted service starts, when the database is behind or ahead of the schema release the provider package
+needs, or cannot be read. The packages are pre-release, so the schema has no release yet: the check
+passes a database that records none, and a database created by earlier pre-release scripts must be
+dropped and recreated. How the schema is organized, changed and released:
+[`docs/schema-steps.md`](docs/schema-steps.md).
 
 **Claim limits.** `ExecutionCoordinatorOptions` (passed to `AddScheduling`) bounds each claim.
 `ClaimCandidates` (10) is the most tries a claim makes before it answers no job: candidates whose
@@ -222,12 +244,11 @@ The zone is looked up again at every completion, on the coordinator's host, so e
 containers install `libicu` and `tzdata`, and do not enable `InvariantGlobalization`. A host that
 cannot resolve a schedule's zone fails every completion of it.
 
-**SQLite host requirements.** Enable WAL journal mode (`PRAGMA journal_mode = WAL`) and a busy
-timeout: units of work run as real transactions (a write begins `IMMEDIATE`), and under WAL readers
+**SQLite host requirements.** WAL journal mode (`MigrateSchedulingSchema` sets it; on a database
+migrated by hand, run `PRAGMA journal_mode = WAL` once) and a busy timeout: units of work run as real transactions (a write begins `IMMEDIATE`), and under WAL readers
 do not block the writer. Set the busy timeout in the connection string with Microsoft.Data.Sqlite's
 `Default Timeout` keyword (seconds), e.g. `Data Source=app.db;Default Timeout=5`; a
-`PRAGMA busy_timeout` run on another connection does not apply to the store's connections. Apply the
-schema scripts in group order, as above.
+`PRAGMA busy_timeout` run on another connection does not apply to the store's connections.
 
 Microsoft.Data.Sqlite 10.0.0 pulls in SQLitePCLRaw 2.1.11, which carries a vulnerability advisory
 (NU1903). Reference `SQLitePCLRaw.bundle_e_sqlite3` 3.0.3 or later in the host, as the tests do.

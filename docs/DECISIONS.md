@@ -774,6 +774,8 @@ Microsoft.Data.Sqlite ignores `TransactionScope`, so on SQLite every statement a
   deferred read snapshot does not block the writer); without it readers and the single writer
   contend. DbUp must apply `GetSchemaUpgradeScripts()` in group order (schema version, then
   sequence): DbUp sorts by script name, so the tests pass `RunGroupOrder`.
+  *Amended by D36:* hosts migrate with the provider's DbUp adapter (`MigrateSchedulingSchema`), which
+  sets `RunGroupOrder` from each step's position itself and, on SQLite, sets WAL mode after migrating.
 - **D22 corrections:** "SQLite units are not atomic" is false after #10, and the guard and conditional
   adoption are replaced by D23.
 - Follow-up: the enlistment now exists in Pug.Sal and here; its home is a shared package (#13).
@@ -1061,6 +1063,9 @@ keep their earlier meaning until stage 2; schedules cannot be disabled yet (`ena
   cannot mistake for the old ones. A database created by the earlier scripts must be dropped and
   recreated; there is no conversion. `ScheduleStoreMigrationTests` and the "stalled under v2" known
   issue are gone. The schedule table keeps `enabled`, `paused` and `lastRun`.
+  *Amended by D36:* the rule of editing version 1 under new script names is replaced by unreleased
+  plans, which may be edited in place until the first release, and ends at that release: from it, a
+  released step never changes, and every schema change is a new plan.
 - **The `occurrence` table:** `identifier`, `schedule`, `domain` and `jobType` (copies, so the claim
   selects without reading the schedule; a definition update that changes the job type rewrites the
   copy on the live occurrences it keeps, so concluded ones keep the job type they ran under),
@@ -1555,7 +1560,8 @@ missing-grant log, and the refusal of empty exclusion query values (marked "revi
   computes none), `InsertDomainExclusionAsync`, `DeleteDomainExclusionAsync( domain, jobType? )` (the
   `is null` or `= @jobType` form chosen in C#). The new script of version 1 on both providers,
   `Schedule store, #54: domain exclusions`, creates the table and drops `ixOccurrenceOldestDue`, which
-  had no other reader. The listing's `OldestDue` subquery is the store's second query mirroring a rule,
+  had no other reader. (Since D36 the schema never creates `ixOccurrenceOldestDue`, so the
+  `domain-exclusions` plan drops nothing.) The listing's `OldestDue` subquery is the store's second query mirroring a rule,
   beside the claim's reads: it states the exclusion's coverage that `ClaimRules.Decide` decides
   (documented on `IDataSession.GetDomainExclusionsAsync` and in its SQL).
 - **Verified plans** (Postgres 17 generic plans, 2,000 schedules × 50 occurrences over 20 domains, two exclusions; SQLite
@@ -1856,14 +1862,141 @@ references nothing it does not need, the contracts are split (user decisions):
   receives no scheduler package at all: neither `Pug.Scheduling.Abstractions` nor Models nor the
   scheduler's Web API models.
 
+## D36 — Distributing the schema (#66)
+
+Before the first NuGet release, the schedule store's schema becomes something a host can apply in one
+call, that cannot change once released, and that a host can check at start-up. Until then, each
+provider's `DapperData` declared its scripts as C# strings; hosts applied them with a DbUp snippet
+copied from the `scheduling-host` skill, where `RunGroupOrder` was easy to get wrong; nothing stopped a
+released script from being edited; and a host that forgot to migrate failed at its first query. How to
+write, release and apply steps: `docs/schema-steps.md`.
+
+- **Releases, plans and steps (user decision: the model of the Sqetch migration tool, used as it is
+  intended).** A release is named after the package version that ships it and is assigned only when
+  that version is released (user decision). A plan groups the steps of one issue or task and may
+  require earlier plans. A step has deploy, verify and rollback SQL. A step's identity, `plan/step`,
+  never names a release, so the entry a migration tool's journal keeps for it never changes when its
+  plan is released. Each release closes with a marker step the manifest generates,
+  `<release>/schema-release`, which writes the release's name into the new `schedulingSchema` table
+  (one row, identifier 1); the database's release is read from there, however it was migrated.
+- **Unreleased plans are allowed in branches (user decision).** A release build fails while any plan
+  is unreleased: `dotnet test -p:SchemaRelease=true` turns on `SchemaReleaseTests`, which are skipped
+  otherwise. The property reaches the tests as assembly metadata, so test binaries built in one mode
+  must not be reused for the other.
+- **A C# manifest decides the order and the names (user decision),** not the file names: each
+  provider's `ScheduleStoreSchema.Manifest`, a lazily built static (`ApplicationData` calls
+  `InitializeUpgradeScripts()` from its constructor), holding the design comments that the C# strings
+  held before. The SQL is in embedded resources, `Schema/<plan>/<step>.{deploy,verify,rollback}.sql`.
+  `GetSchemaUpgradeScripts()` keeps its signature and is built from the manifest
+  (`SchemaManifest.ToSchemaVersions()`: one schema version per release, and one more for the
+  unreleased plans).
+- **The DDL stays provider-specific (user decision):** each provider keeps its own SQL files and its
+  own manifest, with the same plan and step names on both. Only the loader types are shared:
+  `SchemaStep`, `SchemaPlan`, `SchemaRelease`, `SchemaManifest`, `ISchemaReleaseMarker` (each
+  provider's marker SQL) and the internal `SchemaLock`. They live in a project of their own,
+  `Pug.Scheduling.Data.Schema` (moved out of `Pug.Scheduling.Data.Dapper` during the work), which
+  references only `Pug.Application.Data.Models`: none of them uses Dapper, and the migration adapters
+  need them without the session base.
+- **The freeze is a hash lock with a test (user decision).** Each provider's `Schema/schema.lock`
+  lists every released step, the marker steps included, with the SHA-256 of its deploy, verify and
+  rollback SQL (line endings normalized to LF; `.gitattributes` keeps `*.sql` and `*.lock` at LF).
+  `SchemaLockTests` fails when a released step changed, disappeared or moved, when one is missing from
+  the lock, or when the lock holds a release the manifest does not list, and prints the lines to
+  append for a release assigned but not yet locked. Before the first release the locks hold only their
+  header.
+- **A step's script is its deploy followed by its verify (user decision),** `SchemaStep.Script`: one
+  script in one transaction, so a verify that fails rolls the whole step back, as Sqetch's verify
+  phase would. DbUp, `GetSchemaUpgradeScripts()` and the file for database administrators all apply
+  it.
+- **Version 1 is cleaned up before the freeze (user decision).** The scripts of the collapsed version
+  1 (D30, D32, D33) become the unreleased plans `schedule-store` (steps `schedule-table`,
+  `occurrence-table`, `run-table`, `domain-settings-table`), `domain-exclusions` (requires
+  `schedule-store`; step `domain-exclusion-table`) and `schema-release` (step
+  `schema-release-table`). The #54 script's create-then-drop of `ixOccurrenceOldestDue` is folded away:
+  the index is never created. Every step got verify SQL and a reviewed rollback (each drops the table
+  its deploy created). A pre-release database must be dropped and recreated, as under D30.
+- **On SQLite a verify is one statement, and a deploy returns no rows** (found in sub-phase A).
+  Microsoft.Data.Sqlite's `ExecuteNonQuery`, which DbUp calls, stops at the first statement that
+  returns columns and runs the statements after it while disposing its reader, discarding their
+  errors: a second check in a verify would never fail. A SQLite verify therefore joins its checks with
+  `union all` in one statement: the columns `where 0`, each index with `indexed by` in a query that
+  repeats a partial index's predicate word for word (partial indexes plan this way), and values through
+  `json()`, which fails with "malformed JSON" on a message. Postgres verifies use `where false`,
+  `::regclass` casts and `do $$ … raise exception … $$`. No step holds a `$word$` token (a DbUp
+  variable) or, on SQLite, a line holding only `;` (where DbUp's SQLite connection manager splits a
+  script). `SchemaManifestTests` checks all of these rules.
+- **The DbUp adapters (user decision; issue #66's scope):** `Pug.Scheduling.Data.Postgres.DbUp` and
+  `Pug.Scheduling.Data.SQLite.DbUp`, separate packages so the core providers take no DbUp dependency.
+  `DbUpSchemaMigration.MigrateSchedulingSchema( connectionString, logger )` applies the manifest's steps
+  the journal lacks, unreleased plans included, with `WithTransactionPerScript()` (each step and its
+  journal row in one transaction) and `WithVariablesDisabled()`, each step under its identity with
+  `RunGroupOrder` from its position; it returns the identities applied and throws an
+  `InvalidOperationException` naming the failed step.
+  - On Postgres a non-pooled connection holds `pg_advisory_lock` with a fixed key (`"PugSched"` read as
+    a 64-bit integer) around the upgrade, because DbUp takes no lock and several hosts may start at
+    once. The wait has no time limit (accepted). The journal, `schedulingschemajournal`, is lower case
+    (DbUp quotes the name) and unqualified, so it follows the connection's `search_path` like the
+    store's tables. The upgrader is built with a null schema too: given only the connection string,
+    DbUp would take its `Search Path` as the name of a schema to create (the whole list, commas
+    included).
+  - On SQLite the journal is `schedulingSchemaJournal`, the migration takes no lock (a SQLite store
+    belongs to one host), and it sets WAL mode afterwards (user decision); an in-memory database cannot
+    be in WAL mode, which is logged as a warning.
+- **One migration tool per database, for its whole life (user decision):** DbUp now, Sqetch in #67, or
+  the file for database administrators. A tool that did not migrate a database from the start finds no
+  record of the applied steps and would run them again; switching tools is not supported.
+- **The `SchemaUpgradeScript.Sequence` defect is not relied on.** `Pug.Application.Data` reports it as 0
+  for every script (NDWX/Pug.Application.Data#1). The adapters order the steps by their position in
+  `SchemaManifest.Steps`, and `GetSchemaUpgradeScripts()` lists them in that order.
+- **The file for database administrators (user decision: `Render()` and its test only).**
+  `SchemaManifest.Render( afterRelease )` writes the steps of the releases after `afterRelease` (every
+  release when it is null), each between `begin;` and `commit;`, under a header naming the release the
+  database must hold. It holds released steps only. It is run with `psql -v ON_ERROR_STOP=1` or the
+  `sqlite3` shell with `.bail on`, never through `ExecuteNonQuery`; such a database is migrated by hand
+  for its whole life. Attaching the files to GitHub releases is left to the continuous integration and
+  NuGet work.
+- **The start-up check is opt-in (user decisions, revising sub-phase D).** It compares the release
+  that the provider package needs (the last of its manifest's releases) with the release the database
+  records, and fails the host's start when the database is behind, ahead or cannot be read. Ahead fails
+  too (user decision): strict, so a host older than the database's schema never starts against it. It
+  is a hosting sanity check, not a business rule. Sub-phase D placed it in `Pug.Scheduling.Services`,
+  registered by `AddScheduling`, reading two new `IDataSession` members. Since it only makes sense for a
+  host that uses the schema this library provides, it moved:
+  - into a new package, `Pug.Scheduling.Data.Dapper.SchemaValidation`, beside the Dapper stores it
+    checks: `SchemaReleaseCheckService` (an `IHostedLifecycleService` that checks in `StartingAsync`,
+    which the host runs before any hosted service's `StartAsync`, so no worker, retention sweep or web
+    server starts), the pure rule `SchemaReleaseRules.Compare` (current, behind or ahead, by position in
+    the manifest's list of releases), and `AddScheduleStoreSchemaValidation()`, which registers it once.
+    `AddScheduling` registers no check, and `Pug.Scheduling.Services` holds the retention sweep only;
+  - off `IDataSession`: `IScheduleStoreSchemaSession` (`SchemaReleases`, `GetSchemaReleaseAsync()`) is
+    in `Pug.Scheduling.Data.Dapper` and implemented by `DapperDataSessionBase`, so a store of the host's
+    own implements nothing extra. `GetSchemaReleaseAsync()` reads the catalog first (the
+    `TableExistsQuery` dialect hook: `to_regclass` on Postgres, `sqlite_master` on SQLite), so a missing
+    table reads as no release. The release list sits on the session, although it is a constant of the
+    package, because the check reaches the store only through `IApplicationData<IDataSession>` and so
+    needs no reference to a provider; the providers pass it to the session's constructor. A store whose
+    sessions do not implement the interface fails the start with a message saying so.
+
+  Before the package's first release there is nothing to check a database against: a database that
+  records no release passes (a database never migrated then fails at its first query, as before), and
+  one that records any release is ahead.
+- **Tests (user decision on Moq):** Moq may also stand in for an `IDataSession` whose members are never
+  called, as `SchedulingRegistrationTests` does for a store without the schema. The test fixtures and
+  the measurement harness migrate through the adapters; the hand-written DbUp helpers are gone.
+- **After the first release:** a released step never changes, and a fix is a corrective plan in a
+  later release. D30's rule of editing version 1 ends. A schema change bumps at least the provider
+  package's minor version; a change the old code cannot run against bumps the major version, and the
+  release notes say to migrate before upgrading.
+
 ## Verification conventions
 
 Completion gate: `dotnet build Pug.Scheduling.slnx -warnaserror -m:1` clean **and**
 `dotnet test tests/Pug.Scheduling.Tests` green. The store-backed suites (coordinator,
 scheduler, worker groups, migration) are generic over fixture interfaces and run against both
-providers: SQLite (per-fixture temp DB, DbUp-migrated from `GetSchemaUpgradeScripts()` in group order,
-WAL + busy_timeout) and PostgreSQL via Testcontainers (one `postgres:17-alpine` container per test run,
-a DbUp-migrated database per fixture). The Postgres classes carry `[Trait( "Category", "Postgres" )]`
+providers: SQLite (a temporary database per fixture, migrated by the SQLite DbUp adapter,
+`MigrateSchedulingSchema`, which sets WAL mode; the busy timeout in the connection string) and
+PostgreSQL via Testcontainers (one `postgres:17-alpine` container per test run, a database per
+fixture migrated by the Postgres DbUp adapter; D36). The Postgres classes carry `[Trait( "Category", "Postgres" )]`
 and need Docker (on this machine: `sg docker -c "dotnet test tests/Pug.Scheduling.Tests"`); without
 Docker run `--filter "Category!=Postgres"`. The HTTP/API suites stay on SQLite.
 
@@ -1927,6 +2060,11 @@ Docker run `--filter "Category!=Postgres"`. The HTTP/API suites stay on SQLite.
 - **The abstractions split by audience** — `Pug.Scheduling.Common`, `Pug.Scheduling.ExecutionCoordinator.Abstractions`
   and `Pug.Scheduling.Worker.Abstractions` out of `Pug.Scheduling.Abstractions`, and
   `Pug.Scheduling.ExecutionCoordinator.Client` out of `Pug.Scheduling.Client` (D35) — **implemented,
+  awaiting review**.
+- **Distributing the schema (#66)** — the schema as releases, plans and steps in embedded SQL with a
+  C# manifest per provider (`Pug.Scheduling.Data.Schema`), the hash lock and the release-build check,
+  the DbUp adapters (`MigrateSchedulingSchema`), the file for database administrators (`Render`), and
+  the opt-in start-up check (`Pug.Scheduling.Data.Dapper.SchemaValidation`) (D36) — **implemented,
   awaiting review**.
 - **Phase 1 COMPLETE.** Carry-over: webhook dispatch (D14, superseded by D19: a webhook is now a
   handler) still deferred.
