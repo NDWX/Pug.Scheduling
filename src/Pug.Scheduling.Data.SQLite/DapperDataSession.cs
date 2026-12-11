@@ -10,7 +10,15 @@ namespace Pug.Scheduling.Data.SQLite
 	// lacks (ported from Pug.Sal, its DECISIONS D15/D19).
 	public class DapperDataSession : DapperDataSessionBase
 	{
-		public DapperDataSession( IDbConnection databaseSession, IReadOnlyList<string> schemaReleases )
+		public DapperDataSession( IDbConnection databaseSession )
+			: this( databaseSession, ScheduleStoreSchema.Manifest.Releases.Select( release => release.Name ).ToArray() )
+		{
+		}
+
+		// The seam DapperData uses: schemaReleases are the release names the session reports
+		// (IScheduleStoreSchemaSession.SchemaReleases), the manifest's in production and the tests' own in
+		// the start-up check's tests.
+		internal DapperDataSession( IDbConnection databaseSession, IReadOnlyList<string> schemaReleases )
 			: base( databaseSession, schemaReleases )
 		{
 		}

@@ -14,7 +14,14 @@ The schema follows the model of the Sqetch migration tool:
   identity `<release>/schema-release`. The marker's deploy writes the release's name into the one row
   (identifier 1) of the `schedulingSchema` table; its verify raises an error unless that row names the
   release; its rollback restores the previous release's name, or deletes the row for the first
-  release. The marker is how a database records its release, however it was migrated.
+  release. The marker is how a database records its release, however it was migrated. Each marker is
+  **guarded by the release the database must hold before it**: a later release's deploy is
+  `update schedulingSchema set release = '<new>' where identifier = 1 and release = '<previous>'`, so on a
+  database at any other release it changes no row and its verify fails the step; the first release's
+  deploy inserts the row, which the table's primary key refuses when the database already records a
+  release; and each rollback changes the row only while it names the release being rolled back. The
+  provider's marker SQL is its `ISchemaReleaseMarker` (`Deploy`, `Verify`, `Rollback`, and
+  `Precondition`, which the file for database administrators runs first; see "Applying the schema").
 - **A plan** groups the steps of one schema change, one issue or task, in the order they run. Its
   name is kebab-case. A plan may require other plans: each required plan must come earlier in the
   manifest, and a released plan may not require an unreleased one.
@@ -70,9 +77,12 @@ relies on it.
 
 ## The rules of a step
 
-1. **One transaction per step.** A step's SQL holds no `begin`, `commit` or `rollback`. The DbUp
+1. **One transaction per step.** A step's SQL holds no statement that starts or ends a transaction
+   (`begin`, `commit`, `rollback`, `end`, `start transaction`, `savepoint`, `release`). The DbUp
    adapters run each step in a transaction of its own, together with its journal row, and the file for
-   database administrators wraps each step in `begin;` and `commit;`.
+   database administrators wraps each step in `begin;` and `commit;`. `SchemaManifestTests` reads the
+   first word of each statement, after removing comments and the bodies of `do $$ … $$` blocks (whose
+   PL/pgSQL `begin` and `end` are not statements of the step).
 2. **The verify is read-only, cheap, and raises an error when the deploy did not take effect.** It
    reads the catalog, selects with a predicate that matches nothing, or reads the one row of
    `schedulingSchema`, and it fails by raising an error, never by returning something for a tool to
@@ -86,15 +96,22 @@ relies on it.
 
    On PostgreSQL a verify may hold several statements. On SQLite it is one statement (rule 3): the
    column check and the index checks are joined with `union all` and the statement ends with
-   `limit 0`, as in the SQLite provider's `Schema/schedule-store/occurrence-table.verify.sql`.
+   `limit 0`, as in the SQLite provider's `Schema/schedule-store/occurrence-table.verify.sql`. A verify
+   may be blank only where no cheap check exists (a data change whose check would scan a large table,
+   say); every step of today's schema has one, and so has every marker step.
 3. **On SQLite, a verify is ONE statement and a deploy returns no rows.** Microsoft.Data.Sqlite's
    `ExecuteNonQuery`, which DbUp calls, stops at the first statement that returns columns and runs the
    statements after it while disposing its reader, discarding their errors. In a step's script (the
    deploy, then the verify) the verify must therefore be the first and only statement that returns
-   columns: a deploy holds no statement starting with `select`, `with`, `values` or `pragma`, and a
-   verify holds exactly one semicolon, at its end. `SchemaManifestTests` checks both, and
+   columns: a deploy holds no statement starting with `select`, `with`, `values` or `pragma` (a
+   comment before the statement included) and no `returning` clause, and a verify that is not blank
+   holds exactly one semicolon, at its end. `SchemaManifestTests` checks both, and
    `SqliteSchemaRenderApplyTests.ExecuteNonQueryWouldHideTheFailingVerify` shows the failure the rule
    prevents.
+
+`SchemaManifestTests` runs every rule over each provider's manifest, and over a manifest that releases
+today's plans as two releases with the provider's real release marker, so the generated marker steps
+and the marker's preconditions keep the rules before the first release ships.
 4. **The rollback is the exact inverse of the deploy:** it drops what the deploy created and restores
    what the deploy changed. DbUp never runs rollbacks; they are kept correct for the Sqetch adapter
    (#67), whose continuous integration can prove them.
@@ -157,6 +174,16 @@ as assembly metadata, so the mode is fixed when the tests are built: the continu
 not reuse test binaries built in one mode for a run in the other (for example `dotnet test --no-build`
 after a build without the property).
 
+**The release pack.** `dotnet pack -p:SchemaRelease=true` of either provider package fails while the
+provider embeds a schema step that its `Schema/schema.lock` does not list, naming those steps. The check
+is an MSBuild target, `src/SchemaReleaseGuard.targets`, imported by both provider projects and run
+before the package's `.nuspec` is generated: it reads the embedded `Schema/<plan>/<step>.deploy.sql`
+resources and the lock as files, and loads nothing that was built. A step missing from the lock is an
+unreleased one, since the lock lists exactly the released steps (`SchemaLockTests`) and the embedded
+steps are exactly the manifest's (`SchemaManifestTests`); the tests stay the authority. Without the
+property, packing is not checked. The migration packages (`.DbUp`) hold no schema of their own and are
+not checked: each depends on its provider's package.
+
 ## After the first release: the freeze
 
 - **A released step never changes.** `SchemaLockTests` fails when a released step's SQL no longer has
@@ -168,8 +195,13 @@ after a build without the property).
   in place, and every pre-release database had to be recreated. From the first release on, every
   schema change is a new plan.
 - **Versioning.** A schema change bumps at least the provider package's minor version. A change that
-  the old code cannot run against bumps the major version, and the release notes say to migrate the
-  database before upgrading the hosts.
+  the old code cannot run against bumps the major version.
+- **The deployment order.** For a change that the old code cannot run against, stop every old host,
+  migrate the database, then start the new hosts; the release notes say so. With the start-up check
+  enabled (`AddScheduleStoreSchemaValidation()`), **every** schema release needs that order, an additive
+  change included: once the database is migrated it is ahead of the old hosts, so an old host that
+  restarts (a crash, a scale-out, a deployment that replaces hosts one at a time) does not start. Without
+  the check, an old host keeps running against an additive change.
 
 ## Applying the schema
 
@@ -179,28 +211,52 @@ hand none at all. A tool that did not migrate a database from the start finds no
 already applied and would run them again. Switching tools is not supported.
 
 **With DbUp.** The packages `Pug.Scheduling.Data.Postgres.DbUp` and `Pug.Scheduling.Data.SQLite.DbUp`
-each hold `DbUpSchemaMigration.MigrateSchedulingSchema( connectionString, ILogger? logger = null )`,
-in the provider's namespace. Call it before the host starts. It applies, in manifest order, every step
+each hold `DbUpSchemaMigration.MigrateSchedulingSchema( connectionString, ILogger? logger = null,
+DbUpSchemaMigrationOptions? options = null )`, in the provider's namespace. Call it before the host starts. It applies, in manifest order, every step
 the journal does not list yet, the unreleased plans included (development and test databases need
 them; a released package has none). Each step runs in a transaction of its own with its journal row,
 with DbUp's variables disabled. It returns the identities it applied, and throws an
 `InvalidOperationException` naming the failed step when a step fails (the steps before it stay applied
 and journaled), or when the database cannot be reached.
 
-- On PostgreSQL the journal is the table `schedulingschemajournal`, unqualified, so it follows the
-  connection's `search_path` like the store's tables. A non-pooled connection holds a session-level
-  advisory lock (`pg_advisory_lock`, key `DbUpSchemaMigration.AdvisoryLockKey`) around the upgrade, so
-  hosts that start at once migrate one after the other. The wait for the lock has no time limit.
+- On PostgreSQL the journal is the table `schedulingschemajournal`, in the connection's current schema
+  (`current_schema()`): the first schema of its `search_path` that exists, where the steps' unqualified
+  `create table` statements put the store's tables. The journal is qualified with that schema, so a
+  store migrated with `Search Path=b,public` keeps its journal in `b` and never reads the journal of
+  another store in `public`. When no schema of the `search_path` exists, the migration throws an
+  `InvalidOperationException` before it applies anything.
+- On PostgreSQL a non-pooled connection holds a session-level advisory lock (`pg_advisory_lock`, key
+  `DbUpSchemaMigration.AdvisoryLockKey`) around the upgrade, so hosts that start at once migrate one
+  after the other. **The migration must connect to PostgreSQL directly or through a pooler in session
+  mode**, never through one in transaction or statement mode (PgBouncer's `pool_mode = transaction`):
+  such a pooler runs the lock and the unlock on different server connections, so migrations are no
+  longer serialized and the lock can stay held, stopping the next migration. When the unlock finds the
+  lock not held by its session, the migration logs an error saying so; the upgrade's own outcome stands.
 - On SQLite the journal is the table `schedulingSchemaJournal`. The migration takes no lock (a SQLite
   store belongs to one host) and sets the database's journal mode to WAL afterwards; an in-memory
   database cannot be in WAL mode, which is logged as a warning.
+
+**The migration's time limits** (`DbUpSchemaMigrationOptions`, one type per adapter; each limit null by
+default, which keeps the behaviour without it, and positive when given):
+
+| Option | PostgreSQL | SQLite |
+|---|---|---|
+| `CommandTimeout` | each statement of a step (DbUp's execution timeout, whole seconds rounded up); null: Npgsql's command timeout | each step's wait for the database's lock, and each command (the migration's connections' Default Timeout, whole seconds rounded up); null: the connection string's Default Timeout |
+| `LockTimeout` | each step's wait for a table or row lock (`set local lock_timeout` prepended to the step as it is handed to DbUp, not part of its SQL or its locked hashes); null: the database's `lock_timeout` | none |
+| `AdvisoryLockTimeout` | the wait for another migration's advisory lock (`lock_timeout` on the lock's session); when it passes, the migration throws an `InvalidOperationException` and applies nothing; null: no limit | none |
+
+A step that exceeds a limit fails and rolls back, unjournaled, like any failing step.
 
 **By hand, for a database administrator.** `ScheduleStoreSchema.Manifest.Render( afterRelease )`
 writes one SQL file: the steps of every release after `afterRelease` (of every release when it is
 null, for a new database), each preceded by `-- step <identity> (release <release>)` and run between
 `begin;` and `commit;`. Its header names the store, the releases it applies and the release the
-database must already hold. It holds released steps only, so before the first release it holds no
-step. Run it with a client that stops at the first error, so the failed step rolls back and nothing
+database must already hold. Before the first step, outside any transaction, the release marker's
+precondition (`ISchemaReleaseMarker.Precondition`) raises an error unless the database is at
+`afterRelease`, or, for a new database, unless it records no release (on PostgreSQL the
+`schedulingSchema` table is missing or empty; on SQLite, which cannot read a table that may not exist
+in one statement, it is missing). A file run on a database at another release therefore stops before
+any step commits. It holds released steps only, so before the first release it holds no step. Run it with a client that stops at the first error, so the failed step rolls back and nothing
 after it runs: `psql -v ON_ERROR_STOP=1 -f <file>` on PostgreSQL, the `sqlite3` shell with `-bail` (or
 `.bail on`) on SQLite. Never run it through Microsoft.Data.Sqlite's `ExecuteNonQuery`, which would
 discard the errors of every statement after the first one that returns rows. Such a database has no
@@ -212,5 +268,6 @@ release is left to the continuous integration and NuGet work.
 `AddScheduleStoreSchemaValidation()` from `Pug.Scheduling.Data.Dapper.SchemaValidation`. The check
 reads the release that the `schedulingSchema` table records, however the database was migrated, and
 fails the host's start when the database is behind the release the provider package needs, ahead of
-it, or cannot be read. Before the package's first release there is nothing to check a database
+it, or cannot be read (its message advises on the connection when the database cannot be reached, and
+on the database user's grants and the schema otherwise). Before the package's first release there is nothing to check a database
 against, so a database that records no release passes. D36 describes the check.

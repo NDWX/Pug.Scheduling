@@ -202,13 +202,21 @@ services.AddScheduleStoreSchemaValidation();   // optional (Pug.Scheduling.Data.
 `MigrateSchedulingSchema` applies the steps that DbUp's journal (`schedulingschemajournal` on Postgres,
 `schedulingSchemaJournal` on SQLite) does not list yet, each in a transaction of its own, and returns
 their identities; it throws `InvalidOperationException` naming the step that failed. On Postgres,
-hosts that start at once take turns under an advisory lock; on SQLite it also sets WAL mode. A
+the tables and the journal go in the connection's current schema (the first schema of its
+`search_path` that exists), and hosts that start at once take turns under a session-level advisory
+lock, so the migration must connect directly or through a pooler in session mode, never in transaction
+or statement mode. On SQLite it also sets WAL mode. An optional third argument,
+`DbUpSchemaMigrationOptions`, sets time limits: `CommandTimeout`, and on Postgres `LockTimeout` (per
+step) and `AdvisoryLockTimeout` (the wait for another host's migration, unlimited by default). A
 database is migrated by one tool for its whole life. A database administrator who migrates by hand
 runs the SQL file that `ScheduleStoreSchema.Manifest.Render( afterRelease )` writes, with
 `psql -v ON_ERROR_STOP=1` or the `sqlite3` shell with `.bail on`, and keeps doing so for every later
-release. The optional `AddScheduleStoreSchemaValidation()` makes the host refuse to start, before any
-hosted service starts, when the database is behind or ahead of the schema release the provider package
-needs, or cannot be read. The packages are pre-release, so the schema has no release yet: the check
+release; the file first checks that the database is at `afterRelease` (or new) and stops otherwise.
+The optional `AddScheduleStoreSchemaValidation()` makes the host refuse to start, before any hosted
+service starts, when the database is behind or ahead of the schema release the provider package
+needs, or cannot be read. With it on, deploy every schema release by stopping the old hosts,
+migrating, then starting the new ones: a migrated database is ahead of an old host, which then does not
+restart, even after an additive change. The packages are pre-release, so the schema has no release yet: the check
 passes a database that records none, and a database created by earlier pre-release scripts must be
 dropped and recreated. How the schema is organized, changed and released:
 [`docs/schema-steps.md`](docs/schema-steps.md).

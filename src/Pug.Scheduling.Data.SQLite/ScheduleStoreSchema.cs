@@ -86,17 +86,18 @@ namespace Pug.Scheduling.Data.SQLite
 
 		public static SchemaManifest Manifest => LazyManifest.Value;
 
-		// The release marker's SQL on SQLite. The first release inserts the table's one row, and each later
-		// one updates it. SQLite has no statement that raises an error on a condition, so the verify hands
-		// json() its message instead of a JSON value unless the row names the release: json() then fails
-		// with "malformed JSON".
+		// The release marker's SQL on SQLite. The first release inserts the table's one row (the primary key
+		// refuses a second), and each later one updates it only while it names the previous release. SQLite
+		// has no statement that raises an error on a condition, so the verify hands json() its message
+		// instead of a JSON value unless the row names the release: json() then fails with "malformed
+		// JSON", and a database at an unexpected release fails the marker step.
 		// Internal, so the tests can build manifests holding releases with it.
 		internal sealed class ReleaseMarker : ISchemaReleaseMarker
 		{
 			public string Deploy( string release, string? previous ) =>
 				previous is null
 					? $"insert into schedulingSchema( identifier, release ) values ( 1, '{release}' );"
-					: $"update schedulingSchema set release = '{release}' where identifier = 1;";
+					: $"update schedulingSchema set release = '{release}' where identifier = 1 and release = '{previous}';";
 
 			public string Verify( string release ) =>
 				$"select json( case when ( select release from schedulingSchema ) = '{release}' then '1' " +
@@ -104,8 +105,21 @@ namespace Pug.Scheduling.Data.SQLite
 
 			public string Rollback( string release, string? previous ) =>
 				previous is null
-					? "delete from schedulingSchema where identifier = 1;"
-					: $"update schedulingSchema set release = '{previous}' where identifier = 1;";
+					? $"delete from schedulingSchema where identifier = 1 and release = '{release}';"
+					: $"update schedulingSchema set release = '{previous}' where identifier = 1 and release = '{release}';";
+
+			// The json() technique of the verify. SQLite prepares a statement whole, so a statement cannot read
+			// a table that may not exist: a missing table fails the release check with "no such table", which
+			// stops the file as well. For the same reason the check for a new database reads the catalog
+			// only: it requires that the database has no schedulingSchema table at all (stricter than the
+			// PostgreSQL check, which also passes an empty table; a database holding that table is never new,
+			// since it holds the store's other tables too).
+			public string Precondition( string? release ) =>
+				release is null
+					? "select json( case when exists( select 1 from sqlite_master where type = 'table' and name = 'schedulingSchema' collate nocase ) " +
+					  "then 'This file is for a new database, but the database already has a schedulingSchema table.' else '1' end );"
+					: $"select json( case when ( select release from schedulingSchema where identifier = 1 ) = '{release}' then '1' " +
+					  $"else 'This file needs a database at schema release {release}.' end );";
 		}
 	}
 }

@@ -81,15 +81,17 @@ namespace Pug.Scheduling.Data.Postgres
 
 		public static SchemaManifest Manifest => LazyManifest.Value;
 
-		// The release marker's SQL on PostgreSQL. The first release inserts the table's one row, and each
-		// later one updates it; the verify raises an exception unless the row names the release.
-		// Internal, so the tests can build manifests holding releases with it.
+		// The release marker's SQL on PostgreSQL. The first release inserts the table's one row (the
+		// primary key refuses a second), and each later one updates it only while it names the previous
+		// release; the verify raises an exception unless the row names the release, so a database at an
+		// unexpected release fails the marker step. Internal, so the tests can build manifests holding
+		// releases with it.
 		internal sealed class ReleaseMarker : ISchemaReleaseMarker
 		{
 			public string Deploy( string release, string? previous ) =>
 				previous is null
 					? $"insert into schedulingSchema( identifier, release ) values ( 1, '{release}' );"
-					: $"update schedulingSchema set release = '{release}' where identifier = 1;";
+					: $"update schedulingSchema set release = '{release}' where identifier = 1 and release = '{previous}';";
 
 			public string Verify( string release ) =>
 				$"do $$ begin if ( select release from schedulingSchema ) is distinct from '{release}' then " +
@@ -97,8 +99,25 @@ namespace Pug.Scheduling.Data.Postgres
 
 			public string Rollback( string release, string? previous ) =>
 				previous is null
-					? "delete from schedulingSchema where identifier = 1;"
-					: $"update schedulingSchema set release = '{previous}' where identifier = 1;";
+					? $"delete from schedulingSchema where identifier = 1 and release = '{release}';"
+					: $"update schedulingSchema set release = '{previous}' where identifier = 1 and release = '{release}';";
+
+			// PL/pgSQL resolves a statement's tables only when it first runs the statement, so the table is
+			// read only after the catalog (to_regclass, through the connection's search_path, folding the
+			// unquoted name to lower case like the DDL) showed that it exists. For a new database, a table
+			// that exists but holds no row passes too.
+			public string Precondition( string? release ) =>
+				release is null
+					? "do $$ begin if to_regclass( 'schedulingSchema' ) is not null then " +
+					  "if exists( select 1 from schedulingSchema ) then " +
+					  "raise exception 'This file is for a new database, but the database already records a schema release in its schedulingSchema table.'; " +
+					  "end if; end if; end $$;"
+					: "do $$ declare held varchar; begin if to_regclass( 'schedulingSchema' ) is null then " +
+					  $"raise exception 'This file needs a database at schema release {release}, but the database has no schedulingSchema table.'; " +
+					  "end if; select release into held from schedulingSchema where identifier = 1; " +
+					  $"if held is distinct from '{release}' then " +
+					  $"raise exception 'This file needs a database at schema release {release}, but the database is at %.', coalesce( held, 'no release' ); " +
+					  "end if; end $$;";
 		}
 	}
 }

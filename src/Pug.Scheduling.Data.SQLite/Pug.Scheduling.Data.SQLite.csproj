@@ -45,4 +45,7 @@
 		                  WithCulture="false" />
 	</ItemGroup>
 
+	<!-- dotnet pack -p:SchemaRelease=true fails while a schema step is unreleased. -->
+	<Import Project="../SchemaReleaseGuard.targets" />
+
 </Project>

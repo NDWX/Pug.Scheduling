@@ -1878,11 +1878,18 @@ write, release and apply steps: `docs/schema-steps.md`.
   never names a release, so the entry a migration tool's journal keeps for it never changes when its
   plan is released. Each release closes with a marker step the manifest generates,
   `<release>/schema-release`, which writes the release's name into the new `schedulingSchema` table
-  (one row, identifier 1); the database's release is read from there, however it was migrated.
+  (one row, identifier 1); the database's release is read from there, however it was migrated. The
+  marker is guarded (review of PR #68): a later release's deploy updates the row only `where release =
+  '<previous>'`, so its verify fails on a database at any other release; the first release's insert is
+  refused by the primary key when a row exists; each rollback changes the row only while it names the
+  release rolled back.
 - **Unreleased plans are allowed in branches (user decision).** A release build fails while any plan
   is unreleased: `dotnet test -p:SchemaRelease=true` turns on `SchemaReleaseTests`, which are skipped
   otherwise. The property reaches the tests as assembly metadata, so test binaries built in one mode
-  must not be reused for the other.
+  must not be reused for the other. Packing guards the same rule (review of PR #68): `dotnet pack
+  -p:SchemaRelease=true` of a provider fails while it embeds a step its `Schema/schema.lock` does not
+  list (`src/SchemaReleaseGuard.targets`, an MSBuild target that reads the resources and the lock as
+  files; loading the built assembly to read the manifest was rejected as fragile).
 - **A C# manifest decides the order and the names (user decision),** not the file names: each
   provider's `ScheduleStoreSchema.Manifest`, a lazily built static (`ApplicationData` calls
   `InitializeUpgradeScripts()` from its constructor), holding the design comments that the C# strings
@@ -1923,22 +1930,41 @@ write, release and apply steps: `docs/schema-steps.md`.
   repeats a partial index's predicate word for word (partial indexes plan this way), and values through
   `json()`, which fails with "malformed JSON" on a message. Postgres verifies use `where false`,
   `::regclass` casts and `do $$ … raise exception … $$`. No step holds a `$word$` token (a DbUp
-  variable) or, on SQLite, a line holding only `;` (where DbUp's SQLite connection manager splits a
-  script). `SchemaManifestTests` checks all of these rules.
+  variable), a statement that starts or ends a transaction, a `returning` clause in a SQLite deploy, or,
+  on SQLite, a line holding only `;` (where DbUp's SQLite connection manager splits a script). A verify
+  may be blank where no cheap check exists; on SQLite one that is not blank is one statement.
+  `SchemaManifestTests` checks all of these rules on each provider's manifest and on a manifest
+  releasing today's plans with the provider's real marker, so the generated marker steps are covered
+  before the first release.
 - **The DbUp adapters (user decision; issue #66's scope):** `Pug.Scheduling.Data.Postgres.DbUp` and
   `Pug.Scheduling.Data.SQLite.DbUp`, separate packages so the core providers take no DbUp dependency.
-  `DbUpSchemaMigration.MigrateSchedulingSchema( connectionString, logger )` applies the manifest's steps
-  the journal lacks, unreleased plans included, with `WithTransactionPerScript()` (each step and its
-  journal row in one transaction) and `WithVariablesDisabled()`, each step under its identity with
-  `RunGroupOrder` from its position; it returns the identities applied and throws an
+  `DbUpSchemaMigration.MigrateSchedulingSchema( connectionString, logger, options )` applies the
+  manifest's steps the journal lacks, unreleased plans included, with `WithTransactionPerScript()` (each
+  step and its journal row in one transaction) and `WithVariablesDisabled()`, each step under its
+  identity with `RunGroupOrder` from its position; it returns the identities applied and throws an
   `InvalidOperationException` naming the failed step.
   - On Postgres a non-pooled connection holds `pg_advisory_lock` with a fixed key (`"PugSched"` read as
     a 64-bit integer) around the upgrade, because DbUp takes no lock and several hosts may start at
-    once. The wait has no time limit (accepted). The journal, `schedulingschemajournal`, is lower case
-    (DbUp quotes the name) and unqualified, so it follows the connection's `search_path` like the
-    store's tables. The upgrader is built with a null schema too: given only the connection string,
-    DbUp would take its `Search Path` as the name of a schema to create (the whole list, commas
-    included).
+    once. The migration must connect directly or through a pooler in session mode: a pooler in
+    transaction or statement mode runs the lock and the unlock on different server connections. The
+    unlock's answer is read, and an unlock that finds the lock not held is logged as an error naming
+    that cause, without failing the upgrade that already succeeded (review of PR #68). The journal,
+    `schedulingschemajournal`, is lower case (DbUp quotes the name) and lives in the connection's current
+    schema, `current_schema()`, read on the lock's connection and passed to DbUp as the journal's schema
+    (review of PR #68; an unqualified journal was found by DbUp's `to_regclass` through the whole
+    `search_path`, so a store in `b` with `Search Path=b,public` read another store's journal in `public`
+    and applied nothing). No existing schema on the path fails the migration before it applies anything.
+    The upgrader is built with a null schema: given only the connection string, DbUp would take its
+    `Search Path` as the name of a schema to create (the whole list, commas included).
+  - **Time limits (review of PR #68):** `DbUpSchemaMigrationOptions`, one type per adapter in the
+    adapter's package (the limits are the adapter's: `Pug.Scheduling.Data.Schema` knows no migration
+    tool, and the Postgres limits mean nothing on SQLite). Each is null by default, which keeps the
+    behaviour without it. Postgres: `CommandTimeout` (DbUp's execution timeout per statement),
+    `LockTimeout` (`set local lock_timeout`, prepended to each step as it is handed to DbUp, so the
+    step's SQL and its locked hashes do not change) and `AdvisoryLockTimeout` (`lock_timeout` on the
+    lock's own session, which bounds the advisory-lock wait without polling; a timeout throws and applies
+    nothing). SQLite: `CommandTimeout`, applied as the migration's connections' Default Timeout, since
+    Microsoft.Data.Sqlite bounds the `BEGIN IMMEDIATE` of each step by it, not by a command's timeout.
   - On SQLite the journal is `schedulingSchemaJournal`, the migration takes no lock (a SQLite store
     belongs to one host), and it sets WAL mode afterwards (user decision); an in-memory database cannot
     be in WAL mode, which is logged as a warning.
@@ -1951,7 +1977,10 @@ write, release and apply steps: `docs/schema-steps.md`.
 - **The file for database administrators (user decision: `Render()` and its test only).**
   `SchemaManifest.Render( afterRelease )` writes the steps of the releases after `afterRelease` (every
   release when it is null), each between `begin;` and `commit;`, under a header naming the release the
-  database must hold. It holds released steps only. It is run with `psql -v ON_ERROR_STOP=1` or the
+  database must hold. Before the first step, the marker's precondition (`ISchemaReleaseMarker.
+  Precondition`; review of PR #68) raises an error unless the database is at `afterRelease`, or records
+  no release for a new database, so a file run on the wrong database stops before any step commits. It
+  holds released steps only. It is run with `psql -v ON_ERROR_STOP=1` or the
   `sqlite3` shell with `.bail on`, never through `ExecuteNonQuery`; such a database is migrated by hand
   for its whole life. Attaching the files to GitHub releases is left to the continuous integration and
   NuGet work.
@@ -1974,7 +2003,11 @@ write, release and apply steps: `docs/schema-steps.md`.
     `TableExistsQuery` dialect hook: `to_regclass` on Postgres, `sqlite_master` on SQLite), so a missing
     table reads as no release. The release list sits on the session, although it is a constant of the
     package, because the check reaches the store only through `IApplicationData<IDataSession>` and so
-    needs no reference to a provider; the providers pass it to the session's constructor. A store whose
+    needs no reference to a provider; each provider's `DapperData` passes it through an internal session
+    constructor, and the providers' public `DapperDataSession( IDbConnection )` constructors keep their
+    signature from before #66, taking the list from the manifest. A failure to read the release names
+    its likely cause: reachability for `UnableToConnect` or a transient `DbException`, the user's grants
+    and the schema otherwise. A store whose
     sessions do not implement the interface fails the start with a message saying so.
 
   Before the package's first release there is nothing to check a database against: a database that
@@ -1985,8 +2018,10 @@ write, release and apply steps: `docs/schema-steps.md`.
   the measurement harness migrate through the adapters; the hand-written DbUp helpers are gone.
 - **After the first release:** a released step never changes, and a fix is a corrective plan in a
   later release. D30's rule of editing version 1 ends. A schema change bumps at least the provider
-  package's minor version; a change the old code cannot run against bumps the major version, and the
-  release notes say to migrate before upgrading.
+  package's minor version; a change the old code cannot run against bumps the major version. The
+  deployment order for such a change is: stop every old host, migrate, start the new hosts. With the
+  start-up check enabled, every schema release needs that order, an additive change included: once the
+  database is migrated it is ahead of the old hosts, which then do not restart.
 
 ## Verification conventions
 

@@ -9,7 +9,15 @@ namespace Pug.Scheduling.Data.Postgres
 	// come back as UTC, so timestamps are read as stored.
 	public class DapperDataSession : DapperDataSessionBase
 	{
-		public DapperDataSession( IDbConnection databaseSession, IReadOnlyList<string> schemaReleases )
+		public DapperDataSession( IDbConnection databaseSession )
+			: this( databaseSession, ScheduleStoreSchema.Manifest.Releases.Select( release => release.Name ).ToArray() )
+		{
+		}
+
+		// The seam DapperData uses: schemaReleases are the release names the session reports
+		// (IScheduleStoreSchemaSession.SchemaReleases), the manifest's in production and the tests' own in
+		// the start-up check's tests.
+		internal DapperDataSession( IDbConnection databaseSession, IReadOnlyList<string> schemaReleases )
 			: base( databaseSession, schemaReleases )
 		{
 		}

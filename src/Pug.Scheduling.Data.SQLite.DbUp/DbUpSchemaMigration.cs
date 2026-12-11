@@ -38,12 +38,36 @@ namespace Pug.Scheduling.Data.SQLite
 		//
 		// WAL needs a file database: an in-memory one keeps its "memory" journal mode, which is logged as a
 		// warning (when a logger is given) and does not fail the migration.
-		public static IReadOnlyList<string> MigrateSchedulingSchema( string connectionString, ILogger? logger = null ) =>
-			MigrateSchedulingSchema( connectionString, ScheduleStoreSchema.Manifest, logger );
+		//
+		// options sets how long a step waits for the database's lock (DbUpSchemaMigrationOptions); without
+		// it, the connection string's Default Timeout does. An option that is not positive throws an
+		// ArgumentOutOfRangeException.
+		public static IReadOnlyList<string> MigrateSchedulingSchema( string connectionString, ILogger? logger = null,
+																	DbUpSchemaMigrationOptions? options = null ) =>
+			MigrateSchedulingSchema( connectionString, ScheduleStoreSchema.Manifest, logger, options );
 
 		// The seam the tests use to migrate with a manifest of their own.
-		internal static IReadOnlyList<string> MigrateSchedulingSchema( string connectionString, SchemaManifest manifest, ILogger? logger )
+		internal static IReadOnlyList<string> MigrateSchedulingSchema( string connectionString, SchemaManifest manifest, ILogger? logger,
+																	DbUpSchemaMigrationOptions? options = null )
 		{
+			options ??= new DbUpSchemaMigrationOptions();
+
+			// A null limit compares false, so only a limit given is checked.
+			if( options.CommandTimeout <= TimeSpan.Zero )
+				throw new ArgumentOutOfRangeException( nameof( options ), options.CommandTimeout,
+														"DbUpSchemaMigrationOptions.CommandTimeout must be positive." );
+
+			// The limit is the migration's connections' Default Timeout, in whole seconds (rounded up, so a
+			// limit under a second does not become 0, which means none): each step begins with BEGIN
+			// IMMEDIATE, whose wait for the database's write lock Microsoft.Data.Sqlite bounds by the
+			// connection's Default Timeout, not by a command's timeout, and each command's timeout defaults to
+			// it as well.
+			if( options.CommandTimeout is not null )
+				connectionString = new SqliteConnectionStringBuilder( connectionString )
+									{
+										DefaultTimeout = (int)Math.Ceiling( options.CommandTimeout.Value.TotalSeconds )
+									}.ConnectionString;
+
 			// Transaction per step; no variable substitution, so no "$word$" in the SQL is rewritten.
 			UpgradeEngineBuilder builder = DeployChanges.To.SqliteDatabase( connectionString )
 														.WithTransactionPerScript()

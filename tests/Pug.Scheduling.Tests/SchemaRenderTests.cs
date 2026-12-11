@@ -32,9 +32,9 @@ public class SchemaRenderTests
 
 		string file = manifest.Render( "0.1.0" );
 
-		// The header: every line before the first step is a comment, and it names what the file covers,
+		// The header: every line before the precondition is a comment, and it names what the file covers,
 		// what the database must hold, and how it must be run.
-		string header = file[ ..file.IndexOf( "\n\n-- step ", StringComparison.Ordinal ) ];
+		string header = file[ ..file.IndexOf( "\n\n-- precondition", StringComparison.Ordinal ) ];
 
 		Assert.All( header.Split( '\n' ), line => Assert.StartsWith( "-- ", line ) );
 		Assert.StartsWith( "-- Pug.Scheduling: the schema upgrade of the test store, to run by hand.\n", header );
@@ -44,6 +44,10 @@ public class SchemaRenderTests
 		Assert.Contains( "psql -v ON_ERROR_STOP=1", header );
 		Assert.Contains( "-bail (or .bail on) on SQLite", header );
 		Assert.DoesNotContain( "FOR TESTING ONLY", header );
+
+		// The precondition comes after the header and before the first step, outside any transaction.
+		Assert.Contains( "\n\n-- precondition: the database is at schema release 0.1.0; this statement raises an error otherwise.\n" +
+						AnyMarker.Precondition( "0.1.0" ) + "\n\n-- step b/y", file );
 
 		Assert.Equal( new[] { "-- step b/y (release 0.2.0)", "-- step 0.2.0/schema-release (release 0.2.0)" }, StepHeadings( file ) );
 
@@ -63,6 +67,8 @@ public class SchemaRenderTests
 
 		Assert.Contains( "-- Releases applied: 0.1.0, 0.2.0.\n", file );
 		Assert.Contains( "-- The database must be new: it must hold no release and none of the store's tables.\n", file );
+		Assert.Contains( "\n\n-- precondition: the database records no schema release (it is new); this statement raises an error " +
+						"otherwise.\n" + AnyMarker.Precondition( null ) + "\n\n-- step a/x", file );
 		Assert.Equal( new[]
 					{
 						"-- step a/x (release 0.1.0)", "-- step 0.1.0/schema-release (release 0.1.0)",
@@ -151,40 +157,101 @@ public abstract class SchemaRenderApplyTests
 		}
 	} );
 
-	// Today's plans as a first release 0.1.0, then a release 0.2.0 adding one step: the file for a new
-	// database records 0.1.0, and the file after 0.1.0, applied to that database, records 0.2.0. Each
-	// manifest reads the provider assembly's resources, plus the 0.2.0 step's SQL given here.
-	[Fact]
-	public Task ReleasedFilesApplyInTurnAndRecordTheirRelease() => WithDatabaseAsync( async connectionString =>
+	// Today's plans as a first release 0.1.0, then releases 0.2.0 and 0.3.0 adding one table each, with
+	// the provider's release marker. Each manifest reads the provider assembly's resources, plus the later
+	// releases' SQL given here; releases is how many of the three it holds.
+	private SchemaManifest Released( int releases )
 	{
 		Func<string, string?> readResource = ProviderResources( Provider, new Dictionary<string, string>
 		{
 			[ "Schema/extra/extra-table.deploy.sql" ] = "create table extraTable( c integer );\n",
 			[ "Schema/extra/extra-table.verify.sql" ] = SelectNothingFrom( "extraTable" ),
-			[ "Schema/extra/extra-table.rollback.sql" ] = "drop table extraTable;\n"
+			[ "Schema/extra/extra-table.rollback.sql" ] = "drop table extraTable;\n",
+			[ "Schema/later/later-table.deploy.sql" ] = "create table laterTable( c integer );\n",
+			[ "Schema/later/later-table.verify.sql" ] = SelectNothingFrom( "laterTable" ),
+			[ "Schema/later/later-table.rollback.sql" ] = "drop table laterTable;\n"
 		} );
 
-		SchemaRelease first = new( "0.1.0", Manifest.Unreleased );
-		SchemaRelease second = new( "0.2.0", new[] { Plan( "extra", Array.Empty<string>(), "extra-table" ) } );
+		SchemaRelease[] all =
+		{
+			new( "0.1.0", Manifest.Unreleased ),
+			new( "0.2.0", new[] { Plan( "extra", Array.Empty<string>(), "extra-table" ) } ),
+			new( "0.3.0", new[] { Plan( "later", Array.Empty<string>(), "later-table" ) } )
+		};
 
-		SchemaManifest atFirst = new( readResource, "test store", new[] { first }, Array.Empty<SchemaPlan>(), ReleaseMarker( Provider ) );
-		SchemaManifest atSecond = new( readResource, "test store", new[] { first, second }, Array.Empty<SchemaPlan>(), ReleaseMarker( Provider ) );
+		return new SchemaManifest( readResource, "test store", all.Take( releases ).ToArray(), Array.Empty<SchemaPlan>(),
+									ReleaseMarker( Provider ) );
+	}
 
-		string newDatabase = atFirst.Render( null );
+	private async Task<string?> ReleaseAsync( string connectionString )
+	{
+		await using DbConnection connection = Connect( connectionString );
+
+		return await ReleaseAsync( connection );
+	}
+
+	// The file for a new database records 0.1.0, and the file after 0.1.0, applied to that database,
+	// records 0.2.0.
+	[Fact]
+	public Task ReleasedFilesApplyInTurnAndRecordTheirRelease() => WithDatabaseAsync( async connectionString =>
+	{
+		string newDatabase = Released( 1 ).Render( null );
 
 		Assert.DoesNotContain( "(unreleased)", newDatabase );
 
 		await ApplyAsync( connectionString, newDatabase );
 
-		await using( DbConnection connection = Connect( connectionString ) )
-			Assert.Equal( "0.1.0", await ReleaseAsync( connection ) );
+		Assert.Equal( "0.1.0", await ReleaseAsync( connectionString ) );
 
-		await ApplyAsync( connectionString, atSecond.Render( "0.1.0" ) );
+		await ApplyAsync( connectionString, Released( 2 ).Render( "0.1.0" ) );
 
-		await using( DbConnection connection = Connect( connectionString ) )
-			Assert.Equal( "0.2.0", await ReleaseAsync( connection ) );
-
+		Assert.Equal( "0.2.0", await ReleaseAsync( connectionString ) );
 		Assert.True( await TableExistsAsync( connectionString, "extraTable" ) );
+	} );
+
+	// The file after 0.2.0, on a database still at 0.1.0: its precondition stops it before its first step
+	// (0.3.0's table) commits, and the database keeps its release.
+	[Fact]
+	public Task AFileForALaterReleaseStopsAtItsPrecondition() => WithDatabaseAsync( async connectionString =>
+	{
+		await ApplyAsync( connectionString, Released( 1 ).Render( null ) );
+
+		await Assert.ThrowsAnyAsync<DbException>( () => ApplyAsync( connectionString, Released( 3 ).Render( "0.2.0" ) ) );
+
+		Assert.False( await TableExistsAsync( connectionString, "laterTable" ) );
+		Assert.Equal( "0.1.0", await ReleaseAsync( connectionString ) );
+	} );
+
+	// The file for a new database, run again on the database it migrated: its precondition stops it
+	// before its first step, so the second run fails cleanly rather than at a step.
+	[Fact]
+	public Task AFileForANewDatabaseStopsOnADatabaseThatRecordsARelease() => WithDatabaseAsync( async connectionString =>
+	{
+		string newDatabase = Released( 1 ).Render( null );
+
+		await ApplyAsync( connectionString, newDatabase );
+
+		DbException exception = await Assert.ThrowsAnyAsync<DbException>( () => ApplyAsync( connectionString, newDatabase ) );
+
+		Assert.DoesNotContain( "already exists", exception.Message );
+		Assert.Equal( "0.1.0", await ReleaseAsync( connectionString ) );
+	} );
+
+	// The first release's marker inserts the row that records the release, so even without the file's
+	// precondition (a step applied by hand) it fails on a database that already records one: the
+	// table's primary key refuses a second row.
+	[Fact]
+	public Task TheFirstReleasesMarkerFailsOnADatabaseThatRecordsARelease() => WithDatabaseAsync( async connectionString =>
+	{
+		SchemaManifest manifest = Released( 1 );
+
+		await ApplyAsync( connectionString, manifest.Render( null ) );
+
+		SchemaStep marker = manifest.Steps.Single( step => step.Identity == "0.1.0/schema-release" );
+
+		await Assert.ThrowsAnyAsync<DbException>( () => ApplyAsync( connectionString, "begin;\n" + marker.Script + "\ncommit;\n" ) );
+
+		Assert.Equal( "0.1.0", await ReleaseAsync( connectionString ) );
 	} );
 
 	// A step whose verify fails fails the file, after an earlier step whose verify returned columns (the
@@ -213,7 +280,8 @@ public abstract class SchemaRenderApplyTests
 			[ "Schema/p/second.rollback.sql" ] = "drop table secondTable;\n"
 		};
 
-		return Build( resources, Array.Empty<SchemaRelease>(), new[] { Plan( "p", Array.Empty<string>(), "first", "second" ) } )
+		return Build( resources, Array.Empty<SchemaRelease>(), new[] { Plan( "p", Array.Empty<string>(), "first", "second" ) },
+					ReleaseMarker( Provider ) )
 				.Render( null, includeUnreleased: true );
 	}
 

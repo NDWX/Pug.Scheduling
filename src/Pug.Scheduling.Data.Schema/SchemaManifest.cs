@@ -32,6 +32,7 @@ namespace Pug.Scheduling.Data.Schema
 
 		private readonly IReadOnlyList<IReadOnlyList<SchemaStep>> _releaseSteps;
 		private readonly IReadOnlyList<SchemaStep> _unreleasedSteps;
+		private readonly ISchemaReleaseMarker _releaseMarker;
 
 		public SchemaManifest( Assembly assembly, string store, IReadOnlyList<SchemaRelease> releases,
 								IReadOnlyList<SchemaPlan> unreleased, ISchemaReleaseMarker releaseMarker )
@@ -46,6 +47,7 @@ namespace Pug.Scheduling.Data.Schema
 			Store = store;
 			Releases = releases;
 			Unreleased = unreleased;
+			_releaseMarker = releaseMarker;
 
 			List<string> problems = new();
 
@@ -145,10 +147,12 @@ namespace Pug.Scheduling.Data.Schema
 
 		// The schema as one SQL file for a database administrator to run by hand (the DBA file): the steps
 		// of the releases after afterRelease, or of every release when afterRelease is null (a new
-		// database), each in a transaction of its own. It holds released steps only: a database that ran a
-		// plan no release has shipped could not be migrated by any later release's file, since the plan
-		// may still change or move before it is released. An afterRelease the manifest does not list is
-		// refused with an ArgumentException.
+		// database), each in a transaction of its own. Before the first step, the release marker's
+		// precondition raises an error unless the database holds afterRelease (or, when it is null, records
+		// no release), so a file run on a database at another release stops before any step commits. It
+		// holds released steps only: a database that ran a plan no release has shipped could not be
+		// migrated by any later release's file, since the plan may still change or move before it is
+		// released. An afterRelease the manifest does not list is refused with an ArgumentException.
 		public string Render( string? afterRelease ) => Render( afterRelease, false );
 
 		// Render, with the unreleased plans appended after the releases when includeUnreleased is set: the
@@ -193,6 +197,14 @@ namespace Pug.Scheduling.Data.Schema
 			Line( "-- back and nothing after it runs: psql -v ON_ERROR_STOP=1 -f <file> on PostgreSQL, the sqlite3 shell with" );
 			Line( "-- -bail (or .bail on) on SQLite. Never run it through Microsoft.Data.Sqlite's ExecuteNonQuery, which discards" );
 			Line( "-- the errors of the statements after the first one that returns rows." );
+
+			// The precondition, outside any step's transaction: it only reads, and its error stops the file
+			// before the first step.
+			Line( string.Empty );
+			Line( afterRelease is null
+				? "-- precondition: the database records no schema release (it is new); this statement raises an error otherwise."
+				: $"-- precondition: the database is at schema release {afterRelease}; this statement raises an error otherwise." );
+			Line( _releaseMarker.Precondition( afterRelease ) );
 
 			// The covered releases' steps, then the unreleased ones when asked for, whose release is null.
 			IEnumerable<(string? Release, SchemaStep Step)> steps =

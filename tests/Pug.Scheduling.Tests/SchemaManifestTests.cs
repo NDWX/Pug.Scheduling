@@ -79,16 +79,66 @@ public class SchemaManifestTests
 		Assert.Equal( expected, embedded );
 	}
 
-	[Theory]
-	[MemberData( nameof( Providers ) )]
-	public void AStepsScriptIsItsDeployThenItsVerify( string provider )
+	// The manifests the rule tests check, per provider: the provider's own manifest, and a manifest that
+	// releases today's plans as 0.1.0 (schedule-store, domain-exclusions) and 0.2.0 (schema-release) with
+	// the provider's real release marker, so the generated marker steps, the first release's insert and a
+	// later release's update, keep the rules before the first release ships.
+	public static TheoryData<string, bool> ProvidersWithAndWithoutReleases => new()
 	{
-		foreach( SchemaStep step in Manifest( provider ).Steps )
+		{ "Postgres", false }, { "Postgres", true }, { "SQLite", false }, { "SQLite", true }
+	};
+
+	internal static SchemaManifest RuleManifest( string provider, bool released )
+	{
+		SchemaManifest manifest = Manifest( provider );
+
+		if( !released )
+			return manifest;
+
+		return new SchemaManifest( ProviderResources( provider, new Dictionary<string, string>() ), "test store",
+									new[]
+									{
+										new SchemaRelease( "0.1.0", manifest.Unreleased.Take( 2 ).ToArray() ),
+										new SchemaRelease( "0.2.0", manifest.Unreleased.Skip( 2 ).ToArray() )
+									},
+									Array.Empty<SchemaPlan>(), ReleaseMarker( provider ) );
+	}
+
+	[Fact]
+	public void TheReleasedRuleManifestHoldsBothKindsOfMarker()
+	{
+		Assert.Equal( new[] { "0.1.0/schema-release", "0.2.0/schema-release" },
+					RuleManifest( "SQLite", true ).Steps.Where( step => step.Plan is "0.1.0" or "0.2.0" ).Select( step => step.Identity ) );
+	}
+
+	[Theory]
+	[MemberData( nameof( ProvidersWithAndWithoutReleases ) )]
+	public void AStepsScriptIsItsDeployThenItsVerify( string provider, bool released )
+	{
+		foreach( SchemaStep step in RuleManifest( provider, released ).Steps )
 		{
 			Assert.Equal( step.Deploy + "\n\n" + step.Verify, step.Script );
-			Assert.False( string.IsNullOrWhiteSpace( step.Verify ), $"{step.Identity} has no verify SQL." );
 			Assert.False( string.IsNullOrWhiteSpace( step.Rollback ), $"{step.Identity} has no rollback SQL." );
 			Assert.DoesNotContain( "\r", step.Script + step.Rollback );
+		}
+	}
+
+	// Every SQL text a provider's schema runs, per step: its deploy, verify and rollback. With releases,
+	// the release marker's preconditions too, which the file for database administrators runs before its
+	// first step.
+	private static IEnumerable<(string Name, string Sql)> RuleTexts( string provider, bool released )
+	{
+		foreach( SchemaStep step in RuleManifest( provider, released ).Steps )
+		{
+			yield return ( $"{step.Identity} deploy", step.Deploy );
+			yield return ( $"{step.Identity} verify", step.Verify );
+			yield return ( $"{step.Identity} rollback", step.Rollback );
+		}
+
+		if( released )
+		{
+			yield return ( "the new-database precondition", ReleaseMarker( provider ).Precondition( null ) );
+			yield return ( "the release precondition", ReleaseMarker( provider ).Precondition( "0.1.0" ) );
 		}
 	}
 
@@ -96,35 +146,98 @@ public class SchemaManifestTests
 	// SQLite no line holding only ";", which DbUp's SQLite executor would split the script at; and the
 	// stage-1 index ixOccurrenceOldestDue, folded away before the first release, appears nowhere.
 	[Theory]
-	[MemberData( nameof( Providers ) )]
-	public void TheStepsSqlKeepsTheRulesOfASchemaStep( string provider )
+	[MemberData( nameof( ProvidersWithAndWithoutReleases ) )]
+	public void TheStepsSqlKeepsTheRulesOfASchemaStep( string provider, bool released )
 	{
-		foreach( SchemaStep step in Manifest( provider ).Steps )
-			foreach( string sql in new[] { step.Deploy, step.Verify, step.Rollback } )
-			{
-				Assert.DoesNotMatch( new Regex( @"\$\w+\$" ), sql );
-				Assert.DoesNotContain( "ixOccurrenceOldestDue", sql, StringComparison.OrdinalIgnoreCase );
+		foreach( ( string name, string sql ) in RuleTexts( provider, released ) )
+		{
+			Assert.False( Regex.IsMatch( sql, @"\$\w+\$" ), $"{name} holds a $word$ token." );
+			Assert.DoesNotContain( "ixOccurrenceOldestDue", sql, StringComparison.OrdinalIgnoreCase );
 
-				if( provider == "SQLite" )
-					Assert.DoesNotMatch( new Regex( @"^\s*;\s*$", RegexOptions.Multiline ), sql );
-			}
+			if( provider == "SQLite" )
+				Assert.False( Regex.IsMatch( sql, @"^\s*;\s*$", RegexOptions.Multiline ), $"{name} holds a line holding only ';'." );
+		}
+	}
+
+	// --- Statements, as the rule tests read them ---
+
+	// Comments ("-- …" to the end of the line, "/* … */") and the bodies of dollar-quoted blocks
+	// ("do $$ … $$"), removed before a statement's first word is read: a block's inner statements
+	// (PL/pgSQL's begin, end if) are not statements of the step.
+	private static readonly Regex NotStatements = new( @"--[^\n]*|/\*.*?\*/|\$\$.*?\$\$", RegexOptions.Singleline );
+
+	// The first word of each statement of sql: the text before the first ";", and each text after one.
+	internal static IEnumerable<string> StatementKeywords( string sql ) =>
+		NotStatements.Replace( sql, " " )
+					.Split( ';' )
+					.Select( statement => Regex.Match( statement, @"^\s*([A-Za-z]+)\b" ) )
+					.Where( match => match.Success )
+					.Select( match => match.Groups[ 1 ].Value.ToLowerInvariant() );
+
+	private static readonly string[] TransactionControl = { "begin", "commit", "rollback", "end", "start", "savepoint", "release" };
+
+	private static readonly string[] RowReturning = { "select", "with", "values", "pragma" };
+
+	[Theory]
+	[InlineData( "create table t( c integer );\nselect 1;", "create,select" )]
+	[InlineData( "create table t( c integer ); -- a comment\n-- another; with a semicolon\nwith x as ( select 1 ) select 1;", "create,with" )]
+	[InlineData( "/* select */ insert into t values ( 1 );", "insert" )]
+	[InlineData( "do $$ begin if true then raise exception 'x'; end if; end $$;\nselect 1;", "do,select" )]
+	[InlineData( "create table beginning( commit_time integer, rollback_count integer );", "create" )]
+	[InlineData( "BEGIN;\nupdate t set c = 1;\nCommit;", "begin,update,commit" )]
+	public void StatementKeywordsReadEachStatementsFirstWord( string sql, string expected )
+	{
+		Assert.Equal( expected.Split( ',' ), StatementKeywords( sql ) );
+	}
+
+	// One transaction per step: the adapters and the file for database administrators give each step its
+	// transaction, so a step's SQL starts no transaction and ends none (PostgreSQL's "end" commits).
+	[Theory]
+	[MemberData( nameof( ProvidersWithAndWithoutReleases ) )]
+	public void NoStepControlsItsTransaction( string provider, bool released )
+	{
+		foreach( ( string name, string sql ) in RuleTexts( provider, released ) )
+		{
+			string[] control = StatementKeywords( sql ).Intersect( TransactionControl ).ToArray();
+
+			Assert.True( control.Length == 0, $"{name} holds the transaction statements {string.Join( ", ", control )}." );
+		}
 	}
 
 	// On SQLite, Microsoft.Data.Sqlite's ExecuteNonQuery discards the errors of every statement after the
-	// first one that returns columns (see the SQLite ScheduleStoreSchema). So a step's deploy starts no
-	// statement with a row-returning keyword, and its verify is a single statement: one semicolon, at
-	// its end. (The SQL holds no semicolon inside a literal.)
-	[Fact]
-	public void OnSqliteAVerifyIsOneStatementAndADeployReturnsNoRows()
+	// first one that returns columns (see the SQLite ScheduleStoreSchema). So a step's deploy holds no
+	// statement that returns rows (one starting with a row-returning keyword, or with a returning clause),
+	// and its verify, when it is not blank (no cheap check exists), is a single statement: one semicolon,
+	// at its end. (The SQL holds no semicolon inside a literal.) The release marker's preconditions are
+	// single statements too.
+	[Theory]
+	[InlineData( false )]
+	[InlineData( true )]
+	public void OnSqliteAVerifyIsOneStatementAndADeployReturnsNoRows( bool released )
 	{
-		Regex rowReturning = new( @"(?:^|;)\s*(?:select|with|values|pragma)\b", RegexOptions.IgnoreCase );
-
-		foreach( SchemaStep step in SqliteSchema.Manifest.Steps )
+		foreach( SchemaStep step in RuleManifest( "SQLite", released ).Steps )
 		{
-			Assert.DoesNotMatch( rowReturning, step.Deploy );
-			Assert.Equal( 1, step.Verify.Count( character => character == ';' ) );
-			Assert.EndsWith( ";", step.Verify.TrimEnd() );
+			string[] returning = StatementKeywords( step.Deploy ).Intersect( RowReturning ).ToArray();
+
+			Assert.True( returning.Length == 0, $"{step.Identity}'s deploy holds a statement starting with {string.Join( ", ", returning )}." );
+			Assert.False( Regex.IsMatch( NotStatements.Replace( step.Deploy, " " ), @"\breturning\b", RegexOptions.IgnoreCase ),
+						$"{step.Identity}'s deploy has a returning clause." );
+
+			if( !string.IsNullOrWhiteSpace( step.Verify ) )
+				AssertOneStatement( step.Identity + "'s verify", step.Verify );
 		}
+
+		if( released )
+		{
+			AssertOneStatement( "the new-database precondition", ReleaseMarker( "SQLite" ).Precondition( null ) );
+			AssertOneStatement( "the release precondition", ReleaseMarker( "SQLite" ).Precondition( "0.1.0" ) );
+		}
+	}
+
+	private static void AssertOneStatement( string name, string sql )
+	{
+		Assert.True( sql.Count( character => character == ';' ) == 1, $"{name} is not one statement." );
+		Assert.EndsWith( ";", sql.TrimEnd() );
 	}
 
 	// Each rollback drops the table its deploy created; the store-backed suites run every deploy and
@@ -392,9 +505,9 @@ public class SchemaManifestTests
 		SchemaStep second = manifest.Steps[ 3 ];
 
 		Assert.Equal( "insert into schedulingSchema( identifier, release ) values ( 1, '0.1.0' );", first.Deploy );
-		Assert.Equal( "delete from schedulingSchema where identifier = 1;", first.Rollback );
-		Assert.Equal( "update schedulingSchema set release = '0.2.0-beta.1' where identifier = 1;", second.Deploy );
-		Assert.Equal( "update schedulingSchema set release = '0.1.0' where identifier = 1;", second.Rollback );
+		Assert.Equal( "delete from schedulingSchema where identifier = 1 and release = '0.1.0';", first.Rollback );
+		Assert.Equal( "update schedulingSchema set release = '0.2.0-beta.1' where identifier = 1 and release = '0.1.0';", second.Deploy );
+		Assert.Equal( "update schedulingSchema set release = '0.1.0' where identifier = 1 and release = '0.2.0-beta.1';", second.Rollback );
 
 		Assert.Equal(
 				provider == "Postgres"

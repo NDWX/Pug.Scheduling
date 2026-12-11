@@ -1,3 +1,4 @@
+using System.Data.Common;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Pug.Application.Data;
@@ -63,10 +64,19 @@ namespace Pug.Scheduling.Data.Dapper.SchemaValidation
 			}
 			catch( Exception exception )
 			{
+				// The advice follows the cause. Pug.Application.Data throws UnableToConnect when the session's
+				// connection does not open, and a provider marks a broken connection or a timeout as a
+				// transient DbException (Npgsql does); anything else reached the database and was refused or
+				// failed there: a missing grant, or a schedulingSchema table of another shape.
+				bool unreachable = exception is UnableToConnect or DbException { IsTransient: true };
+
 				throw new InvalidOperationException(
 						"The schema release of the scheduling database could not be checked, so the host does not start: " +
-						$"reading it failed ({exception.Message}). Make sure the host can reach the database with its " +
-						"connection string.",
+						$"reading it failed ({exception.Message}). " +
+						( unreachable
+							? "Make sure the host can reach the database with its connection string."
+							: "Check that the database user may read the schedulingSchema table, and that the database holds " +
+							  "the schema of a Pug.Scheduling Dapper store, which this check validates." ),
 						exception );
 			}
 

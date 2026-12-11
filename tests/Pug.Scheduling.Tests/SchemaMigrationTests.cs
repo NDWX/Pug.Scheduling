@@ -13,7 +13,9 @@ using Pug.Scheduling.DependencyInjection;
 using Pug.Scheduling.Tests.Infrastructure;
 using static Pug.Scheduling.Tests.SchemaManifestTests;
 using PostgresMigration = Pug.Scheduling.Data.Postgres.DbUpSchemaMigration;
+using PostgresMigrationOptions = Pug.Scheduling.Data.Postgres.DbUpSchemaMigrationOptions;
 using SqliteMigration = Pug.Scheduling.Data.SQLite.DbUpSchemaMigration;
+using SqliteMigrationOptions = Pug.Scheduling.Data.SQLite.DbUpSchemaMigrationOptions;
 using PostgresData = Pug.Scheduling.Data.Postgres.DapperData;
 using SqliteData = Pug.Scheduling.Data.SQLite.DapperData;
 
@@ -51,6 +53,12 @@ public abstract class SchemaMigrationTests
 	protected abstract Task<string[]> ReadJournalAsync( string connectionString );
 
 	protected abstract Task<bool> TableExistsAsync( string connectionString, string table );
+
+	// Runs sql, which returns no rows, on the database.
+	protected abstract Task ExecuteAsync( string connectionString, string sql );
+
+	// The adapter's journal table.
+	protected abstract string JournalTable { get; }
 
 	// The provider's store. With releases, its sessions report them in place of the provider manifest's
 	// releases (DapperData's test seam); without, they report the manifest's: today, none.
@@ -133,6 +141,38 @@ public abstract class SchemaMigrationTests
 
 		Assert.NotNull( exception.InnerException );
 	}
+
+	// --- The release markers, guarded by the release the database holds ---
+
+	// A database recording a release other than 0.1.0 (set by hand here) is not migrated to 0.2.0: the
+	// marker's update changes no row, so its verify fails the marker step, which rolls back unjournaled,
+	// and the database keeps the release it recorded.
+	[Fact]
+	public Task ALaterReleasesMarkerFailsOnADatabaseAtAnotherRelease() => WithDatabaseAsync( async connectionString =>
+	{
+		Migrate( connectionString, Released( 1 ) );
+		await ExecuteAsync( connectionString, "update schedulingSchema set release = '0.0.9' where identifier = 1;" );
+
+		InvalidOperationException exception = Assert.Throws<InvalidOperationException>( () => Migrate( connectionString, Released( 2 ) ) );
+
+		Assert.Contains( "'0.2.0/schema-release'", exception.Message );
+		Assert.DoesNotContain( "0.2.0/schema-release", await ReadJournalAsync( connectionString ) );
+		Assert.Equal( "0.0.9", await ReadReleaseAsync( Store( connectionString ) ) );
+	} );
+
+	// The first release's marker inserts the row: on a database that already records a release (its
+	// journal entry removed here, so DbUp runs the marker again), the table's primary key refuses it.
+	[Fact]
+	public Task TheFirstReleasesMarkerFailsOnADatabaseThatRecordsARelease() => WithDatabaseAsync( async connectionString =>
+	{
+		Migrate( connectionString, Released( 1 ) );
+		await ExecuteAsync( connectionString, $"delete from {JournalTable} where scriptname = '0.1.0/schema-release';" );
+
+		InvalidOperationException exception = Assert.Throws<InvalidOperationException>( () => Migrate( connectionString, Released( 1 ) ) );
+
+		Assert.Contains( "'0.1.0/schema-release'", exception.Message );
+		Assert.Equal( "0.1.0", await ReadReleaseAsync( Store( connectionString ) ) );
+	} );
 
 	// --- The start-up check of the schema release ---
 
@@ -338,6 +378,28 @@ public abstract class SchemaMigrationTests
 		Assert.False( earlier.Started );
 	}
 
+	// A database the host reaches but cannot read the release from (here a schedulingSchema table of
+	// another shape: no release column): the message points at the user's grants and the schema, not at
+	// the connection.
+	[Fact]
+	public Task TheHostDoesNotStartOnADatabaseWhoseReleaseItCannotRead() => WithDatabaseAsync( async connectionString =>
+	{
+		await ExecuteAsync( connectionString, "create table schedulingSchema( identifier integer );" );
+
+		StartRecorder earlier = new();
+
+		Exception? exception = await StartHostAsync( Store( connectionString, AtSecond ), earlier );
+
+		InvalidOperationException failure = Assert.IsType<InvalidOperationException>( exception );
+
+		Assert.StartsWith( "The schema release of the scheduling database could not be checked, so the host does not start: " +
+							"reading it failed (", failure.Message );
+		Assert.EndsWith( "). Check that the database user may read the schedulingSchema table, and that the database holds " +
+						"the schema of a Pug.Scheduling Dapper store, which this check validates.", failure.Message );
+		Assert.IsAssignableFrom<DbException>( failure.InnerException );
+		Assert.False( earlier.Started );
+	} );
+
 	private static string CreatedTable( SchemaStep step ) =>
 		System.Text.RegularExpressions.Regex.Match( step.Deploy, @"^create table (\w+)\(" ).Groups[ 1 ].Value;
 }
@@ -393,6 +455,46 @@ public class SqliteSchemaMigrationTests : SchemaMigrationTests
 
 		return await connection.ExecuteScalarAsync<long>(
 					   "select count(*) from sqlite_master where type = 'table' and name = @table;", new { table } ) == 1;
+	}
+
+	protected override async Task ExecuteAsync( string connectionString, string sql )
+	{
+		await using SqliteConnection connection = new( connectionString );
+
+		await connection.ExecuteAsync( sql );
+	}
+
+	protected override string JournalTable => SqliteMigration.JournalTable;
+
+	// Another connection holds the database's write lock (BEGIN IMMEDIATE) throughout: with a command
+	// timeout of one second, the migration gives up after waiting about that long, instead of the
+	// connection string's 30 s, and applies nothing.
+	[Fact]
+	public Task ACommandTimeoutBoundsTheWaitForTheDatabasesLock() => WithDatabaseAsync( async connectionString =>
+	{
+		await using SqliteConnection holder = new( connectionString );
+		await holder.OpenAsync();
+		await holder.ExecuteAsync( "create table held( c integer );" );
+		await using SqliteTransaction transaction = holder.BeginTransaction( deferred: false );
+
+		System.Diagnostics.Stopwatch waited = System.Diagnostics.Stopwatch.StartNew();
+
+		Assert.Throws<InvalidOperationException>( () => SqliteMigration.MigrateSchedulingSchema(
+														connectionString, null,
+														new SqliteMigrationOptions { CommandTimeout = TimeSpan.FromSeconds( 1 ) } ) );
+
+		Assert.InRange( waited.Elapsed, TimeSpan.FromSeconds( 0.9 ), TimeSpan.FromSeconds( 15 ) );
+
+		transaction.Rollback();
+
+		Assert.False( await TableExistsAsync( connectionString, "schedule" ) );
+	} );
+
+	[Fact]
+	public void ANonPositiveCommandTimeoutIsRefused()
+	{
+		Assert.Throws<ArgumentOutOfRangeException>( () => SqliteMigration.MigrateSchedulingSchema(
+														"Data Source=unused", null, new SqliteMigrationOptions { CommandTimeout = TimeSpan.Zero } ) );
 	}
 
 	[Fact]
@@ -463,38 +565,216 @@ public class PostgresSchemaMigrationTests : SchemaMigrationTests
 		return await connection.ExecuteScalarAsync<bool>( "select to_regclass( @table ) is not null;", new { table } );
 	}
 
-	// Hosts starting at once: the advisory lock runs their migrations one after the other, so every
-	// migration succeeds, each step is applied by exactly one of them, and journaled once.
+	protected override async Task ExecuteAsync( string connectionString, string sql )
+	{
+		await using NpgsqlConnection connection = new( connectionString );
+
+		await connection.ExecuteAsync( sql );
+	}
+
+	protected override string JournalTable => PostgresMigration.JournalTable;
+
+	// A connection of the test's that holds the migrations' advisory lock until it is disposed. It is not
+	// pooled, so disposing it ends its session, which releases the lock.
+	private static async Task<NpgsqlConnection> HoldAdvisoryLockAsync( string connectionString )
+	{
+		NpgsqlConnection connection = new( new NpgsqlConnectionStringBuilder( connectionString ) { Pooling = false }.ConnectionString );
+
+		await connection.OpenAsync();
+		await connection.ExecuteAsync( "select pg_advisory_lock( @key );", new { key = PostgresMigration.AdvisoryLockKey } );
+
+		return connection;
+	}
+
+	// Hosts starting at once, while the test holds the advisory lock: all four migrations wait for it
+	// (pg_locks lists each wait as an advisory lock not granted) and none applies anything. Once the test
+	// releases the lock, they run one after the other: every migration succeeds, each step is applied by
+	// exactly one of them, and journaled once.
 	[Fact]
-	public Task ConcurrentMigrationsApplyEachStepOnce() => WithDatabaseAsync( async connectionString =>
+	public Task ConcurrentMigrationsWaitForTheAdvisoryLockAndApplyEachStepOnce() => WithDatabaseAsync( async connectionString =>
 	{
 		string[] expected = SchemaManifestTests.Manifest( Provider ).Steps.Select( step => step.Identity ).ToArray();
 
-		IReadOnlyList<string>[] applied = await Task.WhenAll(
-					Enumerable.Range( 0, 4 ).Select( _ => Task.Run( () => Migrate( connectionString ) ) ) );
+		Task<IReadOnlyList<string>>[] migrations;
+
+		await using( NpgsqlConnection holder = await HoldAdvisoryLockAsync( connectionString ) )
+		{
+			migrations = Enumerable.Range( 0, 4 ).Select( _ => Task.Run( () => Migrate( connectionString ) ) ).ToArray();
+
+			// Polls until the four migrations wait for the lock. The bound only keeps a migration that never
+			// reaches the lock (a defect) from hanging the test; the loop ends as soon as all four wait.
+			const string waiting =
+				"select count(*) from pg_locks where locktype = 'advisory' and not granted " +
+				"and database = ( select oid from pg_database where datname = current_database() );";
+
+			System.Diagnostics.Stopwatch polled = System.Diagnostics.Stopwatch.StartNew();
+
+			while( await holder.ExecuteScalarAsync<long>( waiting ) < 4 )
+			{
+				Assert.True( polled.Elapsed < TimeSpan.FromSeconds( 30 ), "The four migrations did not all wait for the advisory lock." );
+				Assert.DoesNotContain( migrations, migration => migration.IsCompleted );
+
+				await Task.Delay( 20 );
+			}
+
+			Assert.DoesNotContain( migrations, migration => migration.IsCompleted );
+			Assert.False( await TableExistsAsync( connectionString, JournalTable ) );
+			Assert.False( await TableExistsAsync( connectionString, "schedule" ) );
+		}
+
+		IReadOnlyList<string>[] applied = await Task.WhenAll( migrations );
 
 		Assert.Equal( expected.Order( StringComparer.Ordinal ),
 					applied.SelectMany( identities => identities ).Order( StringComparer.Ordinal ) );
 		Assert.Equal( expected, await ReadJournalAsync( connectionString ) );
 	} );
 
-	// The journal follows the connection's search_path, like the store's tables: with a Search Path
-	// naming a schema of the store's own, the tables and the journal are created there, nothing in
-	// public, and a re-run finds the journal again.
+	// The journal lives in the connection's current schema, the first schema of its search_path that
+	// exists, beside the store's tables. Store A is migrated in public; store B's connection names
+	// "b,public": its tables and its journal are created in b, and its migration does not read A's journal
+	// in public (which an unqualified journal name would find through the search path, applying nothing).
 	[Fact]
-	public Task TheJournalFollowsTheConnectionsSearchPath() => WithDatabaseAsync( async connectionString =>
+	public Task TheJournalLivesInTheConnectionsCurrentSchema() => WithDatabaseAsync( async connectionString =>
 	{
-		await using( NpgsqlConnection connection = new( connectionString ) )
-			await connection.ExecuteAsync( "create schema scheduling;" );
+		string[] expected = SchemaManifestTests.Manifest( Provider ).Steps.Select( step => step.Identity ).ToArray();
 
-		string inSchema = new NpgsqlConnectionStringBuilder( connectionString ) { SearchPath = "scheduling" }.ConnectionString;
+		Assert.Equal( expected, Migrate( connectionString ) );
+		await ExecuteAsync( connectionString, "create schema b;" );
 
-		Assert.NotEmpty( Migrate( inSchema ) );
-		Assert.Empty( Migrate( inSchema ) );
+		string inB = new NpgsqlConnectionStringBuilder( connectionString ) { SearchPath = "b,public" }.ConnectionString;
 
-		Assert.True( await TableExistsAsync( connectionString, $"scheduling.{PostgresMigration.JournalTable}" ) );
-		Assert.True( await TableExistsAsync( connectionString, "scheduling.schedule" ) );
-		Assert.False( await TableExistsAsync( connectionString, $"public.{PostgresMigration.JournalTable}" ) );
-		Assert.False( await TableExistsAsync( connectionString, "public.schedule" ) );
+		Assert.Equal( expected, Migrate( inB ) );
+		Assert.Empty( Migrate( inB ) );
+
+		Assert.True( await TableExistsAsync( connectionString, $"b.{JournalTable}" ) );
+		Assert.True( await TableExistsAsync( connectionString, "b.schedule" ) );
+		Assert.True( await TableExistsAsync( connectionString, "b.schedulingSchema" ) );
+
+		await using NpgsqlConnection connection = new( connectionString );
+
+		Assert.Equal( expected, await connection.QueryAsync<string>(
+										$"select scriptname from b.{JournalTable} order by schemaversionsid;" ) );
+		Assert.Equal( expected, await ReadJournalAsync( connectionString ) );
 	} );
+
+	// No schema of the search_path exists: there is nowhere to create the tables, and the migration says
+	// so before it applies anything.
+	[Fact]
+	public Task ASearchPathWithoutAnExistingSchemaFailsTheMigration() => WithDatabaseAsync( async connectionString =>
+	{
+		string nowhere = new NpgsqlConnectionStringBuilder( connectionString ) { SearchPath = "nowhere" }.ConnectionString;
+
+		InvalidOperationException exception = Assert.Throws<InvalidOperationException>( () => Migrate( nowhere ) );
+
+		Assert.Contains( "no schema of the connection's search_path exists", exception.Message );
+		Assert.False( await TableExistsAsync( connectionString, JournalTable ) );
+	} );
+
+	// Another migration holds the advisory lock past the advisory lock timeout: the migration gives up
+	// and applies nothing.
+	[Fact]
+	public Task AnAdvisoryLockTimeoutFailsTheMigrationWhileAnotherHoldsTheLock() => WithDatabaseAsync( async connectionString =>
+	{
+		await using( await HoldAdvisoryLockAsync( connectionString ) )
+		{
+			InvalidOperationException exception = Assert.Throws<InvalidOperationException>( () => PostgresMigration.MigrateSchedulingSchema(
+					connectionString, null, new PostgresMigrationOptions { AdvisoryLockTimeout = TimeSpan.FromMilliseconds( 300 ) } ) );
+
+			Assert.Contains( "another migration of this database holds its advisory lock", exception.Message );
+			Assert.Equal( "55P03", Assert.IsType<PostgresException>( exception.InnerException ).SqlState );
+		}
+
+		Assert.False( await TableExistsAsync( connectionString, JournalTable ) );
+		Assert.False( await TableExistsAsync( connectionString, "schedule" ) );
+	} );
+
+	// Two steps: p/first creates firstTable, p/second runs as given. The migration with the options fails
+	// at p/second, which rolls back unjournaled, while p/first stays applied.
+	private async Task<InvalidOperationException> FailsAtTheSecondStepAsync( string connectionString, string secondDeploy,
+																			string secondVerify, PostgresMigrationOptions options )
+	{
+		Dictionary<string, string> resources = new()
+		{
+			[ "Schema/p/first.deploy.sql" ] = "create table firstTable( c integer );\n",
+			[ "Schema/p/first.verify.sql" ] = SelectNothingFrom( "firstTable" ),
+			[ "Schema/p/first.rollback.sql" ] = "drop table firstTable;\n",
+			[ "Schema/p/second.deploy.sql" ] = secondDeploy,
+			[ "Schema/p/second.verify.sql" ] = secondVerify,
+			[ "Schema/p/second.rollback.sql" ] = "select 1;\n"
+		};
+
+		SchemaManifest first = Build( resources, Array.Empty<SchemaRelease>(), new[] { Plan( "p", Array.Empty<string>(), "first" ) } );
+		SchemaManifest both = Build( resources, Array.Empty<SchemaRelease>(), new[] { Plan( "p", Array.Empty<string>(), "first", "second" ) } );
+
+		Migrate( connectionString, first );
+
+		InvalidOperationException exception = Assert.Throws<InvalidOperationException>(
+				() => PostgresMigration.MigrateSchedulingSchema( connectionString, both, null, options ) );
+
+		Assert.Contains( "'p/second'", exception.Message );
+		Assert.Equal( new[] { "p/first" }, await ReadJournalAsync( connectionString ) );
+
+		return exception;
+	}
+
+	// A statement that runs past the command timeout is cancelled, and its step rolls back.
+	[Fact]
+	public Task ACommandTimeoutFailsTheStepAndRollsItBack() => WithDatabaseAsync( async connectionString =>
+	{
+		await FailsAtTheSecondStepAsync( connectionString,
+										"create table slowTable( c integer );\nselect pg_sleep( 10 );\n", SelectNothingFrom( "slowTable" ),
+										new PostgresMigrationOptions { CommandTimeout = TimeSpan.FromSeconds( 1 ) } );
+
+		Assert.False( await TableExistsAsync( connectionString, "slowTable" ) );
+	} );
+
+	// A step that waits for a table another session has locked gives up at the lock timeout, and rolls
+	// back.
+	[Fact]
+	public Task ALockTimeoutFailsTheStepAndRollsItBack() => WithDatabaseAsync( async connectionString =>
+	{
+		Migrate( connectionString, Build( new Dictionary<string, string>
+		{
+			[ "Schema/p/first.deploy.sql" ] = "create table firstTable( c integer );\n",
+			[ "Schema/p/first.verify.sql" ] = SelectNothingFrom( "firstTable" ),
+			[ "Schema/p/first.rollback.sql" ] = "drop table firstTable;\n"
+		}, Array.Empty<SchemaRelease>(), new[] { Plan( "p", Array.Empty<string>(), "first" ) } ) );
+
+		await using NpgsqlConnection holder = new( connectionString );
+		await holder.OpenAsync();
+		await using NpgsqlTransaction transaction = await holder.BeginTransactionAsync();
+		await holder.ExecuteAsync( "lock table firstTable in access exclusive mode;", transaction: transaction );
+
+		InvalidOperationException exception = await FailsAtTheSecondStepAsync(
+				connectionString, "alter table firstTable add column d integer;\n", "select d from firstTable where false;\n",
+				new PostgresMigrationOptions { LockTimeout = TimeSpan.FromMilliseconds( 200 ) } );
+
+		Assert.Equal( "55P03", Assert.IsAssignableFrom<PostgresException>( exception.InnerException ).SqlState );
+
+		await transaction.RollbackAsync();
+
+		await using NpgsqlConnection connection = new( connectionString );
+
+		Assert.Equal( 0L, await connection.ExecuteScalarAsync<long>(
+							"select count(*) from information_schema.columns where table_name = 'firsttable' and column_name = 'd';" ) );
+	} );
+
+	[Theory]
+	[InlineData( "CommandTimeout" )]
+	[InlineData( "LockTimeout" )]
+	[InlineData( "AdvisoryLockTimeout" )]
+	public void ANonPositiveOptionIsRefused( string option )
+	{
+		PostgresMigrationOptions options = option switch
+		{
+			"CommandTimeout" => new PostgresMigrationOptions { CommandTimeout = TimeSpan.Zero },
+			"LockTimeout" => new PostgresMigrationOptions { LockTimeout = TimeSpan.FromSeconds( -1 ) },
+			_ => new PostgresMigrationOptions { AdvisoryLockTimeout = TimeSpan.Zero }
+		};
+
+		ArgumentOutOfRangeException exception = Assert.Throws<ArgumentOutOfRangeException>(
+				() => PostgresMigration.MigrateSchedulingSchema( "Host=unused", null, options ) );
+
+		Assert.Contains( $"DbUpSchemaMigrationOptions.{option} must be positive.", exception.Message );
+	}
 }
