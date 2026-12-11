@@ -1,0 +1,54 @@
+<Project>
+
+	<!-- The package metadata every project shares (issue #69). MSBuild imports this file before each
+	     project's own file, so a project overrides any of these properties by setting it again. Each
+	     project sets only what differs from the others: its Title, Description, PackageTags and target
+	     framework(s). The test and benchmarking projects set IsPackable to false: the package settings below
+	     are read only by a pack, so of this file their build uses only the version, the assembly
+	     identity and the continuous integration switch. -->
+	<PropertyGroup>
+		<Product>Pug.Scheduling</Product>
+		<Authors>Andrian</Authors>
+		<RepositoryType>Git</RepositoryType>
+		<RepositoryUrl>https://github.com/NDWX/Pug.Scheduling.git</RepositoryUrl>
+
+		<!-- The one version of every package while the framework is at 0.x. A release tag's X.Y.Z must
+		     equal it (scheduling-v<X.Y.Z>), and the release commit names its schema release after it.
+		     Release, pre-release and preview builds pass the full version on the command line as
+		     -p:Version (for example 0.1.0-pre.<stamp> or 0.1.0-preview.<run>), which overrides this value.
+		     The SDK derives PackageVersion from Version, and AssemblyVersion and FileVersion from its
+		     numeric part (0.1.0.0), so no project sets any of the three. -->
+		<Version>0.1.0</Version>
+
+		<!-- Kept exactly as every project had it before this file existed (a decision of the owner). -->
+		<PackageLicenseExpression>Apache-2.0+</PackageLicenseExpression>
+		<PackageRequireLicenseAcceptance>true</PackageRequireLicenseAcceptance>
+
+		<!-- The repository's README.md is the readme of every package; the item that packs it is below. -->
+		<PackageReadmeFile>README.md</PackageReadmeFile>
+
+		<!-- Each package gets a symbol package (.snupkg) beside it, which nuget.org serves to debuggers.
+		     The .NET SDK (8 and later) includes Source Link for GitHub and already defaults
+		     EmbedUntrackedSources to true, and the pack writes the repository's commit into each nuspec
+		     from Source Link's SourceRevisionId; neither needs setting here. PublishRepositoryUrl is not
+		     set either: it only lets the pack take the repository URL from git when RepositoryUrl is
+		     empty (and add the branch name), and RepositoryUrl is set above. -->
+		<IncludeSymbols>true</IncludeSymbols>
+		<SymbolPackageFormat>snupkg</SymbolPackageFormat>
+	</PropertyGroup>
+
+	<!-- A build on GitHub Actions is a continuous integration build: the compiler maps the local source
+	     paths to a fixed root, so the assemblies and symbols that the workflows pack do not depend on the
+	     runner's checkout directory. It stays off locally, where the real paths keep debugging simple. -->
+	<PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
+		<ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+	</PropertyGroup>
+
+	<!-- MSBuild evaluates every property of a project, its own file included, before any item, so this
+	     condition sees the IsPackable value that a test or benchmarking project sets after this file.
+	     A project that is not packed therefore never lists the README among its files. -->
+	<ItemGroup Condition="'$(IsPackable)' != 'false'">
+		<None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="/" Visible="false" />
+	</ItemGroup>
+
+</Project>

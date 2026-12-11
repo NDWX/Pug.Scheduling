@@ -4,19 +4,9 @@
 		<TargetFrameworks>net10.0</TargetFrameworks>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
-		<Product>Pug.Scheduling</Product>
 		<Title>Pug.Scheduling.Data.Postgres</Title>
-		<Authors>Andrian</Authors>
 		<Description>PostgreSQL schedule store for the Pug.Scheduling job scheduling framework.</Description>
-		<RepositoryType>Git</RepositoryType>
-		<RepositoryUrl>https://github.com/NDWX/Pug.Scheduling.git</RepositoryUrl>
-		<AssemblyVersion>0.0.0.1</AssemblyVersion>
-		<FileVersion>0.0.0.1</FileVersion>
-		<PackageVersion>0.0.1</PackageVersion>
 		<PackageTags>Pug Scheduling Framework Postgres Data</PackageTags>
-		<PackageLicenseExpression>Apache-2.0+</PackageLicenseExpression>
-		<License>Apache2.0</License>
-		<PackageRequireLicenseAcceptance>true</PackageRequireLicenseAcceptance>
 	</PropertyGroup>
 
 	<ItemGroup>

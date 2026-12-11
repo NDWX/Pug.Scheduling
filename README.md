@@ -5,7 +5,7 @@ Tenant-aware, database-backed job scheduling for the `Pug.*` family. Schedules c
 claim due occurrences through a single facade and never touch a data store, wherever they are
 hosted.
 
-Design rationale for every major shape lives in [`docs/DECISIONS.md`](docs/DECISIONS.md).
+Design rationale for every major shape lives in [`docs/DECISIONS.md`](https://github.com/NDWX/Pug.Scheduling/blob/develop/docs/DECISIONS.md).
 
 ## Packages
 
@@ -219,7 +219,7 @@ migrating, then starting the new ones: a migrated database is ahead of an old ho
 restart, even after an additive change. The packages are pre-release, so the schema has no release yet: the check
 passes a database that records none, and a database created by earlier pre-release scripts must be
 dropped and recreated. How the schema is organized, changed and released:
-[`docs/schema-steps.md`](docs/schema-steps.md).
+[`docs/schema-steps.md`](https://github.com/NDWX/Pug.Scheduling/blob/develop/docs/schema-steps.md).
 
 **Claim limits.** `ExecutionCoordinatorOptions` (passed to `AddScheduling`) bounds each claim.
 `ClaimCandidates` (10) is the most tries a claim makes before it answers no job: candidates whose
