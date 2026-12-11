@@ -1,0 +1,42 @@
+<Project>
+
+	<!-- The release guard of a schedule store provider's package (issue #66), imported by the
+	     Pug.Scheduling.Data.Postgres and Pug.Scheduling.Data.SQLite projects. With the SchemaRelease
+	     property (dotnet pack -p:SchemaRelease=true, as a release build runs it), packing fails while
+	     the provider embeds a schema step that its Schema/schema.lock does not list: a step of a plan
+	     that no release ships yet, or of a release whose lines were not appended to the lock.
+
+	     It reads files only, and loads nothing that was built. The lock lists exactly the manifest's
+	     released steps (SchemaLockTests), and the embedded steps are exactly the manifest's steps
+	     (SchemaManifestTests), so a step missing from the lock is an unreleased one. The tests stay the
+	     authority; this guard keeps a package from being packed in release mode without them. -->
+	<Target Name="RefuseUnreleasedSchemaSteps" BeforeTargets="GenerateNuspec" Condition="'$(SchemaRelease)' == 'true'">
+
+		<PropertyGroup>
+			<_SchemaLockFile>$(MSBuildProjectDirectory)/Schema/schema.lock</_SchemaLockFile>
+			<_SchemaLockText Condition="Exists('$(_SchemaLockFile)')">$([System.IO.File]::ReadAllText('$(_SchemaLockFile)').Replace('%0D', ''))</_SchemaLockText>
+		</PropertyGroup>
+
+		<Error Condition="!Exists('$(_SchemaLockFile)')"
+		       Text="The schema release check of $(MSBuildProjectName) found no schema lock at $(_SchemaLockFile)." />
+
+		<ItemGroup>
+			<!-- Each step's deploy resource, Schema/<plan>/<step>.deploy.sql, gives the step's identity,
+			     <plan>/<step>, as the lock spells it. -->
+			<_SchemaStepDeploy Include="@(EmbeddedResource)"
+			                   Condition="$([System.String]::Copy('%(EmbeddedResource.LogicalName)').StartsWith('Schema/')) And $([System.String]::Copy('%(EmbeddedResource.LogicalName)').EndsWith('.deploy.sql'))">
+				<StepIdentity>$([System.String]::Copy('%(EmbeddedResource.LogicalName)').Substring(7).Replace('.deploy.sql', ''))</StepIdentity>
+			</_SchemaStepDeploy>
+
+			<!-- A lock line is "<release> <plan>/<step> <hashes>", so a locked identity stands between
+			     two spaces. -->
+			<_UnlockedSchemaStep Include="%(_SchemaStepDeploy.StepIdentity)"
+			                     Condition="!$(_SchemaLockText.Contains(' %(_SchemaStepDeploy.StepIdentity) '))" />
+		</ItemGroup>
+
+		<Error Condition="'@(_UnlockedSchemaStep)' != ''"
+		       Text="$(MSBuildProjectName) cannot be packed as a release (SchemaRelease=true): its schema steps @(_UnlockedSchemaStep, ', ') are not in Schema/schema.lock, so no release ships them. Move every unreleased plan into a SchemaRelease named after the package version in ScheduleStoreSchema.cs, run the tests and append the lock lines that SchemaLockTests prints (docs/schema-steps.md, Releasing), or pack without -p:SchemaRelease=true." />
+
+	</Target>
+
+</Project>

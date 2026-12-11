@@ -18,9 +18,6 @@
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
-    <!-- dbup-sqlite 6 shares dbup-postgresql's dbup-core 6 line; 5.x was built against dbup-core 5. -->
-    <PackageReference Include="dbup-postgresql" Version="7.0.1" />
-    <PackageReference Include="dbup-sqlite" Version="6.0.4" />
     <PackageReference Include="Dapper" Version="2.1.79" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.0" />
     <!-- Override Microsoft.Data.Sqlite's transitive SQLitePCLRaw (2.1.11, flagged by GHSA-2m69-gcr7-jv3q)
@@ -43,10 +40,29 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The providers' schema locks, checked by SchemaLockTests. Embedded in the test assembly, so the
+         tests read the lock they were built with wherever and however they run (dotnet test, an IDE). -->
+    <EmbeddedResource Include="../../src/Pug.Scheduling.Data.Postgres/Schema/schema.lock"
+                      Link="SchemaLocks/Postgres.schema.lock" LogicalName="SchemaLocks/Postgres.schema.lock" />
+    <EmbeddedResource Include="../../src/Pug.Scheduling.Data.SQLite/Schema/schema.lock"
+                      Link="SchemaLocks/SQLite.schema.lock" LogicalName="SchemaLocks/SQLite.schema.lock" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- dotnet test -p:SchemaRelease=true (a release build) turns on SchemaReleaseTests, which fail while
+         any schema plan is unreleased; without the property they are skipped. -->
+    <AssemblyMetadata Include="SchemaRelease" Value="$(SchemaRelease)" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../../src/Pug.Scheduling/Pug.Scheduling.csproj" />
     <ProjectReference Include="../../src/Pug.Scheduling.Data.Postgres/Pug.Scheduling.Data.Postgres.csproj" />
     <ProjectReference Include="../../src/Pug.Scheduling.Data.SQLite/Pug.Scheduling.Data.SQLite.csproj" />
+    <!-- Every test database is migrated through the DbUp adapters (DbUpSchemaMigration), which bring DbUp. -->
+    <ProjectReference Include="../../src/Pug.Scheduling.Data.Postgres.DbUp/Pug.Scheduling.Data.Postgres.DbUp.csproj" />
+    <ProjectReference Include="../../src/Pug.Scheduling.Data.SQLite.DbUp/Pug.Scheduling.Data.SQLite.DbUp.csproj" />
     <ProjectReference Include="../../src/Pug.Scheduling.DependencyInjection/Pug.Scheduling.DependencyInjection.csproj" />
+    <ProjectReference Include="../../src/Pug.Scheduling.Data.Dapper.SchemaValidation/Pug.Scheduling.Data.Dapper.SchemaValidation.csproj" />
     <ProjectReference Include="../../src/Pug.Scheduling.Client/Pug.Scheduling.Client.csproj" />
     <ProjectReference Include="../../src/Pug.Scheduling.ExecutionCoordinator.Client/Pug.Scheduling.ExecutionCoordinator.Client.csproj" />
     <ProjectReference Include="../../src/Pug.Scheduling.WebApi/Pug.Scheduling.WebApi.csproj" />

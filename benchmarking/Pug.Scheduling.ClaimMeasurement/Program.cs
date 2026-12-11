@@ -1,8 +1,5 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using DbUp;
-using DbUp.Builder;
-using DbUp.Engine;
 using Microsoft.Extensions.Logging;
 using Moq;
 using Npgsql;
@@ -15,6 +12,7 @@ using Pug.Scheduling.Data.Abstractions;
 using Pug.Scheduling.Models;
 using Testcontainers.PostgreSql;
 using DapperData = Pug.Scheduling.Data.Postgres.DapperData;
+using DbUpSchemaMigration = Pug.Scheduling.Data.Postgres.DbUpSchemaMigration;
 
 // The claim's measurement under many simultaneous claims, repeating the method of issue #14 (pull
 // request #25), as used for issue #54 (D33) and issue #26. See README.md beside this file.
@@ -110,15 +108,7 @@ static async Task<Result> RunAsync( PostgreSqlContainer container, string varian
 
 	DapperData data = new( connectionString, NpgsqlFactory.Instance );
 
-	UpgradeEngineBuilder builder = DeployChanges.To.PostgresqlDatabase( connectionString );
-	int order = 0;
-
-	foreach( SchemaUpgradeScript script in data.GetSchemaUpgradeScripts() )
-		builder = builder.WithScript( script.UpgradeScript.Name, script.UpgradeScript.Script,
-									new DbUp.Engine.SqlScriptOptions { RunGroupOrder = order++ } );
-
-	if( !builder.LogToNowhere().Build().PerformUpgrade().Successful )
-		throw new InvalidOperationException( "migration failed" );
+	DbUpSchemaMigration.MigrateSchedulingSchema( connectionString );
 
 	IApplicationData<IDataSession> store = data;
 

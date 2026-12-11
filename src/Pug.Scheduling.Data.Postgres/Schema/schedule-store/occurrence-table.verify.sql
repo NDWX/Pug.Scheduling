@@ -1,0 +1,2 @@
+select identifier, schedule, domain, jobType, allowMultipleInstances, scheduledFor, dueAt, occurrenceTrigger, status, attempt, run, holder, claimedAt, leaseExpiry, lastResult, lastOutcome, ended, created from occurrence where false;
+select 'uxOccurrence'::regclass, 'ixOccurrenceSchedule'::regclass, 'ixOccurrenceDue'::regclass, 'ixOccurrenceJobTypeDue'::regclass, 'ixOccurrenceRunning'::regclass, 'ixOccurrenceEnded'::regclass;

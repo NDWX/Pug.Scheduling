@@ -11,14 +11,15 @@ namespace Pug.Scheduling.Data.Dapper
 	// subclasses it with its dialect: the clause that locks a row read in each RowLock mode, how a
 	// list parameter is matched, its current-time expression, and how stored timestamps are read back. Everything else -
 	// statements, parameters, the flat row shapes and their composition into the models - is written
-	// once here. The schema scripts stay with each provider's DapperData.
+	// once here. The schema's SQL stays with each provider, in its Schema/<plan>/<step>.*.sql resources
+	// listed by its ScheduleStoreSchema manifest.
 	//
 	// Occurrence statuses appear in the SQL as literals (interpolated from OccurrenceStatuses), not
 	// as parameters: a partial index on a status is used only when the query states the same literal,
 	// on Postgres under a generic plan and on SQLite always.
 	//
 	// Storage primitives only: no statement here decides anything (see IDataSession).
-	public abstract class DapperDataSessionBase : ApplicationDataSession, IDataSession
+	public abstract class DapperDataSessionBase : ApplicationDataSession, IDataSession, IScheduleStoreSchemaSession
 	{
 		static DapperDataSessionBase()
 		{
@@ -27,8 +28,12 @@ namespace Pug.Scheduling.Data.Dapper
 			SqlMapper.AddTypeHandler( new JsonTypeHandler<JobOutcome>() );
 		}
 
-		protected DapperDataSessionBase( IDbConnection databaseSession ) : base( databaseSession )
+		// schemaReleases: the names of the provider's schema releases, oldest first (see
+		// IScheduleStoreSchemaSession.SchemaReleases), which the provider takes from its manifest.
+		protected DapperDataSessionBase( IDbConnection databaseSession, IReadOnlyList<string> schemaReleases )
+			: base( databaseSession )
 		{
+			SchemaReleases = schemaReleases;
 		}
 
 		// == Dialect ==
@@ -51,6 +56,11 @@ namespace Pug.Scheduling.Data.Dapper
 		// evaluation rather than fixed at transaction start (see IDataSession.GetCurrentTimeAsync).
 		// Its value is mapped by ReadTimestamp like a stored timestamp.
 		protected abstract string CurrentTimeExpression { get; }
+
+		// A query that answers whether a table named by the parameter @table exists where the connection
+		// resolves an unqualified table name, as a boolean (Postgres) or 0 or 1 (SQLite). It reads the
+		// catalog, never the table, so it does not fail when the table is missing.
+		protected abstract string TableExistsQuery { get; }
 
 		// Maps a timestamp as the provider returns it to the UTC DateTime the domain uses
 		// (DECISIONS D12, D18). The identity by default, for providers whose column type carries
@@ -253,6 +263,24 @@ namespace Pug.Scheduling.Data.Dapper
 		public async Task<DateTime> GetCurrentTimeAsync() =>
 			ReadTimestamp(
 				await Connection.ExecuteScalarAsync<DateTime>( $"select {CurrentTimeExpression};" ).ConfigureAwait( false ) );
+
+		// == Schema (IScheduleStoreSchemaSession) ==
+
+		public IReadOnlyList<string> SchemaReleases { get; }
+
+		public async Task<string?> GetSchemaReleaseAsync()
+		{
+			// The catalog first: a select from a missing table would fail, and on Postgres it would also abort
+			// the unit's transaction.
+			bool exists = await Connection.ExecuteScalarAsync<bool>( TableExistsQuery, new { table = "schedulingSchema" } )
+										.ConfigureAwait( false );
+
+			if( !exists )
+				return null;
+
+			return await Connection.QuerySingleOrDefaultAsync<string?>( "select release from schedulingSchema where identifier = 1;" )
+									.ConfigureAwait( false );
+		}
 
 		// == Schedules ==
 

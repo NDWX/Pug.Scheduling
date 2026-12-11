@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFrameworks>net10.0</TargetFrameworks>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+		<!-- The provider's namespace: a namespace ending in ".DbUp" would shadow the DbUp namespace for
+		     every file in it (CS0234). -->
+		<RootNamespace>Pug.Scheduling.Data.SQLite</RootNamespace>
+		<Product>Pug.Scheduling</Product>
+		<Title>Pug.Scheduling.Data.SQLite.DbUp</Title>
+		<Authors>Andrian</Authors>
+		<Description>Migrates the SQLite schedule store of the Pug.Scheduling job scheduling framework with DbUp, in one call, and sets the database's WAL journal mode.</Description>
+		<RepositoryType>Git</RepositoryType>
+		<RepositoryUrl>https://github.com/NDWX/Pug.Scheduling.git</RepositoryUrl>
+		<AssemblyVersion>0.0.0.1</AssemblyVersion>
+		<FileVersion>0.0.0.1</FileVersion>
+		<PackageVersion>0.0.1</PackageVersion>
+		<PackageTags>Pug Scheduling Framework SQLite Data Schema Migration DbUp</PackageTags>
+		<PackageLicenseExpression>Apache-2.0+</PackageLicenseExpression>
+		<License>Apache2.0</License>
+		<PackageRequireLicenseAcceptance>true</PackageRequireLicenseAcceptance>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<InternalsVisibleTo Include="Pug.Scheduling.Tests" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<!-- The provider brings Microsoft.Data.Sqlite.Core 10.0.0, above the 9.0.10 dbup-sqlite 6.0.4 needs; the
+		     host supplies the native SQLite bundle, as for the provider. -->
+		<ProjectReference Include="../Pug.Scheduling.Data.SQLite/Pug.Scheduling.Data.SQLite.csproj" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<PackageReference Include="dbup-sqlite" Version="6.0.4" />
+		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
+	</ItemGroup>
+
+</Project>

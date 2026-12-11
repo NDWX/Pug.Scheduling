@@ -9,7 +9,16 @@ namespace Pug.Scheduling.Data.Postgres
 	// come back as UTC, so timestamps are read as stored.
 	public class DapperDataSession : DapperDataSessionBase
 	{
-		public DapperDataSession( IDbConnection databaseSession ) : base( databaseSession )
+		public DapperDataSession( IDbConnection databaseSession )
+			: this( databaseSession, ScheduleStoreSchema.Manifest.Releases.Select( release => release.Name ).ToArray() )
+		{
+		}
+
+		// The seam DapperData uses: schemaReleases are the release names the session reports
+		// (IScheduleStoreSchemaSession.SchemaReleases), the manifest's in production and the tests' own in
+		// the start-up check's tests.
+		internal DapperDataSession( IDbConnection databaseSession, IReadOnlyList<string> schemaReleases )
+			: base( databaseSession, schemaReleases )
 		{
 		}
 
@@ -35,5 +44,10 @@ namespace Pug.Scheduling.Data.Postgres
 		// clock_timestamp(), not now(): now() is the transaction's start, which a unit that waited
 		// on a row lock has long passed. Microsecond precision, timestamptz, so it comes back UTC.
 		protected override string CurrentTimeExpression => "clock_timestamp()";
+
+		// to_regclass resolves an unqualified name through the connection's search_path, like the store's
+		// own statements, and folds it to lower case, as the unquoted names of the schema's DDL were; it
+		// answers null, not an error, when no such relation exists.
+		protected override string TableExistsQuery => "select to_regclass( @table ) is not null;";
 	}
 }

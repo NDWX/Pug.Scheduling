@@ -1,0 +1,2 @@
+select identifier, domain, ownerType, owner, name, jobType, payload, cronExpression, intervalSeconds, timeZone, notBefore, notAfter, misfireHandling, misfireThresholdSeconds, maxAttempts, retryBackoffSeconds, timeoutSeconds, allowMultipleInstances, enabled, paused, lastRun, registration, lastUpdate, lastPaused, lastEnabled, deleted from schedule where false;
+select 'ixScheduleDomain'::regclass, 'ixScheduleDeleted'::regclass;

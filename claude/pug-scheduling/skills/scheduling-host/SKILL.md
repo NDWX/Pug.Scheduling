@@ -1,6 +1,6 @@
 ---
 name: scheduling-host
-description: Use when hosting Pug.Scheduling's scheduler and execution coordinator in an application, i.e. wiring AddScheduling with SchedulerOptions and ExecutionCoordinatorOptions and an IdentifierGenerator, the SQLite or Postgres store and its DbUp migration in group order (RunGroupOrder, WAL), ISecurityManager and the grants (owner rule, CREATE_ON_BEHALF, claimant-qualified coordinator operations, worker management), schedulable job types and payload validators, MapSchedulingEndpoints / MapExecutionCoordinatorEndpoints / MapSchedulingAdministrationEndpoints with base paths and authorization policies and their status codes, retention of the store (AddScheduleRetention, ScheduleRetentionOptions, IScheduleRetention), the domain settings grants (GET_DOMAIN_SETTINGS, SET_DOMAIN_SETTINGS), the scheduling clock (DatabaseClock, TimeProviderClock), or choosing a topology (all-in-one, remote workers, API-only).
+description: Use when hosting Pug.Scheduling's scheduler and execution coordinator in an application, i.e. wiring AddScheduling with SchedulerOptions and ExecutionCoordinatorOptions and an IdentifierGenerator, the SQLite or Postgres store and its schema (MigrateSchedulingSchema from the provider's DbUp package, WAL, the optional AddScheduleStoreSchemaValidation start-up check, the SQL file for database administrators), ISecurityManager and the grants (owner rule, CREATE_ON_BEHALF, claimant-qualified coordinator operations, worker management), schedulable job types and payload validators, MapSchedulingEndpoints / MapExecutionCoordinatorEndpoints / MapSchedulingAdministrationEndpoints with base paths and authorization policies and their status codes, retention of the store (AddScheduleRetention, ScheduleRetentionOptions, IScheduleRetention), the domain settings grants (GET_DOMAIN_SETTINGS, SET_DOMAIN_SETTINGS), the scheduling clock (DatabaseClock, TimeProviderClock), or choosing a topology (all-in-one, remote workers, API-only).
 ---
 
 # Hosting Pug.Scheduling
@@ -26,22 +26,21 @@ The host supplies what the library never chooses for itself:
 | `Pug.Scheduling.Worker.DependencyInjection` | Workers in this process (`scheduling-workers`) |
 | `Pug.Scheduling.Worker.WebApi` | `MapScheduleWorkerEndpoints`, only where workers run (`scheduling-workers`) |
 | `Pug.Application.Security` | `SecurityManager`, unless you have your own `ISecurityManager`. The library references `Pug.Application.Security.Abstractions` 3.1.0 |
-| `dbup-postgresql` / `dbup-sqlite` | Applying the schema (any migration tool works) |
+| `Pug.Scheduling.Data.Postgres.DbUp` or `Pug.Scheduling.Data.SQLite.DbUp` | `DbUpSchemaMigration.MigrateSchedulingSchema`: migrates the store with DbUp in one call (brings DbUp) |
+| `Pug.Scheduling.Data.Dapper.SchemaValidation` | Optional: `AddScheduleStoreSchemaValidation()`, which stops the host's start when the database is not at the schema release the store package needs |
 
 The implementation packages target **net10.0**, so the host does too. The contracts (the `Models`, `Abstractions`, `Common` and `WebApi` models projects, `JobHandler.Abstractions`, and both clients) also target net6.0 and net8.0. Keep every `Pug.Scheduling.*` package at one version.
 
 ## A complete host (Postgres, workers in-process and remote)
 
 ```csharp
-using DbUp;
-using DbUp.Builder;
-using DbUp.Engine;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Npgsql;
 using Pug.Application.Data;
 using Pug.Application.Security;
 using Pug.Scheduling.Abstractions;
 using Pug.Scheduling.Data.Abstractions;
+using Pug.Scheduling.Data.Dapper.SchemaValidation;
 using Pug.Scheduling.DependencyInjection;
 using Pug.Scheduling.WebApi;
 using Pug.Scheduling.Worker;
@@ -71,13 +70,17 @@ builder.Services.AddJobPayloadValidator<ReportPayloadValidator>( "report" );   /
 // 5. Optional: retention (ended occurrences after 30 days, deleted schedules after 90)
 builder.Services.AddScheduleRetention();
 
+// Optional: refuse to start while the database is not at the schema release the store package needs
+builder.Services.AddScheduleStoreSchemaValidation();
+
 // 6. Optional: workers in this process (scheduling-workers)
 builder.Services.AddScheduledJobHandler<ReportJobHandler>( "report" );
 builder.Services.AddSchedulingWorkers( new WorkerOptions { Workers = 2 } );
 
 WebApplication app = builder.Build();
 
-MigrateSchedulingSchema( connectionString, store );
+// Migrate before the host starts (Pug.Scheduling.Data.Postgres.DbUp)
+Pug.Scheduling.Data.Postgres.DbUpSchemaMigration.MigrateSchedulingSchema( connectionString, app.Logger );
 
 app.UseAuthentication();
 app.UseAuthorization();
@@ -94,7 +97,7 @@ sealed class GuidIdentifierGenerator : IdentifierGenerator
 }
 ```
 
-`MigrateSchedulingSchema` is under "Store and schema". The rest of this skill explains each piece.
+`MigrateSchedulingSchema` and the check are under "Store and schema". The rest of this skill explains each piece.
 
 ## `AddScheduling` and its options
 
@@ -138,32 +141,38 @@ These defaults are copied into each definition and stored with it. Every schedul
 ## Store and schema
 
 - **Register the store** as a singleton `IApplicationData<IDataSession>` (`Pug.Application.Data`; `IDataSession` from `Pug.Scheduling.Data.Abstractions`): `new Pug.Scheduling.Data.Postgres.DapperData( connectionString, NpgsqlFactory.Instance )`, or `new Pug.Scheduling.Data.SQLite.DapperData( connectionString, SqliteFactory.Instance )`.
-- **The library never migrates.** `GetSchemaUpgradeScripts()` returns the scripts in order (schema version, then sequence). **DbUp sorts scripts by name**, and name order is not guaranteed to be script order (today's names happen to sort into a valid order; a later script need not). Give each its position as `RunGroupOrder`:
+- **The library never migrates by itself; the host migrates before it starts.** The provider's DbUp package does it in one call, `DbUpSchemaMigration.MigrateSchedulingSchema( string connectionString, ILogger? logger = null, DbUpSchemaMigrationOptions? options = null )`, in the provider's namespace:
 
   ```csharp
-  static void MigrateSchedulingSchema( string connectionString, IApplicationData<IDataSession> store )
-  {
-  	UpgradeEngineBuilder builder = DeployChanges.To.PostgresqlDatabase( connectionString )   // SqliteDatabase for SQLite
-  		.JournalToPostgresqlTable( "public", "schedulingSchemaVersions" );                  // JournalToSqliteTable( … ) for SQLite
+  // Pug.Scheduling.Data.Postgres.DbUp
+  IReadOnlyList<string> applied = Pug.Scheduling.Data.Postgres.DbUpSchemaMigration.MigrateSchedulingSchema( connectionString, logger );
 
-  	int order = 0;
-
-  	foreach( SchemaUpgradeScript script in store.GetSchemaUpgradeScripts() )
-  		builder = builder.WithScript( script.UpgradeScript.Name, script.UpgradeScript.Script,
-  									new SqlScriptOptions { RunGroupOrder = order++ } );
-
-  	DatabaseUpgradeResult result = builder.LogToConsole().Build().PerformUpgrade();
-
-  	if( !result.Successful )
-  		throw new InvalidOperationException( "Scheduling schema migration failed.", result.Error );
-  }
+  // Pug.Scheduling.Data.SQLite.DbUp
+  IReadOnlyList<string> applied = Pug.Scheduling.Data.SQLite.DbUpSchemaMigration.MigrateSchedulingSchema( connectionString, logger );
   ```
 
-  DbUp records scripts by name, and these names are generic (`Schedule store: schedule table`, …), so a journal of the store's own avoids colliding with another component's scripts. The tables are plain-named (`schedule`, `occurrence`, `scheduleRun`): give the store its own database or schema if the names could clash.
-- **One schema version since occurrences became rows (#53).** The packages are pre-release, so the earlier versions 1 to 3 were collapsed into it under new script names; a database created by the earlier scripts must be dropped and recreated.
+  - It applies, in the order of the provider's manifest (`ScheduleStoreSchema`), every schema step the journal does not list yet, and returns their identities (`plan/step`, such as `schedule-store/occurrence-table`), empty when the database was current. A pre-release package's unreleased plans are applied too; a released package has none.
+  - Each step runs in a transaction of its own, its deploy followed by its verify, with its journal row. A failing step leaves nothing of itself; the steps before it stay applied. A failure throws `InvalidOperationException` naming the step, with DbUp's error inside; so does a database it cannot reach.
+  - The journal is DbUp's table `schedulingschemajournal` on Postgres, in the connection's current schema (the first schema of its `search_path` that exists, where the store's tables go too; when none exists, the migration fails before applying anything), and `schedulingSchemaJournal` on SQLite.
+  - **Postgres:** a session-level advisory lock (`pg_advisory_lock`, key `DbUpSchemaMigration.AdvisoryLockKey`) is held around the upgrade, so hosts starting at once migrate one after the other. Connect the migration directly or through a pooler in **session** mode: a pooler in transaction or statement mode (PgBouncer's `pool_mode = transaction`) takes and releases the lock on different server connections, so migrations overlap and the lock can stay held; when its unlock finds the lock not held, the migration throws `InvalidOperationException`, although its steps were applied (migrating again after fixing the connection applies nothing more). By default the wait for the lock has no time limit: a migration that hangs holds every other host's start.
+  - **Time limits** (`DbUpSchemaMigrationOptions`, all null by default): `CommandTimeout` (Postgres: each statement; SQLite: each step's wait for the database's lock, through the connections' Default Timeout); Postgres only, `LockTimeout` (each step's wait for a table or row lock) and `AdvisoryLockTimeout` (the wait for another migration; past it the migration throws and applies nothing). A step that exceeds a limit rolls back, unjournaled.
+  - **SQLite:** it sets the WAL journal mode after migrating (an in-memory database cannot have it, which is logged as a warning, not thrown). It takes no lock: one host owns a SQLite store.
+  - The logger receives DbUp's output; without one, nothing is logged.
+
+  The tables are plain-named (`schedule`, `occurrence`, `scheduleRun`, `schedulingSchema`, …): give the store its own database or Postgres schema if the names could clash. The packages are pre-release: a database created by earlier pre-release scripts must be dropped and recreated.
+- **One migration tool per database, for its whole life.** DbUp (through the adapter), Sqetch later (#67), or a database administrator by hand: none reads another's record of the steps it applied (a database migrated by hand has none), so a second tool would run every step again.
+- **By hand, for a database administrator:** `ScheduleStoreSchema.Manifest.Render( afterRelease )` (`Pug.Scheduling.Data.Postgres` or `.SQLite`) writes one SQL file holding every release after `afterRelease` (every release when it is null, for a new database), each step in its own transaction. Run it with `psql -v ON_ERROR_STOP=1 -f <file>` or the `sqlite3` shell with `.bail on` (never through `ExecuteNonQuery`, which hides errors after the first statement that returns rows). Its first statement checks that the database is at `afterRelease` (or, for a new database, records no release) and stops the file otherwise, before any step. Each release's marker step is guarded the same way, so DbUp also refuses a database at an unexpected release. Before the first release it holds no step. Such a database is migrated by hand, release by release, for good; on SQLite set WAL yourself.
+- **The optional start-up check:** `AddScheduleStoreSchemaValidation()` (`Pug.Scheduling.Data.Dapper.SchemaValidation`; `AddScheduling` registers none) registers a hosted service that reads the release the database's `schedulingSchema` table records, however it was migrated, before any hosted service starts (in `StartingAsync`, so no worker, retention sweep or web server starts). It fails the start with an `InvalidOperationException` whose message says what to do:
+  - **behind** (an earlier release, or none recorded while the package has one): migrate the database to the release the host needs, then start;
+  - **ahead** (a release the package does not know): a newer host migrated it; upgrade this host's Pug.Scheduling packages;
+  - **unreachable** (the connection does not open, or breaks): check the connection string and the network;
+  - **unreadable** (the database answered with an error, such as a missing grant or a `schedulingSchema` table of another shape): check the database user's grants and that the database holds this store's schema;
+  - **not a Pug.Scheduling Dapper store** (the registered store's sessions do not implement `IScheduleStoreSchemaSession`): remove the check or register the Postgres or SQLite `DapperData`.
+
+  Before the package's first release there is nothing to check against: a database that records no release passes (a database never migrated then fails at its first query), and one that records any release is ahead. It needs a registered `IApplicationData<IDataSession>` and logging. How the schema is organized and released: `docs/schema-steps.md` in the repository.
 - **Postgres:** Npgsql enlists in the units' `TransactionScope`s itself; don't turn that off (`Enlist=false`). Several hosts may share one Postgres store: a claim picks its candidate with `for update of o, s skip locked`, locking the occurrence and its schedule and passing over any candidate a peer holds, so concurrent claims land on different schedules; only when nothing else is left in a domain does it wait, once, for a schedule row (then the occurrence), the order every waiting unit follows, and the database clock judges every lease.
 - **SQLite:**
-  - Enable WAL once after migrating (`PRAGMA journal_mode=WAL;`; it persists in the file). Every write unit takes the database write lock up front (`BEGIN IMMEDIATE`). In WAL mode, reads block no writer.
+  - WAL mode is required. `MigrateSchedulingSchema` sets it (it persists in the file); on a database migrated by hand run `PRAGMA journal_mode=WAL;` once. Every write unit takes the database write lock up front (`BEGIN IMMEDIATE`). In WAL mode, reads block no writer.
   - Writers wait for that lock. Microsoft.Data.Sqlite retries a busy database until the command timeout, `Default Timeout` in the connection string (30 s by default). `PRAGMA busy_timeout` affects only the connection that runs it.
   - `Microsoft.Data.Sqlite` 10.0.0 brings `SQLitePCLRaw.lib.e_sqlite3` 2.1.11, which NuGet flags as vulnerable (NU1903). Reference a newer `SQLitePCLRaw.bundle_e_sqlite3` (3.0.3 or later) explicitly.
   - **SQLite is single-host.** Its clock is its host's clock (see "The clock"), and all writers share one lock. Use Postgres when several hosts share a store.
@@ -281,7 +290,10 @@ These combine: several scheduler or coordinator hosts on one Postgres store are 
 
 - **Every scheduler or coordinator host needs ICU and an up-to-date IANA tz database** (Linux containers: `libicu` and `tzdata`, no `InvariantGlobalization`). Completion re-resolves the schedule's time zone on the coordinator's host, and a host that cannot resolve it fails every completion of that schedule: the run never records. Time zones must be IANA IDs; Windows IDs are refused at registration.
 - **Scheduling a type that is not schedulable here.** Registration answers 400 "Job type '…' is not registered". Handler registration doesn't count, so add `AddSchedulableJobType` in every host that accepts schedules for the type.
-- **Migrating without `RunGroupOrder`.** DbUp then applies scripts in name order, which is not guaranteed to be script order. Apply `GetSchemaUpgradeScripts()` in the order given, and use a journal of the store's own when the database is shared.
+- **Two migration tools on one database.** Each keeps its own record of what it applied (DbUp its journal, a database administrator none), so a second tool runs every step again and fails on the existing tables. Pick one for the database's whole life.
+- **Starting the host before migrating, with the check on.** `AddScheduleStoreSchemaValidation()` fails the start of a host whose database is behind, so call `MigrateSchedulingSchema` (or apply the release's SQL file) before `app.Run()`. Without the check, such a host starts and fails at its first query.
+- **An older host on a database a newer host migrated.** With the check on it does not start (the database is ahead); upgrade its packages. So, with the check on, deploy **every** schema release in this order, even an additive one: stop every old host, migrate, start the new hosts. A rolling deployment would leave old hosts that cannot restart. Without the check, only a change the old code cannot run against needs that order (its release notes say so).
+- **Migrating through a transaction-pooling PgBouncer.** The advisory lock is session-level, so the migration must reach Postgres directly or through session pooling; otherwise concurrent migrations overlap and a lock left held stops the next one (set `AdvisoryLockTimeout` to fail instead of waiting forever).
 - **SQLite shared by several hosts.** Each host's clock judges the others' leases, and they contend for one write lock. Use Postgres.
 - **A "system" principal for background work.** An in-process worker running under a non-null principal is checked against the coordinator grants, and every claim is refused until that principal is granted them (the worker shows `WorkerInfo.Fault = CLAIM_REFUSED` and retries every `RefusedPollRetryInterval`). Return null outside requests, or grant it.
 - **An `ISecurityManager` that fails closed during an outage.** Workers cannot tell its refusals from a missing grant, so they retry rather than stop: renewals and reports are retried within the lease, claims at the worker's `RefusedPollRetryInterval`. A long outage still costs re-executed runs (claims lost; reports dropped, though a dropped success is replayed on the same host). Have the provider log its outages, so operators can tell them from a missing grant.
