@@ -1,0 +1,86 @@
+name: CI
+
+# Every branch push runs the completion gate of CLAUDE.md (a warning-free build, then the tests, the
+# Postgres ones in Testcontainers) and packs every package. The packages are kept as the run's 'packages'
+# artifact. Everything but the workflow plumbing lives in build/build.ps1, so a developer can run each
+# step locally.
+#
+# A push to develop packs the packages as <Version>-preview.<run number> and pushes them to GitHub
+# Packages, so that a consuming application can try a change before it is released. A push to any other
+# branch packs <Version>-dev.<UTC stamp>, which can never be mistaken for the release of <Version>.
+on:
+  push:
+    branches: ['**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # A newer push to a branch cancels the branch's running check. On develop the running check finishes
+  # instead, so that a push of previews is never cancelled halfway through the packages; a develop run
+  # that is still waiting is cancelled when a newer one arrives.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/develop' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+
+      # Anonymous Docker Hub pulls are capped per IP address, which shared runners exhaust; logged-in
+      # pulls count against the account instead. Testcontainers uses this login for the Postgres and
+      # Ryuk images. DOCKERHUB_USERNAME is a repository variable and DOCKERHUB_TOKEN a secret holding a
+      # read-only access token. Until the variable is set, the tests pull anonymously, with a warning.
+      - name: Log in to Docker Hub
+        if: vars.DOCKERHUB_USERNAME != ''
+        uses: docker/login-action@v4
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Warn that Docker Hub pulls are anonymous
+        if: vars.DOCKERHUB_USERNAME == ''
+        run: echo "::warning title=Docker Hub::The repository variable DOCKERHUB_USERNAME is not set, so Testcontainers pulls its images from Docker Hub anonymously, which shared runners can exhaust."
+
+      # Docker is present on the runner, so the Testcontainers PostgreSQL tests run for real.
+      - name: Test
+        run: pwsh build/build.ps1 -Stage test
+
+      # The run number grows with every run of this workflow, so each develop push's previews sort
+      # after the previous ones. A re-run keeps its run number, and the push skips versions already there.
+      - name: Pack previews
+        if: github.ref == 'refs/heads/develop'
+        run: pwsh build/build.ps1 -Stage pack -PreviewSuffix 'preview.${{ github.run_number }}'
+      - name: Pack
+        if: github.ref != 'refs/heads/develop'
+        run: pwsh build/build.ps1 -Stage pack
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: artifacts/dist
+          if-no-files-found: error
+
+  # The previews that the build job packed, pushed to GitHub Packages with the run's own token; the
+  # packages land under the repository owner. The push stage skips them, with a warning, when <Version> is
+  # already released on nuget.org: develop's <Version> must then be bumped, or the previews would sort
+  # before that release.
+  preview:
+    if: github.ref == 'refs/heads/develop'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: artifacts/dist
+      - name: Push previews to GitHub Packages
+        env:
+          NUGET_API_KEY: ${{ github.token }}
+        run: pwsh build/build.ps1 -Stage push -Source 'https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json'
