@@ -16,6 +16,31 @@ The Postgres test classes (`[Trait( "Category", "Postgres" )]`) start a Testcont
 and need Docker — on this machine run the tests as `sg docker -c "dotnet test tests/Pug.Scheduling.Tests"`.
 Without Docker, `--filter "Category!=Postgres"` runs the rest.
 
+## Versions, build script and releases (D37, `RELEASING.md`)
+
+- **One version during 0.x:** `<Version>` in the root `Directory.Build.props`, which holds every
+  package's shared metadata (a project sets only its title, description, tags and target frameworks).
+  The root `Directory.Build.targets` makes each package depend on the other Pug.Scheduling packages at
+  exactly its own version (`[0.1.0]`) and fails the pack if that rewrite stops applying. From 1.0: three
+  version lines (contracts, server, worker and client), not built yet.
+- **The plugin is versioned with the packages:** `version` in `claude/pug-scheduling/.claude-plugin/plugin.json`
+  equals `<Version>`; bump both in one commit, or `build/build.ps1` (identify and test stages) fails.
+- **`build/build.ps1`** holds every step; the workflows only call it. Stages: `identify` (a ref's version,
+  release flags and tag; a tag's `X.Y.Z` = `<Version>`, its commit on `origin/main`, `NUGET_USER` set),
+  `test` (the gate in Release, built at the version to be packed; records `artifacts/build.json`), `pack`
+  (`dotnet pack --no-build` of that build; refuses another version, `-SchemaRelease` mode or commit, and
+  checks every packed assembly's informational version), `schema-files` (the SQL files for database
+  administrators, release builds only, via the non-packable `build/Pug.Scheduling.SchemaFiles`),
+  `checksums`, `push`, `release` (a draft GitHub release; `-DryRun` prints). Version arguments, shared by
+  `test` and `pack`: `-Version`, `-PreviewSuffix`, or none (`<Version>-dev.<stamp>`, which `pack` reads
+  from the record).
+- **Workflows:** `ci.yml` (every branch push; previews `<Version>-preview.<run>` from `develop` to GitHub
+  Packages) and `release.yml` (tags `scheduling-v<X.Y.Z>` / `scheduling-pre-v<X.Y.Z>` on `main`; a manual
+  run is a dry run) both call `build.yml`, the one job that tests and packs; nuget.org through trusted
+  publishing in the `release` environment, then a draft GitHub release. Only a release tag builds with
+  `-SchemaRelease` (unreleased plans and a schema release newer than the version refused, SQL files
+  attached).
+
 ## Solution layout
 
 | Project | Role |
@@ -46,6 +71,7 @@ Without Docker, `--filter "Category!=Postgres"` runs the rest.
 | `Pug.Scheduling.ExecutionCoordinator.Client` | Namespace `Pug.Scheduling.Client`; `ExecutionCoordinatorClient` (`IExecutionCoordinator` over the coordinator routes; optional `basePath`, D28), what a remote worker host references. Compiles `Pug.Scheduling.Client/ApiFailures.cs` as a linked source file. References ExecutionCoordinator.Abstractions, ExecutionCoordinator.WebApi.Models, `Pug.HttpApiClient` and `Pug.Application.Security.Abstractions`: neither the scheduler's `Pug.Scheduling.Abstractions` or Models nor ASP.NET (D35). |
 | `Pug.Scheduling.DependencyInjection` | `AddScheduling` (registers `IScheduler`, `ISchedulingAdministration`, `IExecutionCoordinator`; also `TryAddSingleton<ISchedulingClock, DatabaseClock>`: a host's own `ISchedulingClock` wins, a registered `TimeProvider` does not), `AddJobPayloadValidator<T>`, `AddSchedulableJobType`, `AddScheduleRetention( ScheduleRetentionOptions )` (opt-in: `IScheduleRetention` + `Pug.Scheduling.Services`' `ScheduleRetentionService` hosted service, sweeping at start-up then every `Interval`). |
 | `Pug.Scheduling.Services` | The framework's hosted services, public so a host that wires its own hosted services can construct them (#62): `ScheduleRetentionService( IScheduleRetention, interval, logger )` (sweeps at start-up, then `interval` after each sweep ends; a failed sweep is logged at Error and tried again after the interval; the interval is positive and within `TimerBounds`). net10.0; references only Abstractions and the Microsoft.Extensions Hosting and Logging abstractions. Every future hosted service of the scheduler belongs here (#61's instrumentation flush included), its DI registration in `Pug.Scheduling.DependencyInjection`; the schema check belongs to the Dapper stores, in `Pug.Scheduling.Data.Dapper.SchemaValidation`. |
+| `build/Pug.Scheduling.SchemaFiles` | A console program, in the solution and never packed (D37): writes each provider's SQL files for database administrators from `ScheduleStoreSchema.Manifest.Render` — `pug-scheduling-<provider>-<version>.sql` (`Render( null )`) and `…-<release>-to-<version>.sql` for each schema release before the newest — into the release; run by `build/build.ps1 -Stage schema-files` on the tested build; fails when a manifest has no release. |
 | `benchmarking/Pug.Scheduling.ClaimMeasurement` | The claim's measurement harness (issues #14, #26, #54; D33): a console program that starts N execution coordinators against Postgres 17 in Testcontainers and reports claims per second, latency, empty claims while work remained, and when each small domain was first served. In `Pug.Scheduling.slnx` (folder `/benchmarking/`), so the build gate keeps it compiling; neither packed nor run by the tests. How to run it: its `README.md`. |
 
 ## Domain invariants (do not regress)
@@ -197,7 +223,8 @@ Without Docker, `--filter "Category!=Postgres"` runs the rest.
   Postgres `timestamptz`. Do not regress this — the two providers must agree.
 - **The schema** (D36, `docs/schema-steps.md`): a released step never changes (`Schema/schema.lock`,
   `SchemaLockTests`; a fix is a corrective plan), and a release build (`dotnet test
-  -p:SchemaRelease=true`) fails while any plan is unreleased, as does `dotnet pack -p:SchemaRelease=true`
+  -p:SchemaRelease=true`) fails while any plan is unreleased or the newest schema release is named after a
+  version newer than the provider assembly's (D37), as does `dotnet pack -p:SchemaRelease=true`
   of a provider while a step is missing from its lock (`src/SchemaReleaseGuard.targets`). Both providers list the same plans and
   steps. A step is one transaction (no statement starting or ending one); its verify raises when the
   deploy did not take effect (blank only where no cheap check exists); on SQLite the verify is one

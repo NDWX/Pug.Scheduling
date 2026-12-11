@@ -147,8 +147,9 @@ and would not run them again.
 
 ## Releasing
 
-The release commit is made once per package release that ships schema changes, by hand or by the
-continuous integration's release step:
+A package release that ships schema changes releases them in its release commit, made by hand on
+`develop` before the release is merged into `main` and tagged (`RELEASING.md`, "Releasing a version, step
+by step"):
 
 1. In both `ScheduleStoreSchema.cs` files, move every unreleased plan, in order, into a new
    `new SchemaRelease( "<package version>", new[] { … } )` at the end of the releases. The unreleased
@@ -174,6 +175,14 @@ as assembly metadata, so the mode is fixed when the tests are built: the continu
 not reuse test binaries built in one mode for a run in the other (for example `dotnet test --no-build`
 after a build without the property).
 
+**The release version guard.** `dotnet test -p:SchemaRelease=true` also turns on
+`SchemaReleaseTests.NoSchemaReleaseIsNewerThanThePackageVersion`, which fails when either provider's
+newest schema release (`SchemaManifest.CurrentRelease`) is named after a version newer than the version
+the provider assembly was built at (its informational version, which is the package version): a release
+named `0.2.0` in a `0.1.0` package is a mistyped name. The comparison is of `X.Y.Z`, numerically, ignoring
+pre-release labels and build metadata; it is unit-tested on every run. An older newest release is
+correct: a package version that changes no schema ships the last schema release.
+
 **The release pack.** `dotnet pack -p:SchemaRelease=true` of either provider package fails while the
 provider embeds a schema step that its `Schema/schema.lock` does not list, naming those steps. The check
 is an MSBuild target, `src/SchemaReleaseGuard.targets`, imported by both provider projects and run
@@ -183,6 +192,21 @@ unreleased one, since the lock lists exactly the released steps (`SchemaLockTest
 steps are exactly the manifest's (`SchemaManifestTests`); the tests stay the authority. Without the
 property, packing is not checked. The migration packages (`.DbUp`) hold no schema of their own and are
 not checked: each depends on its provider's package.
+
+**Which builds are release builds.** The release workflow (`RELEASING.md`) runs `build/build.ps1` with
+`-SchemaRelease`, which passes `-p:SchemaRelease=true` to the build, the tests and the pack, for a release
+tag (`scheduling-v<X.Y.Z>`) only. The build script builds the tests and the packages once, in that mode,
+so the tests' mode and the pack's always agree. A pre-release tag (`scheduling-pre-v<X.Y.Z>`), continuous
+integration and a dry run build without it: unreleased plans are allowed in a pre-release, and its GitHub
+release attaches no SQL file. A dry run of the release workflow can opt in (its `schema-release` input), to
+check a release commit merged into `main` before tagging it; locally, `pwsh build/build.ps1 -Stage test
+-SchemaRelease` does the same.
+
+**The SQL files of a release.** A release's GitHub release attaches, for each provider, the files for
+database administrators that `build/Pug.Scheduling.SchemaFiles` renders from the tested build
+(`build/build.ps1 -Stage schema-files`): `pug-scheduling-<provider>-<version>.sql`, `Render( null )`, for a
+new database, and `pug-scheduling-<provider>-<release>-to-<version>.sql`, `Render( release )`, for each
+schema release before the newest. See "Applying the schema" below for how they are run.
 
 ## After the first release: the freeze
 
@@ -263,8 +287,10 @@ after it runs: `psql -v ON_ERROR_STOP=1 -f <file>` on PostgreSQL, the `sqlite3` 
 `.bail on`) on SQLite. Never run it through Microsoft.Data.Sqlite's `ExecuteNonQuery`, which would
 discard the errors of every statement after the first one that returns rows. Such a database has no
 journal, so it is migrated by hand, with each later release's file, for its whole life; on SQLite the
-administrator also sets WAL mode (`PRAGMA journal_mode=WAL;`). Attaching the files to each GitHub
-release is left to the continuous integration and NuGet work.
+administrator also sets WAL mode (`PRAGMA journal_mode=WAL;`). Each release on GitHub attaches these
+files ready-made, for both providers: `pug-scheduling-<provider>-<version>.sql` for a new database, and
+`pug-scheduling-<provider>-<release>-to-<version>.sql` for a database at each earlier schema release (see
+"Releasing" above, and `RELEASING.md`).
 
 **The start-up check (optional).** A host that migrates with this schema may call
 `AddScheduleStoreSchemaValidation()` from `Pug.Scheduling.Data.Dapper.SchemaValidation`. The check

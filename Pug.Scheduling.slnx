@@ -1,4 +1,7 @@
 <Solution>
+  <Folder Name="/build/">
+    <Project Path="build/Pug.Scheduling.SchemaFiles/Pug.Scheduling.SchemaFiles.csproj" />
+  </Folder>
   <Folder Name="/DataStores/">
     <Project Path="src/Pug.Scheduling.Data.Dapper/Pug.Scheduling.Data.Dapper.csproj" />
     <Project Path="src/Pug.Scheduling.Data.Dapper.SchemaValidation/Pug.Scheduling.Data.Dapper.SchemaValidation.csproj" />

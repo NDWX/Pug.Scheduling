@@ -1,0 +1,122 @@
+name: Release
+
+# scheduling-v<X.Y.Z>      release X.Y.Z: built as a release (-SchemaRelease), packages pushed to
+#                          nuget.org, then a draft GitHub release with the packages and the SQL files
+#                          for database administrators
+# scheduling-pre-v<X.Y.Z>  pre-release X.Y.Z-pre.<UTC stamp>: the same, without -SchemaRelease and the
+#                          SQL files, the draft marked pre-release
+# workflow_dispatch        dry run: tests and packs <Version>-dev.<stamp>, keeps the packages as a
+#                          workflow artifact, publishes nothing (even when dispatched from a tag); with
+#                          the schema-release input it builds as a release would, SQL files included
+# The tag's X.Y.Z must equal <Version> in Directory.Build.props, and the tag must be on main. Everything
+# but the plumbing lives in build/build.ps1; see RELEASING.md.
+on:
+  push:
+    tags:
+      - 'scheduling-v*'
+      - 'scheduling-pre-v*'
+  workflow_dispatch:
+    inputs:
+      schema-release:
+        description: Build as a release (-SchemaRelease), to check a release commit before tagging it
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # What is being built, decided once so every job agrees, including the pre-release stamp. A tag whose
+  # version differs from <Version>, that is not on main, or that cannot be published (NUGET_USER unset, a
+  # release version already on nuget.org from another commit) fails here, before anything is built.
+  identify:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.identify.outputs.version }}
+      prerelease: ${{ steps.identify.outputs.prerelease }}
+      release: ${{ steps.identify.outputs.release }}
+      tag: ${{ steps.identify.outputs.tag }}
+      schema-release: ${{ steps.identify.outputs.schema_release }}
+    steps:
+      # the whole history, so that identify can check that the tagged commit is on main
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: identify
+        shell: pwsh
+        env:
+          # only a tag push is a release: a dry run dispatched from a tag ref still builds -dev
+          REF: ${{ github.event_name == 'push' && github.ref || '' }}
+          SCHEMA_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.schema-release }}
+          NUGET_USER: ${{ vars.NUGET_USER }}
+        run: ./build/build.ps1 -Stage identify -Ref $env:REF -SchemaRelease:($env:SCHEMA_RELEASE -eq 'true')
+
+  # The tested build at the identified version: the gate, then the pack of that very build, plus the SQL
+  # files for a release. The jobs below publish this artifact and nothing else.
+  build:
+    needs: identify
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.identify.outputs.version }}
+      schema-release: ${{ needs.identify.outputs.schema-release == 'true' }}
+    # a called workflow gets no secrets unless passed: build.yml needs DOCKERHUB_TOKEN
+    secrets: inherit
+
+  # Pushing to nuget.org cannot be undone (a version can only be unlisted), so it runs in the 'release'
+  # environment, where required reviewers can gate it, and only once the tested build passed. Trusted
+  # publishing: no stored API key. NuGet/login trades this job's OIDC token for a key that lives an hour,
+  # which nuget.org issues only if a trusted publishing policy matches this repository, this workflow file
+  # and the 'release' environment.
+  nuget:
+    if: github.event_name == 'push' && needs.identify.outputs.release == 'true'
+    needs: [identify, build]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: artifacts/dist
+      - name: Log in to nuget.org
+        id: nuget-login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ vars.NUGET_USER }}
+      - name: Push to nuget.org
+        shell: pwsh
+        env:
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+        run: ./build/build.ps1 -Stage push
+
+  # A draft GitHub release for the tag, holding the packages, the SQL files of a release and SHA256SUMS.
+  # It stays a draft: the maintainer reads it and publishes it by hand.
+  release:
+    if: github.event_name == 'push' && needs.identify.outputs.release == 'true'
+    needs: [identify, nuget]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PRERELEASE: ${{ needs.identify.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: artifacts/dist
+      - name: Checksums and draft release
+        shell: pwsh
+        run: |
+          ./build/build.ps1 -Stage checksums
+          ./build/build.ps1 -Stage release -Tag '${{ needs.identify.outputs.tag }}' -Version '${{ needs.identify.outputs.version }}' -Prerelease:($env:PRERELEASE -eq 'true')
