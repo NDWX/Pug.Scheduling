@@ -2071,7 +2071,8 @@ for 1.0, continuous integration and a release pipeline. How to release: `RELEASI
 - **Tag per product (user decision; the pattern of Pug.Sal and Pug.Sqetch).** During 0.x the tag
   `scheduling-v<X.Y.Z>` releases every package at `X.Y.Z`, and `scheduling-pre-v<X.Y.Z>` makes the
   pre-release `X.Y.Z-pre.<UTC stamp>`; the tag's `X.Y.Z` must equal `<Version>`. A manual run of the
-  release workflow is a dry run that tests and packs `<Version>-dev.<stamp>` and publishes nothing. From
+  release workflow is a dry run that tests and packs `<Version>-dev.<stamp>` (or `<Version>` itself when
+  asked to build as a release, below) and publishes nothing. From
   1.0 each line gets a prefix of its own (`scheduling_contracts-v`, `scheduling_server-v`,
   `scheduling_worker-v`, the underscore keeping the `scheduling-*` patterns from matching them), with
   each line's version in a props file of its own.
@@ -2079,7 +2080,15 @@ for 1.0, continuous integration and a release pipeline. How to release: `RELEASI
   into it; the release workflow's first job fails for a tagged commit that is not on `origin/main`. It
   also fails, before anything is built, for a tag whose version differs from `<Version>`, while the
   publishing variable `NUGET_USER` is unset, for a release version already on nuget.org from another
-  commit (a moved tag), and for a pre-release of an `X.Y.Z` already released.
+  commit (a moved tag), for a pre-release of an `X.Y.Z` already released, for a pre-release tag whose
+  commit already has a pre-release of `X.Y.Z` on nuget.org (read from the probe package's nuspec), and for
+  a tag whose GitHub release is already published (review of PR #70). A pre-release tag may be moved
+  while its GitHub release is a draft, and is refused once that release is published (user decision): the
+  run would otherwise push packages to nuget.org, which cannot be undone, and fail only at the release.
+  A failed run is finished with "Re-run failed jobs"; "Re-run all jobs" decides the version and builds
+  again, which the pre-release check above refuses and which, for a release tag, would mix two builds of
+  one commit (documented in `RELEASING.md`, not refused, since a version on nuget.org from the same commit
+  is also what a legitimate re-run of failed jobs leaves).
 - **Built once, the stronger guarantee (user decision).** A release publishes the packages its own tested
   build packed, never a rebuild (borrowed from Pug.Application.Security), and those packages hold the very
   assemblies the tests ran: `build/build.ps1`'s test stage builds at the full version being packed, and
@@ -2090,13 +2099,23 @@ for 1.0, continuous integration and a release pipeline. How to release: `RELEASI
   and pack run in one job (`.github/workflows/build.yml`, a reusable workflow that `ci.yml` and
   `release.yml` both call, so continuous integration and releases run one procedure), and the publishing
   jobs download its artifact. Every step lives in `build/build.ps1`, so each one runs locally too.
+  Uncommitted changes in the working tree fail the test stage on GitHub Actions and only warn locally,
+  recorded in the build record, so a change can still be tried before it is committed (review of PR #70).
 - **Previews from `develop` (user decision).** Every push to `develop` publishes its packages to GitHub
   Packages as `<Version>-preview.<run number>`, so a consuming application can try a change before it is
   released; other branches build `<Version>-dev.<stamp>`. A preview of an `X.Y.Z` already released on
   nuget.org is not pushed (it would sort before the release), with a warning to bump `<Version>`.
 - **Publishing.** nuget.org through trusted publishing (`NuGet/login`, the `NUGET_USER` repository
-  variable), in a `release` GitHub environment that can require reviewers; then a draft GitHub release
-  holding the packages, the SQL files of a release and `SHA256SUMS`, which the owner publishes by hand.
+  variable), in a `release` GitHub environment; then a draft GitHub release holding the packages, the SQL
+  files of a release and `SHA256SUMS`, which the owner publishes by hand. A trusted publishing policy
+  matches the repository, the workflow file and the environment, not the ref, and an environment that a
+  job creates on first use has no protection, so the environment's protection is the gate (review of
+  PR #70): it is created, before the first tag, with required reviewers and a deployment rule admitting
+  only tags matching `scheduling-v*` and `scheduling-pre-v*`, and a tag ruleset restricting those tags
+  to the owner is recommended (`RELEASING.md`, One-time setup). The push stage takes only `X.Y.Z` and
+  `X.Y.Z-pre.<stamp>` on nuget.org and fails there for a pre-release of a released `X.Y.Z`, rather than
+  skipping it as it does for the previews on GitHub Packages, so a draft never claims packages that were
+  not pushed; the release stage checks that `dist/` holds packages at the version the tag builds.
   The `pug-scheduling` Claude Code plugin is versioned with the packages: `build/build.ps1` fails when
   its `plugin.json` version differs from `<Version>`.
 - **The schema in a release.** A release tag builds, tests and packs with `-p:SchemaRelease=true`: the
@@ -2109,7 +2128,11 @@ for 1.0, continuous integration and a release pipeline. How to release: `RELEASI
   by `build/Pug.Scheduling.SchemaFiles`, a console project in the solution that is never packed, from the
   tested build. A pre-release tag and a dry run build without the switch: unreleased plans are allowed in
   a pre-release, which ships no SQL file. A dry run can opt in (the workflow's `schema-release` input), so
-  a release commit merged into `main` can be checked before it is tagged.
+  a release commit merged into `main` can be checked before it is tagged; it then builds `<Version>`
+  itself, as the tag will, so that a pack warning only a stable version raises (NU5104) shows before the
+  tag (review of PR #70). Schema release names must ascend in semantic versioning's precedence, which the
+  manifest's validation checks in every build (review of PR #70): a release named `0.1.5` after `0.2.0`
+  is a mistyped name that the version guard alone would let through.
 
 ## Verification conventions
 

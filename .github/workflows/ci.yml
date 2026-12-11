@@ -54,4 +54,6 @@ jobs:
       - name: Push previews to GitHub Packages
         env:
           NUGET_API_KEY: ${{ github.token }}
-        run: pwsh build/build.ps1 -Stage push -Source 'https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json'
+          FEED: https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json
+        shell: pwsh
+        run: ./build/build.ps1 -Stage push -Source $env:FEED

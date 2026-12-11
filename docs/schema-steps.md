@@ -55,8 +55,9 @@ the releases in order, each with its plans, then the plans no release has shippe
 not the file names, decides the order the steps run in and their names. The `.sql` files hold SQL
 only; the reasons for the schema's shape are written as comments in `ScheduleStoreSchema.cs`, beside
 the step they explain. The manifest is built and validated on first use, and reports every problem it
-finds (a name not in kebab-case, a duplicate plan, step or release, a missing or later requirement, a
-missing resource, an empty deploy, a plan without steps, a release without plans) at once, in one
+finds (a name not in kebab-case, a duplicate plan, step or release, a release not named after a later
+version than the release before it, a missing or later requirement, a missing resource, an empty deploy,
+a plan without steps, a release without plans) at once, in one
 `InvalidOperationException`.
 
 **Today** no release has shipped, and every plan is unreleased, on both providers:
@@ -194,13 +195,20 @@ property, packing is not checked. The migration packages (`.DbUp`) hold no schem
 not checked: each depends on its provider's package.
 
 **Which builds are release builds.** The release workflow (`RELEASING.md`) runs `build/build.ps1` with
-`-SchemaRelease`, which passes `-p:SchemaRelease=true` to the build, the tests and the pack, for a release
-tag (`scheduling-v<X.Y.Z>`) only. The build script builds the tests and the packages once, in that mode,
-so the tests' mode and the pack's always agree. A pre-release tag (`scheduling-pre-v<X.Y.Z>`), continuous
-integration and a dry run build without it: unreleased plans are allowed in a pre-release, and its GitHub
-release attaches no SQL file. A dry run of the release workflow can opt in (its `schema-release` input), to
-check a release commit merged into `main` before tagging it; locally, `pwsh build/build.ps1 -Stage test
--SchemaRelease` does the same.
+`-SchemaRelease`, which passes `-p:SchemaRelease=true` to the build, the tests and the pack, for every
+release tag (`scheduling-v<X.Y.Z>`), and for a dry run of the workflow that asks for it (its
+`schema-release` input), which then builds `<Version>` itself, as the tag will, and publishes nothing: it
+checks a release commit merged into `main` before the commit is tagged. Locally, `pwsh build/build.ps1
+-Stage test -SchemaRelease` does the same. The build script builds the tests and the packages once, in
+that mode, so the tests' mode and the pack's always agree. A pre-release tag (`scheduling-pre-v<X.Y.Z>`),
+continuous integration and any other dry run build without it: unreleased plans are allowed in a
+pre-release, and its GitHub release attaches no SQL file.
+
+**The releases' order.** In every build, not only a release build, the manifest refuses a release whose
+name is not a later version than the release before it, in semantic versioning's precedence (`0.2.0-beta.2`
+before `0.2.0-beta.11` before `0.2.0`): releases are listed in the order they shipped, each named after a
+later package version, so a release named `0.1.5` after `0.2.0` is a mistyped name. The version guard
+above cannot see that mistake, since `0.1.5` is not newer than the package.
 
 **The SQL files of a release.** A release's GitHub release attaches, for each provider, the files for
 database administrators that `build/Pug.Scheduling.SchemaFiles` renders from the tested build

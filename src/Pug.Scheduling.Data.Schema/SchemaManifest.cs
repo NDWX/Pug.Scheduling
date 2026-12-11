@@ -66,10 +66,18 @@ namespace Pug.Scheduling.Data.Schema
 
 			foreach( SchemaRelease release in releases )
 			{
+				// Releases are listed in the order they shipped, and each is named after the package version
+				// that shipped it, so each name is a later version than the one before: a name out of order
+				// (0.1.5 after 0.2.0) is a mistyped one. Only a valid name that is not a repeat is compared,
+				// with the release before it when that one's name is valid too.
 				if( !SemanticVersion.IsMatch( release.Name ) )
 					problems.Add( $"Release '{release.Name}' is not named after a package version (a semantic version such as 0.1.0)." );
 				else if( !releaseNames.Add( release.Name ) )
 					problems.Add( $"Release '{release.Name}' appears more than once." );
+				else if( previousRelease is not null && SemanticVersion.IsMatch( previousRelease ) &&
+						ComparePrecedence( release.Name, previousRelease ) <= 0 )
+					problems.Add( $"Release '{release.Name}' is not a later version than the release before it, '{previousRelease}': " +
+								"releases are listed in the order they shipped, each named after a later package version." );
 
 				if( release.Plans.Count == 0 )
 					problems.Add( $"Release '{release.Name}' has no plan." );
@@ -226,6 +234,64 @@ namespace Pug.Scheduling.Data.Schema
 			}
 
 			return file.ToString();
+		}
+
+		// The precedence of two release names that the SemanticVersion pattern matched (semantic versioning
+		// 2.0, item 11): negative when left is the earlier version. X.Y.Z compare numerically; a version with
+		// a pre-release label comes before the same X.Y.Z without one; two labels compare identifier by
+		// identifier, numeric identifiers numerically and before alphanumeric ones, alphanumeric ones in
+		// ASCII order, and a label that is a prefix of the other comes first. 0.2.0-beta.2 is therefore
+		// earlier than 0.2.0-beta.11, which is earlier than 0.2.0. The names hold no build metadata.
+		internal static int ComparePrecedence( string left, string right )
+		{
+			// Numbers compared as text, so that no size overflows: without leading zeros, the longer is the
+			// larger, and equal lengths compare in ordinal order.
+			static int CompareNumbers( string a, string b )
+			{
+				a = a.TrimStart( '0' );
+				b = b.TrimStart( '0' );
+
+				return a.Length != b.Length ? a.Length.CompareTo( b.Length ) : Math.Sign( string.CompareOrdinal( a, b ) );
+			}
+
+			// The first '-' ends X.Y.Z, which holds none; the label after it may hold more.
+			string[] leftParts = left.Split( '-', 2 );
+			string[] rightParts = right.Split( '-', 2 );
+			string[] leftCore = leftParts[ 0 ].Split( '.' );
+			string[] rightCore = rightParts[ 0 ].Split( '.' );
+
+			for( int index = 0; index < 3; index++ )
+			{
+				int core = CompareNumbers( leftCore[ index ], rightCore[ index ] );
+
+				if( core != 0 )
+					return core;
+			}
+
+			bool leftLabelled = leftParts.Length == 2;
+			bool rightLabelled = rightParts.Length == 2;
+
+			if( !leftLabelled || !rightLabelled )
+				return leftLabelled == rightLabelled ? 0 : leftLabelled ? -1 : 1;
+
+			string[] leftLabel = leftParts[ 1 ].Split( '.' );
+			string[] rightLabel = rightParts[ 1 ].Split( '.' );
+
+			for( int index = 0; index < Math.Min( leftLabel.Length, rightLabel.Length ); index++ )
+			{
+				bool leftNumeric = leftLabel[ index ].All( char.IsAsciiDigit );
+				bool rightNumeric = rightLabel[ index ].All( char.IsAsciiDigit );
+
+				int identifier = leftNumeric && rightNumeric ? CompareNumbers( leftLabel[ index ], rightLabel[ index ] )
+					: leftNumeric ? -1
+					: rightNumeric ? 1
+					: Math.Sign( string.CompareOrdinal( leftLabel[ index ], rightLabel[ index ] ) );
+
+				if( identifier != 0 )
+					return identifier;
+			}
+
+			return leftLabel.Length.CompareTo( rightLabel.Length );
 		}
 
 		private static UpgradeScript ToUpgradeScript( SchemaStep step ) =>

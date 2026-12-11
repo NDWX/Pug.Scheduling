@@ -7,9 +7,12 @@ name: Release
 #                          SQL files, the draft marked pre-release
 # workflow_dispatch        dry run: tests and packs <Version>-dev.<stamp>, keeps the packages as a
 #                          workflow artifact, publishes nothing (even when dispatched from a tag); with
-#                          the schema-release input it builds as a release would, SQL files included
-# The tag's X.Y.Z must equal <Version> in Directory.Build.props, and the tag must be on main. Everything
-# but the plumbing lives in build/build.ps1; see RELEASING.md.
+#                          the schema-release input it builds <Version> itself as a release tag would,
+#                          SQL files included, and still publishes nothing
+# The tag's X.Y.Z must equal <Version> in Directory.Build.props, the tag must be on main, and its GitHub
+# release must not be published yet. Only the 'release' environment's protection gates the push to
+# nuget.org (RELEASING.md, One-time setup). To finish a failed run, use "Re-run failed jobs": "Re-run all
+# jobs" builds again. Everything but the plumbing lives in build/build.ps1; see RELEASING.md.
 on:
   push:
     tags:
@@ -18,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       schema-release:
-        description: Build as a release (-SchemaRelease), to check a release commit before tagging it
+        description: Build <Version> itself as a release (-SchemaRelease), to check a release commit before tagging it
         type: boolean
         default: false
 
@@ -31,8 +34,11 @@ concurrency:
 
 jobs:
   # What is being built, decided once so every job agrees, including the pre-release stamp. A tag whose
-  # version differs from <Version>, that is not on main, or that cannot be published (NUGET_USER unset, a
-  # release version already on nuget.org from another commit) fails here, before anything is built.
+  # version differs from <Version>, that is not on main, whose GitHub release is already published, or
+  # that cannot be published (NUGET_USER unset, a release version already on nuget.org from another
+  # commit, a pre-release of a released X.Y.Z or of a commit that already has one) fails here, before
+  # anything is built. The run's token, with the workflow's 'contents: read', can see published releases,
+  # which is all the check needs.
   identify:
     runs-on: ubuntu-latest
     outputs:
@@ -53,6 +59,8 @@ jobs:
           REF: ${{ github.event_name == 'push' && github.ref || '' }}
           SCHEMA_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.schema-release }}
           NUGET_USER: ${{ vars.NUGET_USER }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: ./build/build.ps1 -Stage identify -Ref $env:REF -SchemaRelease:($env:SCHEMA_RELEASE -eq 'true')
 
   # The tested build at the identified version: the gate, then the pack of that very build, plus the SQL
@@ -67,10 +75,12 @@ jobs:
     secrets: inherit
 
   # Pushing to nuget.org cannot be undone (a version can only be unlisted), so it runs in the 'release'
-  # environment, where required reviewers can gate it, and only once the tested build passed. Trusted
-  # publishing: no stored API key. NuGet/login trades this job's OIDC token for a key that lives an hour,
-  # which nuget.org issues only if a trusted publishing policy matches this repository, this workflow file
-  # and the 'release' environment.
+  # environment, and only once the tested build passed. Trusted publishing: no stored API key.
+  # NuGet/login trades this job's OIDC token for a key that lives an hour, which nuget.org issues only if a
+  # trusted publishing policy matches this repository, this workflow file and the 'release' environment;
+  # the policy does not look at the ref. The environment's protection, set up once (RELEASING.md), is
+  # therefore the gate: required reviewers, and a deployment rule that admits only the release tags, so
+  # that a branch carrying an edited copy of this file cannot obtain a key.
   nuget:
     if: github.event_name == 'push' && needs.identify.outputs.release == 'true'
     needs: [identify, build]
@@ -109,6 +119,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       PRERELEASE: ${{ needs.identify.outputs.prerelease }}
+      TAG: ${{ needs.identify.outputs.tag }}
+      VERSION: ${{ needs.identify.outputs.version }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -119,4 +131,4 @@ jobs:
         shell: pwsh
         run: |
           ./build/build.ps1 -Stage checksums
-          ./build/build.ps1 -Stage release -Tag '${{ needs.identify.outputs.tag }}' -Version '${{ needs.identify.outputs.version }}' -Prerelease:($env:PRERELEASE -eq 'true')
+          ./build/build.ps1 -Stage release -Tag $env:TAG -Version $env:VERSION -Prerelease:($env:PRERELEASE -eq 'true')

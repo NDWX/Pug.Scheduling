@@ -15,8 +15,10 @@
 # identify decides what a git ref builds and writes it to the workflow's outputs (GITHUB_OUTPUT): the
 # tag scheduling-v<X.Y.Z> releases X.Y.Z, the tag scheduling-pre-v<X.Y.Z> the pre-release
 # X.Y.Z-pre.<UTC stamp>, and any other ref (a dry run, a local run) builds <Version>-dev.<UTC stamp> and
-# releases nothing. A tag's X.Y.Z must equal <Version>, and its commit must be on the main branch of the
-# remote 'origin'. Only a release tag builds with -SchemaRelease, unless -SchemaRelease asks a dry run to.
+# releases nothing. A tag's X.Y.Z must equal <Version>, its commit must be on the main branch of the
+# remote 'origin', and its GitHub release must not be published yet. Only a release tag builds with
+# -SchemaRelease, unless -SchemaRelease asks a dry run to, which then builds <Version> itself, as the
+# release tag would (it still publishes nothing).
 #
 # The test stage runs the completion gate of CLAUDE.md in the Release configuration, built at the full
 # version that the pack stage will pack: the packages hold the very assemblies the tests ran ("built
@@ -25,7 +27,10 @@
 # machine can never be mistaken for the release of <Version>. The Postgres tests start PostgreSQL in
 # Testcontainers and need Docker; in a shell started before the account joined the docker group, run the
 # script through `sg docker -c "pwsh build/build.ps1 -Stage test"`. Once the tests pass, the stage
-# records what it built (the version, -SchemaRelease and the commit) in <artifacts>/build.json.
+# records what it built (the version, -SchemaRelease, the commit, and whether the working tree had
+# uncommitted changes) in <artifacts>/build.json. Uncommitted changes fail the stage on GitHub Actions,
+# where the build must be exactly the commit, and only warn locally, so that a change can be tried
+# before it is committed; the pack stage repeats the warning.
 #
 # The pack stage packs that build with `dotnet pack --no-build`, into <artifacts>/dist. It takes the same
 # version arguments and -SchemaRelease as the test stage, and fails before packing unless they, and the
@@ -41,13 +46,18 @@
 # The checksums stage writes dist/SHA256SUMS, covering every other file in dist/.
 #
 # The push stage pushes every package in dist/ to -Source (nuget.org by default). On nuget.org each
-# .snupkg goes with its .nupkg; other feeds, such as GitHub Packages, take no symbol packages. A
-# pre-release version (a preview, a dev build or a pre-release) whose X.Y.Z is already released on
-# nuget.org is not pushed: it would sort before that release, so <Version> must be bumped first.
+# .snupkg goes with its .nupkg; other feeds, such as GitHub Packages, take no symbol packages. nuget.org
+# takes only the versions a tag builds, X.Y.Z and X.Y.Z-pre.<stamp>, and refuses any other (a dev build or
+# a preview), since a version pushed there is permanent. A pre-release version whose X.Y.Z is already
+# released on nuget.org would sort before that release, so <Version> must be bumped first: pushing one to
+# nuget.org fails, and pushing one to another feed (develop's previews to GitHub Packages) is skipped with
+# a warning.
 #
 # The release stage creates a draft GitHub release for -Tag holding exactly what is in dist/ (run
-# checksums first, so that SHA256SUMS is among it), through the gh CLI. A draft that already exists is
-# brought in line with dist/; a published release is never touched, because its assets are immutable.
+# checksums first, so that SHA256SUMS is among it), through the gh CLI. It first checks that every package
+# in dist/ is at -Version, and that -Version and -Prerelease are what -Tag builds. A draft that already
+# exists is brought in line with dist/; a published release is never touched, because its assets are
+# immutable.
 #
 # -DryRun prints the commands that push or release would run instead of running them. The push stage's
 # nuget.org query still runs; the release stage's listing of the existing releases is printed too, so a
@@ -285,7 +295,9 @@ function Write-StageOutputs
 
 # What a ref builds. A tag decides the version, which must match <Version>; any other ref (a branch,
 # through workflow_dispatch, or a local run) builds <Version>-dev.<stamp> and releases nothing. Only a
-# release tag builds with -SchemaRelease; a dry run does when asked to.
+# release tag builds with -SchemaRelease; a dry run does when asked to, and then builds <Version> itself,
+# so that a dry run meets every check that only a stable version meets (NuGet's warning NU5104, for a
+# stable package with a pre-release dependency, would otherwise first fail the release tag's run).
 function Resolve-BuildIdentity
 {
 	param( [string] $Ref )
@@ -296,7 +308,10 @@ function Resolve-BuildIdentity
 	if( -not $tag )
 	{
 		return [ordered]@{
-			version = "$projectVersion-dev.$( Get-BuildStamp )"; prerelease = $true; release = $false; tag = ''
+			version        = $SchemaRelease ? $projectVersion : "$projectVersion-dev.$( Get-BuildStamp )"
+			prerelease     = -not $SchemaRelease
+			release        = $false
+			tag            = ''
 			schema_release = [bool] $SchemaRelease
 		}
 	}
@@ -431,15 +446,104 @@ function Assert-VersionUnpublished
 	}
 }
 
-# A pre-release of an X.Y.Z already released on nuget.org would sort before that release, so the push
-# would skip it; a pre-release tag fails here instead, before anything is built.
-function Assert-NotYetReleased
+# Two checks of a pre-release tag against nuget.org, before anything is built:
+# - X.Y.Z must not be released there yet: its pre-release would sort before the release.
+# - No X.Y.Z-pre.<stamp> there may come from the commit being built. Each run of a pre-release tag's
+#   identify stage stamps a new version, so re-running the whole workflow ("Re-run all jobs") after its
+#   nuget job pushed would publish a second pre-release of the same commit, beside what the first push
+#   left, which may be a partial set; "Re-run failed jobs" keeps the first run's stamp and packages.
+#   Moving the tag to the same commit is refused for the same reason. The push sends the packages in name
+#   order, so the probe package, Pug.Scheduling, whose file name sorts first, is on nuget.org whenever any
+#   package of a pre-release is; its nuspec records the commit it was packed from.
+function Assert-PreReleaseAllowed
 {
 	param( [Parameter( Mandatory )] [string] $BaseVersion )
 
-	if( ( Get-PublishedVersions $ProbePackage ) -contains $BaseVersion )
+	$published = Get-PublishedVersions $ProbePackage
+
+	if( $published -contains $BaseVersion )
 	{
 		throw "$ProbePackage $BaseVersion is already released on nuget.org, so its pre-release would sort before it; bump <Version> past $BaseVersion (RELEASING.md)"
+	}
+
+	$commit = Get-Commit
+	$id = $ProbePackage.ToLowerInvariant()
+
+	$same = foreach( $version in $published | Where-Object { $_ -like "$BaseVersion-pre.*" } )
+	{
+		[xml] $nuspec = ( Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/$id/$version/$id.nuspec" ).Content
+
+		if( $nuspec.package.metadata.repository.commit -eq $commit )
+		{
+			$version
+		}
+	}
+
+	if( $same )
+	{
+		throw "commit $commit already has the pre-release $( @( $same ) -join ', ' ) on nuget.org. To finish a run that failed after its nuget job pushed, use 'Re-run failed jobs', which keeps its version; to make a new pre-release, tag a new commit (RELEASING.md)"
+	}
+}
+
+# The repository on GitHub, as owner/name: GH_REPO or GITHUB_REPOSITORY (set on GitHub Actions), else the
+# remote 'origin' when it is a github.com URL.
+function Get-GitHubRepository
+{
+	foreach( $name in 'GH_REPO', 'GITHUB_REPOSITORY' )
+	{
+		if( [Environment]::GetEnvironmentVariable( $name ) )
+		{
+			return [Environment]::GetEnvironmentVariable( $name )
+		}
+	}
+
+	$origin = Invoke-Native -FilePath 'git' -Capture -ReadOnly -Arguments @( '-C', $script:RepoRoot, 'remote', 'get-url', 'origin' )
+
+	if( $origin -match 'github\.com[:/](?<repository>[^/]+/[^/]+?)(\.git)?/?$' )
+	{
+		return $Matches['repository']
+	}
+
+	throw "the GitHub repository cannot be told from the remote 'origin' ($origin); set GH_REPO to owner/name"
+}
+
+# A tag whose GitHub release is published is finished: the release's assets are immutable, so the release
+# stage would fail, but only after the nuget job had pushed new packages, which cannot be undone. A draft
+# is fine: a re-run or a moved pre-release tag replaces its assets. GitHub's "release by tag" endpoint
+# returns only a published release, which is visible to any token that can read the repository (GH_TOKEN
+# or GITHUB_TOKEN; anonymous for a public repository, with a lower rate limit). GITHUB_API_URL, which
+# GitHub Actions sets, names another API host.
+function Assert-ReleaseNotPublished
+{
+	param( [Parameter( Mandatory )] [string] $Tag )
+
+	$api = $env:GITHUB_API_URL ? $env:GITHUB_API_URL.TrimEnd( '/' ) : 'https://api.github.com'
+	$uri = "$api/repos/$( Get-GitHubRepository )/releases/tags/$Tag"
+	$token = $env:GH_TOKEN ? $env:GH_TOKEN : $env:GITHUB_TOKEN
+	$headers = @{ Accept = 'application/vnd.github+json' }
+
+	if( $token )
+	{
+		$headers.Authorization = "Bearer $token"
+	}
+
+	Write-Host "> GET $uri"
+	$release = Invoke-RestMethod -Uri $uri -Headers $headers -SkipHttpErrorCheck -StatusCodeVariable status
+
+	if( $status -eq 404 )
+	{
+		Write-Host "tag '$Tag' has no published GitHub release"
+		return
+	}
+
+	if( $status -ne 200 )
+	{
+		throw "GitHub answered $status for $uri"
+	}
+
+	if( -not $release.draft )
+	{
+		throw "the GitHub release of tag '$Tag' is already published, so this tag is finished: its assets cannot be replaced, and its packages are on nuget.org. Release a new version instead (RELEASING.md)"
 	}
 }
 
@@ -655,6 +759,31 @@ function Publish-GitHubRelease
 		throw 'stage release needs -Version'
 	}
 
+	# -Version and -Prerelease must be what the tag builds (identify's version), and every package in dist/
+	# must be at -Version, so the draft can only describe the packages it holds.
+	$tagMatch = [regex]::Match( $Tag, $script:TagPattern )
+	$tagPrerelease = $tagMatch.Groups['pre'].Success
+	$tagVersion = $tagMatch.Groups['version'].Value
+
+	if( [bool] $Prerelease -ne $tagPrerelease )
+	{
+		throw "tag '$Tag' is a $( $tagPrerelease ? 'pre-release' : 'release' ), but -Prerelease is $( $Prerelease ? 'set' : 'not set' )"
+	}
+
+	$expectedForm = $tagPrerelease ? "^$( [regex]::Escape( $tagVersion ) )-pre\.\d+$" : "^$( [regex]::Escape( $tagVersion ) )$"
+
+	if( $Version -notmatch $expectedForm )
+	{
+		throw "tag '$Tag' builds $( $tagPrerelease ? "$tagVersion-pre.<stamp>" : $tagVersion ), not $Version"
+	}
+
+	$wrong = @( Get-Packages | Where-Object Version -ne $Version )
+
+	if( $wrong )
+	{
+		throw "packages in $dist are not at ${Version}: $( ( $wrong | ForEach-Object { "$( $_.File.Name ) ($( $_.Version ))" } ) -join ', ' )"
+	}
+
 	$files = @( Get-ChildItem -File -Path $dist -ErrorAction SilentlyContinue | Sort-Object Name )
 
 	if( -not $files )
@@ -734,10 +863,11 @@ switch( $Stage )
 		{
 			Assert-PublishingVariables -Tag $identity.tag
 			Assert-OnMain -Tag $identity.tag
+			Assert-ReleaseNotPublished -Tag $identity.tag
 
 			if( $identity.prerelease )
 			{
-				Assert-NotYetReleased -BaseVersion ( Get-ProjectVersion )
+				Assert-PreReleaseAllowed -BaseVersion ( Get-ProjectVersion )
 			}
 			else
 			{
@@ -760,6 +890,22 @@ switch( $Stage )
 		$buildVersion = $requested ? $requested : "$( Get-ProjectVersion )-dev.$( Get-BuildStamp )"
 		$commit = Get-Commit
 
+		# Changes that are not committed (untracked files included; ignored ones, such as bin/ and
+		# artifacts/, excluded) would be built without the commit saying so. See the header.
+		$changes = Invoke-Native -FilePath 'git' -Capture -ReadOnly -Arguments @( '-C', $script:RepoRoot, 'status', '--porcelain' )
+		$dirty = [bool] $changes
+
+		if( $dirty )
+		{
+			if( $env:GITHUB_ACTIONS -eq 'true' )
+			{
+				throw "the working tree differs from commit $( $commit ):`n$changes"
+			}
+
+			Write-Annotation -Title 'Uncommitted changes' -Message (
+				"the build of $buildVersion includes changes that commit $commit does not hold; its packages are for local use only" )
+		}
+
 		if( Test-Path -LiteralPath $script:BuildRecord )
 		{
 			Remove-Item -Force -LiteralPath $script:BuildRecord
@@ -771,7 +917,7 @@ switch( $Stage )
 		Invoke-Native -FilePath 'dotnet' -Arguments ( @( 'test', $script:TestProject, '--no-build' ) + $versionArguments )
 
 		$null = New-Item -ItemType Directory -Force -Path $artifacts
-		[ordered]@{ version = $buildVersion; schemaRelease = [bool] $SchemaRelease; commit = $commit } |
+		[ordered]@{ version = $buildVersion; schemaRelease = [bool] $SchemaRelease; commit = $commit; dirty = $dirty } |
 			ConvertTo-Json | Set-Content -LiteralPath $script:BuildRecord
 
 		Write-Host "tested build of $buildVersion (SchemaRelease $( [bool] $SchemaRelease ), commit $commit) recorded in $script:BuildRecord"
@@ -799,6 +945,12 @@ switch( $Stage )
 		}
 
 		Assert-RecordedCommit $record
+
+		if( $record.dirty )
+		{
+			Write-Annotation -Title 'Uncommitted changes' -Message (
+				"the tested build of $packVersion included changes that commit $( $record.commit ) does not hold; its packages are for local use only" )
+		}
 
 		if( Test-Path $dist )
 		{
@@ -866,6 +1018,13 @@ switch( $Stage )
 
 		$packageVersion = $versions[0]
 		$release = $packageVersion -replace '[-+].*$', ''
+		$toNuGetOrg = $Source -eq $script:NuGetOrg
+
+		# nuget.org keeps every version for good (it only unlists one), so it takes only what a tag builds
+		if( $toNuGetOrg -and $packageVersion -ne $release -and $packageVersion -notmatch '^\d+\.\d+\.\d+-pre\.\d+$' )
+		{
+			throw "nuget.org takes only the versions a tag builds, X.Y.Z and X.Y.Z-pre.<stamp>; $packageVersion is a development or preview build. Push it to another feed with -Source, or release it through a tag (RELEASING.md)"
+		}
 
 		if( $packageVersion -ne $release )
 		{
@@ -873,9 +1032,16 @@ switch( $Stage )
 
 			if( $published -contains $release )
 			{
-				Write-Annotation -Title 'Packages not pushed' -Message (
-					"$ProbePackage $release is already released on nuget.org, so the pre-release $packageVersion would sort before it. " +
-					"Bump <Version> in Directory.Build.props on develop past $release." )
+				$message = "$ProbePackage $release is already released on nuget.org, so the pre-release $packageVersion would sort before it. " +
+						   "Bump <Version> in Directory.Build.props on develop past $release."
+
+				# a pre-release tag's run must not go on to claim, in its draft, packages it did not push
+				if( $toNuGetOrg )
+				{
+					throw $message
+				}
+
+				Write-Annotation -Title 'Packages not pushed' -Message $message
 
 				return
 			}

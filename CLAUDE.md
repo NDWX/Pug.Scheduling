@@ -26,20 +26,27 @@ Without Docker, `--filter "Category!=Postgres"` runs the rest.
 - **The plugin is versioned with the packages:** `version` in `claude/pug-scheduling/.claude-plugin/plugin.json`
   equals `<Version>`; bump both in one commit, or `build/build.ps1` (identify and test stages) fails.
 - **`build/build.ps1`** holds every step; the workflows only call it. Stages: `identify` (a ref's version,
-  release flags and tag; a tag's `X.Y.Z` = `<Version>`, its commit on `origin/main`, `NUGET_USER` set),
-  `test` (the gate in Release, built at the version to be packed; records `artifacts/build.json`), `pack`
+  release flags and tag; a tag's `X.Y.Z` = `<Version>`, its commit on `origin/main`, `NUGET_USER` set, its
+  GitHub release not published; a pre-release tag's `X.Y.Z` not released and its commit with no
+  pre-release on nuget.org yet), `test` (the gate in Release, built at the version to be packed; records
+  `artifacts/build.json`; uncommitted changes fail it on GitHub Actions, warn locally), `pack`
   (`dotnet pack --no-build` of that build; refuses another version, `-SchemaRelease` mode or commit, and
   checks every packed assembly's informational version), `schema-files` (the SQL files for database
   administrators, release builds only, via the non-packable `build/Pug.Scheduling.SchemaFiles`),
-  `checksums`, `push`, `release` (a draft GitHub release; `-DryRun` prints). Version arguments, shared by
+  `checksums`, `push` (nuget.org takes only `X.Y.Z` and `X.Y.Z-pre.<stamp>`, and fails for a pre-release
+  of a released `X.Y.Z`; other feeds skip that with a warning), `release` (a draft GitHub release, after
+  checking `dist/` against `-Version` and `-Tag`; `-DryRun` prints). Version arguments, shared by
   `test` and `pack`: `-Version`, `-PreviewSuffix`, or none (`<Version>-dev.<stamp>`, which `pack` reads
   from the record).
 - **Workflows:** `ci.yml` (every branch push; previews `<Version>-preview.<run>` from `develop` to GitHub
   Packages) and `release.yml` (tags `scheduling-v<X.Y.Z>` / `scheduling-pre-v<X.Y.Z>` on `main`; a manual
   run is a dry run) both call `build.yml`, the one job that tests and packs; nuget.org through trusted
-  publishing in the `release` environment, then a draft GitHub release. Only a release tag builds with
-  `-SchemaRelease` (unreleased plans and a schema release newer than the version refused, SQL files
-  attached).
+  publishing in the `release` environment (protected by required reviewers and a tag-only deployment
+  rule, the gate, since the trusted publishing policy ignores the ref), then a draft GitHub release. A
+  release tag builds with `-SchemaRelease` (unreleased plans and a schema release newer than the version
+  refused, SQL files attached), and so does a dry run that asks for it (the `schema-release` input), which
+  then builds `<Version>` itself and publishes nothing; a pre-release tag, CI and other dry runs do not.
+  A failed release run is finished with "Re-run failed jobs".
 
 ## Solution layout
 
@@ -225,7 +232,9 @@ Without Docker, `--filter "Category!=Postgres"` runs the rest.
   `SchemaLockTests`; a fix is a corrective plan), and a release build (`dotnet test
   -p:SchemaRelease=true`) fails while any plan is unreleased or the newest schema release is named after a
   version newer than the provider assembly's (D37), as does `dotnet pack -p:SchemaRelease=true`
-  of a provider while a step is missing from its lock (`src/SchemaReleaseGuard.targets`). Both providers list the same plans and
+  of a provider while a step is missing from its lock (`src/SchemaReleaseGuard.targets`). Every build's
+  manifest validation refuses release names that do not ascend in semantic versioning's precedence
+  (D37). Both providers list the same plans and
   steps. A step is one transaction (no statement starting or ending one); its verify raises when the
   deploy did not take effect (blank only where no cheap check exists); on SQLite the verify is one
   statement and the deploy returns no rows

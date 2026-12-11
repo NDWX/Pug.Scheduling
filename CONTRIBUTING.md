@@ -31,7 +31,9 @@ pwsh build/build.ps1 -Stage test
 ```
 
 - **Continuous integration** (`.github/workflows/ci.yml`) runs the build script's test stage on every
-  branch push, in the Release configuration, then packs that build; a pull request shows its result.
+  push to a branch of this repository, in the Release configuration, then packs that build. A pull
+  request from a branch of this repository shows the result of its branch's run; a pull request from a
+  fork gets no run, so run the gate yourself and say so in the pull request.
 - **The Postgres tests need Docker:** they start PostgreSQL in Testcontainers. Without Docker, run
   `dotnet test tests/Pug.Scheduling.Tests --filter "Category!=Postgres"` for the rest, but the full
   run is the gate.
