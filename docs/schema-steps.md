@@ -231,7 +231,9 @@ and journaled), or when the database cannot be reached.
   mode**, never through one in transaction or statement mode (PgBouncer's `pool_mode = transaction`):
   such a pooler runs the lock and the unlock on different server connections, so migrations are no
   longer serialized and the lock can stay held, stopping the next migration. When the unlock finds the
-  lock not held by its session, the migration logs an error saying so; the upgrade's own outcome stands.
+  lock not held by its session, the migration throws an `InvalidOperationException` saying so, even
+  though its steps were applied and journaled (migrating again after correcting the connection applies
+  nothing more); when the upgrade itself failed, its failure is reported, with the lock problem added.
 - On SQLite the journal is the table `schedulingSchemaJournal`. The migration takes no lock (a SQLite
   store belongs to one host) and sets the database's journal mode to WAL afterwards; an in-memory
   database cannot be in WAL mode, which is logged as a warning.

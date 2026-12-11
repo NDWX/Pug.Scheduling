@@ -670,6 +670,33 @@ public class PostgresSchemaMigrationTests : SchemaMigrationTests
 		Assert.False( await TableExistsAsync( connectionString, JournalTable ) );
 	} );
 
+	// The unlock finds the lock not held by the migration's session, as behind a pooler in transaction
+	// mode, which ran the lock and the unlock on different server connections. The test stands in for the
+	// pooler by releasing the lock on that session just before the unlock. The migration throws, saying
+	// its steps were applied, and they were: applied and journaled, so migrating again applies nothing.
+	[Fact]
+	public Task AnUnlockThatFindsTheLockNotHeldFailsTheMigration() => WithDatabaseAsync( async connectionString =>
+	{
+		SchemaManifest manifest = SchemaManifestTests.Manifest( Provider );
+		string[] expected = manifest.Steps.Select( step => step.Identity ).ToArray();
+
+		InvalidOperationException exception = Assert.Throws<InvalidOperationException>( () => PostgresMigration.MigrateSchedulingSchema(
+				connectionString, manifest, null, null,
+				lockConnection =>
+				{
+					using NpgsqlCommand command = new( "select pg_advisory_unlock( @key );", lockConnection );
+
+					command.Parameters.AddWithValue( "key", PostgresMigration.AdvisoryLockKey );
+					Assert.Equal( true, command.ExecuteScalar() );
+				} ) );
+
+		Assert.Contains( $"applied its steps ({expected.Length} of them)", exception.Message );
+		Assert.Contains( "did not hold its advisory lock", exception.Message );
+		Assert.Contains( "pooler in transaction or statement mode", exception.Message );
+		Assert.Equal( expected, await ReadJournalAsync( connectionString ) );
+		Assert.Empty( Migrate( connectionString ) );
+	} );
+
 	// Another migration holds the advisory lock past the advisory lock timeout: the migration gives up
 	// and applies nothing.
 	[Fact]

@@ -59,9 +59,12 @@ namespace Pug.Scheduling.Data.Postgres
 																	DbUpSchemaMigrationOptions? options = null ) =>
 			MigrateSchedulingSchema( connectionString, ScheduleStoreSchema.Manifest, logger, options );
 
-		// The seam the tests use to migrate with a manifest of their own.
+		// The seam the tests use to migrate with a manifest of their own. beforeUnlock, when given, runs on the
+		// lock's session just before its unlock: a test releases the lock there to stand in for a pooler that
+		// moved the session, which a test cannot reproduce without the pooler.
 		internal static IReadOnlyList<string> MigrateSchedulingSchema( string connectionString, SchemaManifest manifest, ILogger? logger,
-																	DbUpSchemaMigrationOptions? options = null )
+																	DbUpSchemaMigrationOptions? options = null,
+																	Action<NpgsqlConnection>? beforeUnlock = null )
 		{
 			options ??= new DbUpSchemaMigrationOptions();
 
@@ -179,6 +182,11 @@ namespace Pug.Scheduling.Data.Postgres
 
 			DatabaseUpgradeResult result;
 
+			// Whether this session still held the advisory lock when it released it. False only behind a pooler
+			// in transaction or statement mode, which ran the lock and the unlock on different server
+			// connections: migrations of this database were then not serialized.
+			bool lockWasHeld = true;
+
 			try
 			{
 				result = builder.Build().PerformUpgrade();
@@ -187,22 +195,13 @@ namespace Pug.Scheduling.Data.Postgres
 			{
 				try
 				{
+					beforeUnlock?.Invoke( lockConnection );
+
 					using NpgsqlCommand command = new( "select pg_advisory_unlock( @key );", lockConnection );
 
 					command.Parameters.AddWithValue( "key", AdvisoryLockKey );
 
-					// false: this session did not hold the lock. Only a pooler in transaction or statement mode
-					// explains it (it ran the lock and the unlock on different server connections). The upgrade's
-					// outcome stands, so this is logged, not thrown; the operator must fix the connection.
-					if( command.ExecuteScalar() is false )
-						logger?.LogError(
-								"The scheduling schema migration did not hold its advisory lock (key {AdvisoryLockKey}) when it " +
-								"released it: its connection probably goes through a pooler in transaction or statement mode " +
-								"(such as PgBouncer with pool_mode = transaction), which ran the lock and the unlock on different " +
-								"server connections. Migrations of this database were then not serialized, and the lock may " +
-								"still be held on a server connection, stopping the next migration. Connect the migration to " +
-								"PostgreSQL directly or through a pooler in session mode.",
-								AdvisoryLockKey );
+					lockWasHeld = command.ExecuteScalar() is not false;
 				}
 				catch( NpgsqlException )
 				{
@@ -211,13 +210,32 @@ namespace Pug.Scheduling.Data.Postgres
 				}
 			}
 
+			// Thrown only after the upgrade, never from the finally block above, so it cannot hide an exception
+			// the upgrade threw. A failed upgrade is reported first, with this as a note.
+			string lockNotHeld =
+				$"The migration did not hold its advisory lock (key {AdvisoryLockKey}) when it released it: its " +
+				"connection probably goes through a pooler in transaction or statement mode (such as PgBouncer with " +
+				"pool_mode = transaction), which ran the lock and the unlock on different server connections. Migrations " +
+				"of this database were then not serialized, and the lock may still be held on a server connection, " +
+				"stopping the next migration. Connect the migration to PostgreSQL directly or through a pooler in " +
+				"session mode.";
+
 			// DbUp names no step when it failed before the first one (reading its journal, for example).
 			if( !result.Successful )
 				throw new InvalidOperationException(
-						result.ErrorScript is null
+						( result.ErrorScript is null
 							? $"The scheduling schema migration failed: {result.Error?.Message}"
-							: $"The scheduling schema migration failed at step '{result.ErrorScript.Name}': {result.Error?.Message}",
+							: $"The scheduling schema migration failed at step '{result.ErrorScript.Name}': {result.Error?.Message}" ) +
+						( lockWasHeld ? string.Empty : " " + lockNotHeld ),
 						result.Error );
+
+			// The steps were applied and journaled, so migrating again once the connection is corrected applies
+			// nothing more.
+			if( !lockWasHeld )
+				throw new InvalidOperationException(
+						$"The scheduling schema migration applied its steps ({result.Scripts.Count()} of them), but it is " +
+						"refused as unsafe. " + lockNotHeld + " The database is migrated: migrating again after correcting " +
+						"the connection applies nothing more." );
 
 			return result.Scripts.Select( script => script.Name ).ToArray();
 		}

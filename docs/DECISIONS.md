@@ -1947,8 +1947,10 @@ write, release and apply steps: `docs/schema-steps.md`.
     a 64-bit integer) around the upgrade, because DbUp takes no lock and several hosts may start at
     once. The migration must connect directly or through a pooler in session mode: a pooler in
     transaction or statement mode runs the lock and the unlock on different server connections. The
-    unlock's answer is read, and an unlock that finds the lock not held is logged as an error naming
-    that cause, without failing the upgrade that already succeeded (review of PR #68). The journal,
+    unlock's answer is read, and an unlock that finds the lock not held throws an
+    `InvalidOperationException` naming that cause, even after an upgrade that succeeded, whose steps
+    stay applied and journaled (user decision, review of PR #68): a migration that was not serialized is
+    refused as unsafe. A failed upgrade is reported first, with the lock problem added to its message. The journal,
     `schedulingschemajournal`, is lower case (DbUp quotes the name) and lives in the connection's current
     schema, `current_schema()`, read on the lock's connection and passed to DbUp as the journal's schema
     (review of PR #68; an unqualified journal was found by DbUp's `to_regclass` through the whole
