@@ -448,6 +448,49 @@ public class SchemaManifestTests
 		Assert.Contains( "Release '0.1.0' appears more than once.", problems );
 	}
 
+	// A release named after an earlier version than the release before it is a mistyped name (issue #69).
+	[Theory]
+	[InlineData( "0.2.0", "0.1.5" )]
+	[InlineData( "0.2.0", "0.2.0-beta.1" )]
+	[InlineData( "0.10.0", "0.9.0" )]
+	public void AReleaseNamedAfterAnEarlierVersionThanTheOneBeforeItIsRefused( string first, string second )
+	{
+		string problems = Problems( () => Build( Resources( "a/x", "b/y" ),
+												new[]
+												{
+													new SchemaRelease( first, new[] { Plan( "a", Array.Empty<string>(), "x" ) } ),
+													new SchemaRelease( second, new[] { Plan( "b", Array.Empty<string>(), "y" ) } )
+												},
+												Array.Empty<SchemaPlan>() ) );
+
+		Assert.Contains( $"Release '{second}' is not a later version than the release before it, '{first}'", problems );
+	}
+
+	// Release names in semantic versioning's precedence order (semver.org, item 11), each earlier than the
+	// next: the list is compared pairwise, both ways.
+	[Fact]
+	public void ReleaseNamesCompareInSemanticVersioningPrecedence()
+	{
+		string[] ascending =
+		{
+			"0.9.0", "0.10.0", "1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2",
+			"1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "1.0.1", "1.1.0", "2.0.0"
+		};
+
+		for( int earlier = 0; earlier < ascending.Length; earlier++ )
+		{
+			Assert.Equal( 0, SchemaManifest.ComparePrecedence( ascending[ earlier ], ascending[ earlier ] ) );
+
+			for( int later = earlier + 1; later < ascending.Length; later++ )
+			{
+				Assert.True( SchemaManifest.ComparePrecedence( ascending[ earlier ], ascending[ later ] ) < 0,
+							$"{ascending[ earlier ]} is not earlier than {ascending[ later ]}." );
+				Assert.True( SchemaManifest.ComparePrecedence( ascending[ later ], ascending[ earlier ] ) > 0,
+							$"{ascending[ later ]} is not later than {ascending[ earlier ]}." );
+			}
+		}
+	}
+
 	[Fact]
 	public void AReleaseWithoutPlansIsRefused()
 	{

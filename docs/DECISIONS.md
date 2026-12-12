@@ -1985,7 +1985,7 @@ write, release and apply steps: `docs/schema-steps.md`.
   holds released steps only. It is run with `psql -v ON_ERROR_STOP=1` or the
   `sqlite3` shell with `.bail on`, never through `ExecuteNonQuery`; such a database is migrated by hand
   for its whole life. Attaching the files to GitHub releases is left to the continuous integration and
-  NuGet work.
+  NuGet work (done in #69: each release attaches them, D37).
 - **The start-up check is opt-in (user decisions, revising sub-phase D).** It compares the release
   that the provider package needs (the last of its manifest's releases) with the release the database
   records, and fails the host's start when the database is behind, ahead or cannot be read. Ahead fails
@@ -2024,6 +2024,115 @@ write, release and apply steps: `docs/schema-steps.md`.
   deployment order for such a change is: stop every old host, migrate, start the new hosts. With the
   start-up check enabled, every schema release needs that order, an additive change included: once the
   database is migrated it is ahead of the old hosts, which then do not restart.
+
+## D37 — Versioning and the release pipeline (#69)
+
+Before the first release (0.1.0), the packages get one source of metadata, a version scheme for 0.x and
+for 1.0, continuous integration and a release pipeline. How to release: `RELEASING.md`.
+
+- **Before 1.0: one version (user decision).** Every package ships at one shared 0.x version, `<Version>`
+  in the root `Directory.Build.props`, which also holds the metadata every package shares (authors,
+  repository, licence, the root `README.md` as each package's readme, symbol packages and Source Link).
+  Version 0.x promises no compatibility and the contracts still change with most issues, so separate
+  version lines would only add bookkeeping.
+- **Exact versions between the packages (user decision).** Each package depends on the other
+  Pug.Scheduling packages at exactly its own version (`[0.1.0]`), so a host cannot restore packages of
+  two 0.x releases side by side: a mismatch fails at package restore instead of at run time. `dotnet pack`
+  writes a minimum version (`>=`) for a project reference, so the root `Directory.Build.targets` rewrites
+  the versions NuGet's pack targets collect and fails the pack if that rewrite stops applying (it relies
+  on NuGet's internal target and item names).
+- **From 1.0: three version lines sharing the major version (user decision).**
+  - **Contracts:** `Common`, `Models`, `ExecutionCoordinator.Models`, `Worker.Models`, `Abstractions`,
+    `ExecutionCoordinator.Abstractions`, `Worker.Abstractions`, `JobHandler.Abstractions`,
+    `WebApi.Common`, `WebApi.Models` and `ExecutionCoordinator.WebApi.Models`, versioned independently
+    under strict semantic versioning.
+  - **Server:** `Pug.Scheduling`, `Services`, `DependencyInjection`, `WebApi`, `Data.Abstractions`,
+    `Data.Dapper`, `Data.Schema`, `Data.Postgres`, `Data.SQLite`, both DbUp adapters and
+    `Data.Dapper.SchemaValidation`, moving together as one version, after which a schema release is
+    named. `Data.Abstractions` belongs here despite its name: `IDataSession` gains members with most
+    features, and a provider built against an earlier `IDataSession`, loaded beside a later
+    `Pug.Scheduling`, fails to load at run time. The server line's packages therefore keep exact versions
+    between them, and depend on the contracts at a minimum version, which lets the contracts move on
+    their own.
+  - **Worker and client:** `Worker`, `Worker.DependencyInjection`, `Worker.WebApi`, `Client` and
+    `ExecutionCoordinator.Client`, which depend only on the contracts, so a remote worker host need not
+    upgrade when the server line ships a fix.
+- **The contracts' rule within a major version (user decision).** Most contract interfaces are
+  implemented in two lines (`IScheduler` and `ISchedulingAdministration` by the facades and by the
+  clients, `IExecutionCoordinator` by `ExecutionCoordinator` and `ExecutionCoordinatorClient`), and hosts
+  implement `IScheduledJobHandler`. Within a major version, new types, new optional model properties and
+  new constants may be added; an existing interface never gains a member (a new capability is a new
+  interface, or waits for the next major version); and the coordinator's routes keep accepting the
+  requests of every earlier worker and client release of the major version, so request fields are only
+  ever added as optional. From 1.0, .NET package validation (`EnablePackageValidation`, with the line's
+  last release as its baseline) enforces this at pack time. The split, its props files and tag prefixes,
+  the contracts' references relaxed to a minimum version and the validation baselines are made at 1.0,
+  in an issue of their own.
+- **Tag per product (user decision; the pattern of Pug.Sal and Pug.Sqetch).** During 0.x the tag
+  `scheduling-v<X.Y.Z>` releases every package at `X.Y.Z`, and `scheduling-pre-v<X.Y.Z>` makes the
+  pre-release `X.Y.Z-pre.<UTC stamp>`; the tag's `X.Y.Z` must equal `<Version>`. A manual run of the
+  release workflow is a dry run that tests and packs `<Version>-dev.<stamp>` (or `<Version>` itself when
+  asked to build as a release, below) and publishes nothing. From
+  1.0 each line gets a prefix of its own (`scheduling_contracts-v`, `scheduling_server-v`,
+  `scheduling_worker-v`, the underscore keeping the `scheduling-*` patterns from matching them), with
+  each line's version in a props file of its own.
+- **Tags on `main` (user decision).** Release and pre-release tags go on `main`, after `develop` is merged
+  into it; the release workflow's first job fails for a tagged commit that is not on `origin/main`. It
+  also fails, before anything is built, for a tag whose version differs from `<Version>`, while the
+  publishing variable `NUGET_USER` is unset, for a release version already on nuget.org from another
+  commit (a moved tag), for a pre-release of an `X.Y.Z` already released, for a pre-release tag whose
+  commit already has a pre-release of `X.Y.Z` on nuget.org (read from the probe package's nuspec), and for
+  a tag whose GitHub release is already published (review of PR #70). A pre-release tag may be moved
+  while its GitHub release is a draft, and is refused once that release is published (user decision): the
+  run would otherwise push packages to nuget.org, which cannot be undone, and fail only at the release.
+  A failed run is finished with "Re-run failed jobs"; "Re-run all jobs" decides the version and builds
+  again, which the pre-release check above refuses and which, for a release tag, would mix two builds of
+  one commit (documented in `RELEASING.md`, not refused, since a version on nuget.org from the same commit
+  is also what a legitimate re-run of failed jobs leaves).
+- **Built once, the stronger guarantee (user decision).** A release publishes the packages its own tested
+  build packed, never a rebuild (borrowed from Pug.Application.Security), and those packages hold the very
+  assemblies the tests ran: `build/build.ps1`'s test stage builds at the full version being packed, and
+  its pack stage packs that build with `dotnet pack --no-build`. The test stage records the version, the
+  release-build switch and the commit it built in `artifacts/build.json` once the tests pass; the pack
+  stage fails before packing when its arguments or the commit differ from the record, and after packing
+  unless every packed assembly carries the recorded version and commit in its informational version. Test
+  and pack run in one job (`.github/workflows/build.yml`, a reusable workflow that `ci.yml` and
+  `release.yml` both call, so continuous integration and releases run one procedure), and the publishing
+  jobs download its artifact. Every step lives in `build/build.ps1`, so each one runs locally too.
+  Uncommitted changes in the working tree fail the test stage on GitHub Actions and only warn locally,
+  recorded in the build record, so a change can still be tried before it is committed (review of PR #70).
+- **Previews from `develop` (user decision).** Every push to `develop` publishes its packages to GitHub
+  Packages as `<Version>-preview.<run number>`, so a consuming application can try a change before it is
+  released; other branches build `<Version>-dev.<stamp>`. A preview of an `X.Y.Z` already released on
+  nuget.org is not pushed (it would sort before the release), with a warning to bump `<Version>`.
+- **Publishing.** nuget.org through trusted publishing (`NuGet/login`, the `NUGET_USER` repository
+  variable), in a `release` GitHub environment; then a draft GitHub release holding the packages, the SQL
+  files of a release and `SHA256SUMS`, which the owner publishes by hand. A trusted publishing policy
+  matches the repository, the workflow file and the environment, not the ref, and an environment that a
+  job creates on first use has no protection, so the environment's protection is the gate (review of
+  PR #70): it is created, before the first tag, with required reviewers and a deployment rule admitting
+  only tags matching `scheduling-v*` and `scheduling-pre-v*`, and a tag ruleset restricting those tags
+  to the owner is recommended (`RELEASING.md`, One-time setup). The push stage takes only `X.Y.Z` and
+  `X.Y.Z-pre.<stamp>` on nuget.org and fails there for a pre-release of a released `X.Y.Z`, rather than
+  skipping it as it does for the previews on GitHub Packages, so a draft never claims packages that were
+  not pushed; the release stage checks that `dist/` holds packages at the version the tag builds.
+  The `pug-scheduling` Claude Code plugin is versioned with the packages: `build/build.ps1` fails when
+  its `plugin.json` version differs from `<Version>`.
+- **The schema in a release.** A release tag builds, tests and packs with `-p:SchemaRelease=true`: the
+  tests refuse unreleased plans (D36), the provider packs refuse a step missing from their lock (D36), and
+  a new test refuses a newest schema release named after a version newer than the packages' `X.Y.Z`, which
+  catches a mistyped release name (compared numerically, ignoring pre-release labels; the comparison is
+  unit-tested on every run, the assertion runs in the release build only and reads each provider
+  assembly's informational version). The release then attaches, per provider, the file for a new database
+  (`Render( null )`) and one upgrade file from each earlier schema release (`Render( release )`), written
+  by `build/Pug.Scheduling.SchemaFiles`, a console project in the solution that is never packed, from the
+  tested build. A pre-release tag and a dry run build without the switch: unreleased plans are allowed in
+  a pre-release, which ships no SQL file. A dry run can opt in (the workflow's `schema-release` input), so
+  a release commit merged into `main` can be checked before it is tagged; it then builds `<Version>`
+  itself, as the tag will, so that a pack warning only a stable version raises (NU5104) shows before the
+  tag (review of PR #70). Schema release names must ascend in semantic versioning's precedence, which the
+  manifest's validation checks in every build (review of PR #70): a release named `0.1.5` after `0.2.0`
+  is a mistyped name that the version guard alone would let through.
 
 ## Verification conventions
 
@@ -2103,6 +2212,13 @@ Docker run `--filter "Category!=Postgres"`. The HTTP/API suites stay on SQLite.
   the DbUp adapters (`MigrateSchedulingSchema`), the file for database administrators (`Render`), and
   the opt-in start-up check (`Pug.Scheduling.Data.Dapper.SchemaValidation`) (D36) — **implemented,
   awaiting review**.
+- **Versioning and the release pipeline (#69)** — one source of package metadata with one 0.x version
+  and exact versions between the packages (sub-phase A); the build script and continuous integration
+  with previews from `develop` to GitHub Packages (sub-phase B); the release workflow on
+  `scheduling-v` / `scheduling-pre-v` tags on `main`, the tested build packed once, nuget.org through
+  trusted publishing, a draft GitHub release with the SQL files for database administrators, the schema
+  release version guard, and `RELEASING.md` (sub-phase C) (D37) — **implemented, awaiting review**. Next:
+  the first release (0.1.0), whose release commit follows `RELEASING.md`.
 - **Phase 1 COMPLETE.** Carry-over: webhook dispatch (D14, superseded by D19: a webhook is now a
   handler) still deferred.
 - **Phase 2** `Pug.ReportConfigurations` (sub-phases 2a–2e, same shape as this repo).

@@ -24,6 +24,16 @@ dotnet build Pug.Scheduling.slnx -warnaserror -m:1
 dotnet test tests/Pug.Scheduling.Tests
 ```
 
+or, in one command, as continuous integration runs it (PowerShell 7):
+
+```sh
+pwsh build/build.ps1 -Stage test
+```
+
+- **Continuous integration** (`.github/workflows/ci.yml`) runs the build script's test stage on every
+  push to a branch of this repository, in the Release configuration, then packs that build. A pull
+  request from a branch of this repository shows the result of its branch's run; a pull request from a
+  fork gets no run, so run the gate yourself and say so in the pull request.
 - **The Postgres tests need Docker:** they start PostgreSQL in Testcontainers. Without Docker, run
   `dotnet test tests/Pug.Scheduling.Tests --filter "Category!=Postgres"` for the rest, but the full
   run is the gate.
@@ -51,6 +61,13 @@ them, so before changing anything that touches the database:
 - **Releasing** a package version that changes the schema starts with a release commit, which moves
   the unreleased plans into a release named after the version and appends their lines to each
   provider's `Schema/schema.lock` (see [Releasing](docs/schema-steps.md#releasing)).
+
+## Releasing
+
+Versions, tags, the release workflow, the preview packages and the one-time setup are described in
+[`RELEASING.md`](RELEASING.md). Every package shares one version, `<Version>` in the root
+`Directory.Build.props`; bump the `pug-scheduling` plugin's `version` in
+`claude/pug-scheduling/.claude-plugin/plugin.json` in the same commit, or the build script fails.
 
 ## Writing
 

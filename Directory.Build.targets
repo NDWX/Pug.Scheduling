@@ -1,0 +1,63 @@
+<Project>
+
+	<!-- Exact-version dependencies between Pug.Scheduling's own packages (issue #69).
+
+	     While every package ships at one shared 0.x version, a package depends on the other
+	     Pug.Scheduling packages at exactly that version (version="[0.1.0]" in the nuspec), so a host
+	     cannot restore packages of two different 0.x releases side by side: a mismatch fails at package
+	     restore instead of at run time. By default `dotnet pack` turns a ProjectReference into a minimum
+	     version dependency (version="0.1.0", which means 0.1.0 or later).
+
+	     How it works: NuGet's pack targets (NuGet.Build.Tasks.Pack.targets in the SDK) run the target
+	     _GetProjectReferenceVersions, which asks every referenced project for its PackageVersion and
+	     collects the answers as _ProjectReferencesWithVersions items, one per referenced project, with
+	     the version in their ProjectVersion metadata. The PackTask then parses that metadata as a NuGet
+	     version range, not as a single version, and writes the range into the nuspec. The target below
+	     runs right after _GetProjectReferenceVersions and wraps each version in brackets, which makes it
+	     the exact range. Because the referenced project answers with its own PackageVersion, a version
+	     passed on the command line (-p:Version=0.1.0-preview.7) gives [0.1.0-preview.7].
+
+	     What would break it: _GetProjectReferenceVersions, the _ProjectReferencesWithVersions item or its
+	     ProjectVersion metadata are NuGet's internal names, not a documented extension point, and a future
+	     SDK may rename them. A renamed target would make the rewrite below silently never run, so the
+	     check after it (CheckExactProjectReferenceVersions) fails the pack whenever a packed project has
+	     project references but no exact version for one of them. A NuGet that stopped reading the
+	     metadata as a range would reject "[0.1.0]" as a version and fail the pack loudly as well.
+
+	     At 1.0 the contracts' version line moves on its own, and references to the contract packages go
+	     back to a minimum version. Restricting this rewrite to the server line's packages then takes one
+	     more condition on the items below (for example, that the referenced project's path, the item's
+	     Identity, is not one of the contract projects), with the same change to the check. -->
+	<Target Name="PinProjectReferenceVersions"
+	        AfterTargets="_GetProjectReferenceVersions"
+	        Condition="'$(IsPackable)' != 'false'">
+		<ItemGroup>
+			<!-- Only references to projects of this repository (the item's Identity is the referenced
+			     project's full path; compared ignoring case for Windows), and only a version that is not
+			     already a range. The condition is evaluated once per referenced project. -->
+			<_ProjectReferencesWithVersions Condition="$([System.String]::Copy('%(Identity)').StartsWith('$(MSBuildThisFileDirectory)', StringComparison.OrdinalIgnoreCase)) And '%(ProjectVersion)' != '' And !$([System.String]::Copy('%(ProjectVersion)').StartsWith('['))">
+				<ProjectVersion>[%(ProjectVersion)]</ProjectVersion>
+			</_ProjectReferencesWithVersions>
+		</ItemGroup>
+	</Target>
+
+	<!-- The check described above. GenerateNuspec's own dependencies run _GetProjectReferenceVersions
+	     (and the rewrite after it) before any target that runs before GenerateNuspec, so the items are
+	     complete here. It applies only where NuGet itself generates the nuspec (no NuspecFile), as
+	     GenerateNuspec does. -->
+	<Target Name="CheckExactProjectReferenceVersions"
+	        BeforeTargets="GenerateNuspec"
+	        Condition="'$(IsPackable)' != 'false' And '$(NuspecFile)' == '' And '@(ProjectReference)' != ''">
+		<ItemGroup>
+			<!-- A reference to a project of this repository whose version is still not a range. -->
+			<_ReferenceWithoutExactVersion Include="@(_ProjectReferencesWithVersions)"
+			                               Condition="$([System.String]::Copy('%(Identity)').StartsWith('$(MSBuildThisFileDirectory)', StringComparison.OrdinalIgnoreCase)) And !$([System.String]::Copy('%(ProjectVersion)').StartsWith('['))" />
+		</ItemGroup>
+
+		<Error Condition="'@(_ProjectReferencesWithVersions)' == ''"
+		       Text="$(MSBuildProjectName) has project references, but NuGet's pack targets reported no versions for them (the _ProjectReferencesWithVersions items after the _GetProjectReferenceVersions target). The SDK's pack targets have probably changed; Directory.Build.targets must be updated so that the package depends on the other Pug.Scheduling packages at their exact version." />
+		<Error Condition="'@(_ReferenceWithoutExactVersion)' != ''"
+		       Text="$(MSBuildProjectName) would depend on @(_ReferenceWithoutExactVersion->'%(Filename)', ', ') at a minimum version instead of the exact version: the PinProjectReferenceVersions target in Directory.Build.targets did not run or did not apply." />
+	</Target>
+
+</Project>
