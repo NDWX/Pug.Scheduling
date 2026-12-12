@@ -2,7 +2,7 @@
 
 ## SQLite writes are not atomic (found 2026-10-09, from Pug.Sal phase 2)
 
-**RESOLVED for Pug.Scheduling in #10, sub-phase A** (2026-11-14), with the Pug.Sal pattern described
+**RESOLVED for Pug.Schedula in #10, sub-phase A** (2026-11-14), with the Pug.Sal pattern described
 below: the SQLite session now enlists itself, so units of work are atomic and write units hold the
 write lock. See `DECISIONS.md` D24. The enlistment code now exists in both repos; moving it to a
 shared package is tracked in #13. The original report follows unchanged.

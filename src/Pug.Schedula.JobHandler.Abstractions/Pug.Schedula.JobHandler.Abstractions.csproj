@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFrameworks>net6.0;net8.0;net10.0</TargetFrameworks>
+		<Title>Pug.Schedula.JobHandler.Abstractions</Title>
+		<Description>Job handler contracts for the Pug.Schedula job scheduling framework: handlers, handler factories and the factory registry.</Description>
+		<PackageTags>Pug Scheduling Framework</PackageTags>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="../Pug.Schedula.ExecutionCoordinator.Models/Pug.Schedula.ExecutionCoordinator.Models.csproj" />
+	</ItemGroup>
+
+</Project>

@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFrameworks>net10.0</TargetFrameworks>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+		<Title>Pug.Schedula.Data.Dapper.SchemaValidation</Title>
+		<Description>Opt-in start-up check for hosts of a Pug.Schedula Dapper schedule store (Postgres or SQLite): the host does not start while the database is not at the schema release its provider package needs.</Description>
+		<PackageTags>Pug Scheduling Framework Dapper Data Schema Validation</PackageTags>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<InternalsVisibleTo Include="Pug.Schedula.Tests" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="../Pug.Schedula.Data.Dapper/Pug.Schedula.Data.Dapper.csproj" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.0" />
+		<PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.0" />
+		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
+	</ItemGroup>
+
+</Project>

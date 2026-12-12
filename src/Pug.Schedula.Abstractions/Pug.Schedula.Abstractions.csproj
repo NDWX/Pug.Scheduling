@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFrameworks>net6.0;net8.0;net10.0</TargetFrameworks>
+		<Title>Pug.Schedula.Abstractions</Title>
+		<Description>Abstractions for the Pug.Schedula job scheduling framework: schedule management, domain administration, retention and their options.</Description>
+		<PackageTags>Pug Scheduling Framework</PackageTags>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="../Pug.Schedula.Models/Pug.Schedula.Models.csproj" />
+		<ProjectReference Include="../Pug.Schedula.Common/Pug.Schedula.Common.csproj" />
+	</ItemGroup>
+
+</Project>

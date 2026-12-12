@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFrameworks>net10.0</TargetFrameworks>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Title>Pug.Schedula</Title>
+		<Description>Tenant-aware, database-backed job scheduling: schedule management facade and execution coordinator.</Description>
+		<PackageTags>Pug Scheduling Framework</PackageTags>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<InternalsVisibleTo Include="Pug.Schedula.Tests" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="../Pug.Schedula.Abstractions/Pug.Schedula.Abstractions.csproj" />
+		<ProjectReference Include="../Pug.Schedula.ExecutionCoordinator.Abstractions/Pug.Schedula.ExecutionCoordinator.Abstractions.csproj" />
+		<ProjectReference Include="../Pug.Schedula.Data.Abstractions/Pug.Schedula.Data.Abstractions.csproj" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<PackageReference Include="Cronos" Version="0.11.0" />
+		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
+		<PackageReference Include="Pug.Application.Data.Extensions" Version="1.0.0" />
+		<PackageReference Include="Pug.Application.Security.Abstractions" Version="3.1.0" />
+	</ItemGroup>
+
+</Project>

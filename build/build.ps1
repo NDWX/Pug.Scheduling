@@ -1,19 +1,19 @@
 #!/usr/bin/env pwsh
-# The one entry point for testing, packing and releasing the Pug.Scheduling packages. The GitHub
+# The one entry point for testing, packing and releasing the Pug.Schedula packages. The GitHub
 # workflows call nothing else, and the same commands work on a developer's machine (RELEASING.md).
 # Adapted from Pug.Sal's build/build.ps1: every package shares one version, the <Version> of the root
 # Directory.Build.props.
 #
-#   build.ps1 -Stage identify     [-Ref refs/tags/scheduling-v0.1.0] [-SchemaRelease]
+#   build.ps1 -Stage identify     [-Ref refs/tags/schedula-v0.1.0] [-SchemaRelease]
 #   build.ps1 -Stage test         [-Version 0.1.0 | -PreviewSuffix preview.<run>] [-SchemaRelease]
 #   build.ps1 -Stage pack         [-Version 0.1.0 | -PreviewSuffix preview.<run>] [-SchemaRelease]
 #   build.ps1 -Stage schema-files
 #   build.ps1 -Stage checksums
 #   build.ps1 -Stage push         [-Source <feed>] [-DryRun]                       (NUGET_API_KEY in the environment)
-#   build.ps1 -Stage release      -Tag scheduling-v0.1.0 -Version 0.1.0 [-Prerelease] [-DryRun]   (GH_TOKEN in the environment)
+#   build.ps1 -Stage release      -Tag schedula-v0.1.0 -Version 0.1.0 [-Prerelease] [-DryRun]   (GH_TOKEN in the environment)
 #
 # identify decides what a git ref builds and writes it to the workflow's outputs (GITHUB_OUTPUT): the
-# tag scheduling-v<X.Y.Z> releases X.Y.Z, the tag scheduling-pre-v<X.Y.Z> the pre-release
+# tag schedula-v<X.Y.Z> releases X.Y.Z, the tag schedula-pre-v<X.Y.Z> the pre-release
 # X.Y.Z-pre.<UTC stamp>, and any other ref (a dry run, a local run) builds <Version>-dev.<UTC stamp> and
 # releases nothing. A tag's X.Y.Z must equal <Version>, its commit must be on the main branch of the
 # remote 'origin', and its GitHub release must not be published yet. Only a release tag builds with
@@ -40,7 +40,7 @@
 # carries that version and commit, which a rebuild after the tests would have changed.
 #
 # The schema-files stage writes, into dist/, the SQL files for database administrators of a release
-# build (docs/schema-steps.md, "Applying the schema"), through build/Pug.Scheduling.SchemaFiles as the
+# build (docs/schema-steps.md, "Applying the schema"), through build/Pug.Schedula.SchemaFiles as the
 # test stage built it. Run it after pack, which empties dist/ first.
 #
 # The checksums stage writes dist/SHA256SUMS, covering every other file in dist/.
@@ -98,7 +98,7 @@ param(
 
 	# identify and push stages: the package whose nuget.org versions tell whether an X.Y.Z is already
 	# released; every package shares the version, so one stands for all of them
-	[string] $ProbePackage = 'Pug.Scheduling',
+	[string] $ProbePackage = 'Pug.Schedula',
 
 	# push and release stages: print the commands instead of running them
 	[switch] $DryRun,
@@ -110,16 +110,16 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $script:RepoRoot = ( Resolve-Path ( Join-Path $PSScriptRoot '..' ) ).Path
-$script:Solution = Join-Path $script:RepoRoot 'Pug.Scheduling.slnx'
-$script:TestProject = Join-Path $script:RepoRoot 'tests/Pug.Scheduling.Tests'
-$script:SchemaFilesProject = Join-Path $script:RepoRoot 'build/Pug.Scheduling.SchemaFiles'
+$script:Solution = Join-Path $script:RepoRoot 'Pug.Schedula.slnx'
+$script:TestProject = Join-Path $script:RepoRoot 'tests/Pug.Schedula.Tests'
+$script:SchemaFilesProject = Join-Path $script:RepoRoot 'build/Pug.Schedula.SchemaFiles'
 $script:Props = Join-Path $script:RepoRoot 'Directory.Build.props'
-$script:PluginManifest = Join-Path $script:RepoRoot 'claude/pug-scheduling/.claude-plugin/plugin.json'
+$script:PluginManifest = Join-Path $script:RepoRoot 'claude/pug-schedula/.claude-plugin/plugin.json'
 $script:NuGetOrg = 'https://api.nuget.org/v3/index.json'
 
-# scheduling-v1.2.3 is a release; scheduling-pre-v1.2.3 a pre-release. At 1.0 each version line gets a
-# prefix of its own (scheduling_server-v and so on), which the underscore keeps out of these patterns.
-$script:TagPattern = '^scheduling(?<pre>-pre)?-v(?<version>\d+\.\d+\.\d+)$'
+# schedula-v1.2.3 is a release; schedula-pre-v1.2.3 a pre-release. At 1.0 each version line gets a
+# prefix of its own (schedula_server-v and so on), which the underscore keeps out of these patterns.
+$script:TagPattern = '^schedula(?<pre>-pre)?-v(?<version>\d+\.\d+\.\d+)$'
 
 # The variables a tag build needs in order to publish: the nuget.org profile that trusted publishing logs
 # in as. identify fails on any tag, release or pre-release, while one is missing, before anything is built.
@@ -203,8 +203,8 @@ function Get-ProjectVersion
 	return $version[0].InnerText.Trim()
 }
 
-# The pug-scheduling Claude Code plugin is versioned with the packages: every <Version> bump bumps
-# claude/pug-scheduling/.claude-plugin/plugin.json in the same commit (RELEASING.md).
+# The pug-schedula Claude Code plugin is versioned with the packages: every <Version> bump bumps
+# claude/pug-schedula/.claude-plugin/plugin.json in the same commit (RELEASING.md).
 function Assert-PluginVersion
 {
 	$pluginVersion = ( Get-Content -Raw $script:PluginManifest | ConvertFrom-Json ).version
@@ -320,7 +320,7 @@ function Resolve-BuildIdentity
 
 	if( -not $match.Success )
 	{
-		throw "tag '$tag' is not scheduling-v<X.Y.Z> or scheduling-pre-v<X.Y.Z>"
+		throw "tag '$tag' is not schedula-v<X.Y.Z> or schedula-pre-v<X.Y.Z>"
 	}
 
 	$baseVersion = $match.Groups['version'].Value
@@ -413,7 +413,7 @@ function Get-PublishedVersions
 }
 
 # A release (not pre-release) version may be on nuget.org already only from this same commit, as when a
-# release is re-run. The push skips duplicates, so a scheduling-v tag moved to another commit would
+# release is re-run. The push skips duplicates, so a schedula-v tag moved to another commit would
 # otherwise draft a GitHub release of new binaries while nuget.org keeps the old ones. Every project under
 # src is packable under its project name, and its nuspec records the commit it was packed from.
 function Assert-VersionUnpublished
@@ -453,7 +453,7 @@ function Assert-VersionUnpublished
 #   nuget job pushed would publish a second pre-release of the same commit, beside what the first push
 #   left, which may be a partial set; "Re-run failed jobs" keeps the first run's stamp and packages.
 #   Moving the tag to the same commit is refused for the same reason. The push sends the packages in name
-#   order, so the probe package, Pug.Scheduling, whose file name sorts first, is on nuget.org whenever any
+#   order, so the probe package, Pug.Schedula, whose file name sorts first, is on nuget.org whenever any
 #   package of a pre-release is; its nuspec records the commit it was packed from.
 function Assert-PreReleaseAllowed
 {
@@ -751,7 +751,7 @@ function Publish-GitHubRelease
 
 	if( $Tag -notmatch $script:TagPattern )
 	{
-		throw "'$Tag' is not scheduling-v<X.Y.Z> or scheduling-pre-v<X.Y.Z>"
+		throw "'$Tag' is not schedula-v<X.Y.Z> or schedula-pre-v<X.Y.Z>"
 	}
 
 	if( -not $Version )
@@ -808,12 +808,12 @@ function Publish-GitHubRelease
 		throw "$dist holds SQL files for database administrators, which a pre-release does not attach: $( $sql.Name -join ', ' )"
 	}
 
-	$title = "Pug.Scheduling $Version"
+	$title = "Pug.Schedula $Version"
 	$notes = "$title. The packages are published to nuget.org; verify these copies against SHA256SUMS."
 
 	if( $sql )
 	{
-		$notes += ' The pug-scheduling-<provider>-*.sql files apply the schedule store''s schema by hand, for a database that no migration tool manages: the file named after this version creates it in a new database, and each <release>-to-' + $Version + ' file upgrades a database at that schema release (docs/schema-steps.md, "Applying the schema").'
+		$notes += ' The pug-schedula-<provider>-*.sql files apply the schedule store''s schema by hand, for a database that no migration tool manages: the file named after this version creates it in a new database, and each <release>-to-' + $Version + ' file upgrades a database at that schema release (docs/schema-steps.md, "Applying the schema").'
 	}
 
 	$paths = @( $files | ForEach-Object FullName )
@@ -924,7 +924,7 @@ switch( $Stage )
 	}
 
 	# Every packable project at the tested build's version, with symbol packages (Directory.Build.props
-	# sets IncludeSymbols), from the test stage's build output (--no-build). The other Pug.Scheduling
+	# sets IncludeSymbols), from the test stage's build output (--no-build). The other Pug.Schedula
 	# packages become exact-version dependencies (Directory.Build.targets), so the version passed here is
 	# also the version every dependency names. With -SchemaRelease the provider packages refuse unreleased
 	# schema steps (src/SchemaReleaseGuard.targets), which runs at pack time, build or not.
@@ -964,7 +964,7 @@ switch( $Stage )
 		Assert-PackedAssemblies -Expected $packVersion -Commit $record.commit
 	}
 
-	# The SQL files for database administrators, from the tested build of build/Pug.Scheduling.SchemaFiles
+	# The SQL files for database administrators, from the tested build of build/Pug.Schedula.SchemaFiles
 	# (--no-build), named after the tested version. Only a release build makes them: its tests have refused
 	# unreleased plans and a schema release newer than the version.
 	'schema-files'

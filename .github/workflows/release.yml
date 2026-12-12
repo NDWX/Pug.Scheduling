@@ -1,9 +1,9 @@
 name: Release
 
-# scheduling-v<X.Y.Z>      release X.Y.Z: built as a release (-SchemaRelease), packages pushed to
+# schedula-v<X.Y.Z>      release X.Y.Z: built as a release (-SchemaRelease), packages pushed to
 #                          nuget.org, then a draft GitHub release with the packages and the SQL files
 #                          for database administrators
-# scheduling-pre-v<X.Y.Z>  pre-release X.Y.Z-pre.<UTC stamp>: the same, without -SchemaRelease and the
+# schedula-pre-v<X.Y.Z>  pre-release X.Y.Z-pre.<UTC stamp>: the same, without -SchemaRelease and the
 #                          SQL files, the draft marked pre-release
 # workflow_dispatch        dry run: tests and packs <Version>-dev.<stamp>, keeps the packages as a
 #                          workflow artifact, publishes nothing (even when dispatched from a tag); with
@@ -16,8 +16,8 @@ name: Release
 on:
   push:
     tags:
-      - 'scheduling-v*'
-      - 'scheduling-pre-v*'
+      - 'schedula-v*'
+      - 'schedula-pre-v*'
   workflow_dispatch:
     inputs:
       schema-release:

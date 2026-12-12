@@ -1,0 +1,75 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- Matches the net10.0-only production projects this test project references. -->
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="10.0.1">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="Dapper" Version="2.1.79" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.0" />
+    <!-- Override Microsoft.Data.Sqlite's transitive SQLitePCLRaw (2.1.11, flagged by GHSA-2m69-gcr7-jv3q)
+         with the patched 3.x native bundle. -->
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.3" />
+    <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="10.0.0" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.7.0" />
+    <PackageReference Include="Moq" Version="4.20.72" />
+    <PackageReference Include="Npgsql" Version="10.0.3" />
+    <PackageReference Include="Testcontainers.PostgreSql" Version="4.16.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The providers' schema locks, checked by SchemaLockTests. Embedded in the test assembly, so the
+         tests read the lock they were built with wherever and however they run (dotnet test, an IDE). -->
+    <EmbeddedResource Include="../../src/Pug.Schedula.Data.Postgres/Schema/schema.lock"
+                      Link="SchemaLocks/Postgres.schema.lock" LogicalName="SchemaLocks/Postgres.schema.lock" />
+    <EmbeddedResource Include="../../src/Pug.Schedula.Data.SQLite/Schema/schema.lock"
+                      Link="SchemaLocks/SQLite.schema.lock" LogicalName="SchemaLocks/SQLite.schema.lock" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- dotnet test -p:SchemaRelease=true (a release build) turns on SchemaReleaseTests, which fail while
+         any schema plan is unreleased; without the property they are skipped. -->
+    <AssemblyMetadata Include="SchemaRelease" Value="$(SchemaRelease)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Pug.Schedula/Pug.Schedula.csproj" />
+    <ProjectReference Include="../../src/Pug.Schedula.Data.Postgres/Pug.Schedula.Data.Postgres.csproj" />
+    <ProjectReference Include="../../src/Pug.Schedula.Data.SQLite/Pug.Schedula.Data.SQLite.csproj" />
+    <!-- Every test database is migrated through the DbUp adapters (DbUpSchemaMigration), which bring DbUp. -->
+    <ProjectReference Include="../../src/Pug.Schedula.Data.Postgres.DbUp/Pug.Schedula.Data.Postgres.DbUp.csproj" />
+    <ProjectReference Include="../../src/Pug.Schedula.Data.SQLite.DbUp/Pug.Schedula.Data.SQLite.DbUp.csproj" />
+    <ProjectReference Include="../../src/Pug.Schedula.DependencyInjection/Pug.Schedula.DependencyInjection.csproj" />
+    <ProjectReference Include="../../src/Pug.Schedula.Data.Dapper.SchemaValidation/Pug.Schedula.Data.Dapper.SchemaValidation.csproj" />
+    <ProjectReference Include="../../src/Pug.Schedula.Client/Pug.Schedula.Client.csproj" />
+    <ProjectReference Include="../../src/Pug.Schedula.ExecutionCoordinator.Client/Pug.Schedula.ExecutionCoordinator.Client.csproj" />
+    <ProjectReference Include="../../src/Pug.Schedula.WebApi/Pug.Schedula.WebApi.csproj" />
+    <ProjectReference Include="../../src/Pug.Schedula.Worker/Pug.Schedula.Worker.csproj" />
+    <ProjectReference Include="../../src/Pug.Schedula.Worker.DependencyInjection/Pug.Schedula.Worker.DependencyInjection.csproj" />
+    <ProjectReference Include="../../src/Pug.Schedula.JobHandler.Abstractions/Pug.Schedula.JobHandler.Abstractions.csproj" />
+    <ProjectReference Include="../../src/Pug.Schedula.Worker.WebApi/Pug.Schedula.Worker.WebApi.csproj" />
+  </ItemGroup>
+
+</Project>

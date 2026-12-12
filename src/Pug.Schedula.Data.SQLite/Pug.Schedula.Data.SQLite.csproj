@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFrameworks>net10.0</TargetFrameworks>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+		<Title>Pug.Schedula.Data.SQLite</Title>
+		<Description>SQLite schedule store for the Pug.Schedula job scheduling framework.</Description>
+		<PackageTags>Pug Scheduling Framework SQLite Data</PackageTags>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<InternalsVisibleTo Include="Pug.Schedula.Tests" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="../Pug.Schedula.Data.Dapper/Pug.Schedula.Data.Dapper.csproj" />
+		<ProjectReference Include="../Pug.Schedula.Data.Schema/Pug.Schedula.Data.Schema.csproj" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<!-- SqliteConnection / SqliteTransaction for the session's enlistment; the host supplies the provider
+		     factory and the native bundle. -->
+		<PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.0" />
+		<PackageReference Include="Pug.Application.Data" Version="1.4.1" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<!-- Each schema step's SQL, listed and ordered by ScheduleStoreSchema. The logical name is
+		     Schema/<plan>/<file> with forward slashes on every operating system (RecursiveDir holds the
+		     OS's separator), and WithCulture="false" keeps the build from reading a ".xx" segment of a
+		     file name as a culture. -->
+		<EmbeddedResource Include="Schema/**/*.sql"
+		                  LogicalName="Schema/$([System.String]::Copy('%(RecursiveDir)').Replace('\','/'))%(Filename)%(Extension)"
+		                  WithCulture="false" />
+	</ItemGroup>
+
+	<!-- dotnet pack -p:SchemaRelease=true fails while a schema step is unreleased. -->
+	<Import Project="../SchemaReleaseGuard.targets" />
+
+</Project>

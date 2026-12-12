@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFrameworks>net6.0;net8.0;net10.0</TargetFrameworks>
+		<Title>Pug.Schedula.ExecutionCoordinator.Abstractions</Title>
+		<Description>Execution coordinator contract of the Pug.Schedula job scheduling framework: the surface workers claim, renew, release and report through.</Description>
+		<PackageTags>Pug Scheduling Framework ExecutionCoordinator Abstractions</PackageTags>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="../Pug.Schedula.ExecutionCoordinator.Models/Pug.Schedula.ExecutionCoordinator.Models.csproj" />
+		<ProjectReference Include="../Pug.Schedula.Common/Pug.Schedula.Common.csproj" />
+	</ItemGroup>
+
+</Project>

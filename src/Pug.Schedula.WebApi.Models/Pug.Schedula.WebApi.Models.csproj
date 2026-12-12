@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFrameworks>net6.0;net8.0;net10.0</TargetFrameworks>
+		<LangVersion>9</LangVersion>
+		<Title>Pug.Schedula.WebApi.Models</Title>
+		<Description>Request and response contracts of the Pug.Schedula schedule management and domain administration Web APIs, shared by their endpoints and clients.</Description>
+		<PackageTags>Pug Scheduling Framework Web API Models</PackageTags>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="../Pug.Schedula.Models/Pug.Schedula.Models.csproj" />
+		<ProjectReference Include="../Pug.Schedula.WebApi.Common/Pug.Schedula.WebApi.Common.csproj" />
+	</ItemGroup>
+
+</Project>

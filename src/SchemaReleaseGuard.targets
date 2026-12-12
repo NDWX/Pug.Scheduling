@@ -1,7 +1,7 @@
 <Project>
 
 	<!-- The release guard of a schedule store provider's package (issue #66), imported by the
-	     Pug.Scheduling.Data.Postgres and Pug.Scheduling.Data.SQLite projects. With the SchemaRelease
+	     Pug.Schedula.Data.Postgres and Pug.Schedula.Data.SQLite projects. With the SchemaRelease
 	     property (dotnet pack -p:SchemaRelease=true, as a release build runs it), packing fails while
 	     the provider embeds a schema step that its Schema/schema.lock does not list: a step of a plan
 	     that no release ships yet, or of a release whose lines were not appended to the lock.

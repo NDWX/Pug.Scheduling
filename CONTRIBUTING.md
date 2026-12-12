@@ -1,4 +1,4 @@
-# Contributing to Pug.Scheduling
+# Contributing to Pug.Schedula
 
 ## Before you change the design
 
@@ -20,8 +20,8 @@ record a new decision, or an amendment to an existing one, when your change alte
 A change is done only when both commands pass:
 
 ```sh
-dotnet build Pug.Scheduling.slnx -warnaserror -m:1
-dotnet test tests/Pug.Scheduling.Tests
+dotnet build Pug.Schedula.slnx -warnaserror -m:1
+dotnet test tests/Pug.Schedula.Tests
 ```
 
 or, in one command, as continuous integration runs it (PowerShell 7):
@@ -35,7 +35,7 @@ pwsh build/build.ps1 -Stage test
   request from a branch of this repository shows the result of its branch's run; a pull request from a
   fork gets no run, so run the gate yourself and say so in the pull request.
 - **The Postgres tests need Docker:** they start PostgreSQL in Testcontainers. Without Docker, run
-  `dotnet test tests/Pug.Scheduling.Tests --filter "Category!=Postgres"` for the rest, but the full
+  `dotnet test tests/Pug.Schedula.Tests --filter "Category!=Postgres"` for the rest, but the full
   run is the gate.
 - **`-m:1`:** parallel MSBuild occasionally crashes the build host ("Internal CLR error"). That crash is
   not a compile failure; run the build again.
@@ -66,8 +66,8 @@ them, so before changing anything that touches the database:
 
 Versions, tags, the release workflow, the preview packages and the one-time setup are described in
 [`RELEASING.md`](RELEASING.md). Every package shares one version, `<Version>` in the root
-`Directory.Build.props`; bump the `pug-scheduling` plugin's `version` in
-`claude/pug-scheduling/.claude-plugin/plugin.json` in the same commit, or the build script fails.
+`Directory.Build.props`; bump the `pug-schedula` plugin's `version` in
+`claude/pug-schedula/.claude-plugin/plugin.json` in the same commit, or the build script fails.
 
 ## Writing
 

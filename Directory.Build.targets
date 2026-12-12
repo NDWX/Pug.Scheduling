@@ -1,9 +1,9 @@
 <Project>
 
-	<!-- Exact-version dependencies between Pug.Scheduling's own packages (issue #69).
+	<!-- Exact-version dependencies between Pug.Schedula's own packages (issue #69).
 
 	     While every package ships at one shared 0.x version, a package depends on the other
-	     Pug.Scheduling packages at exactly that version (version="[0.1.0]" in the nuspec), so a host
+	     Pug.Schedula packages at exactly that version (version="[0.1.0]" in the nuspec), so a host
 	     cannot restore packages of two different 0.x releases side by side: a mismatch fails at package
 	     restore instead of at run time. By default `dotnet pack` turns a ProjectReference into a minimum
 	     version dependency (version="0.1.0", which means 0.1.0 or later).
@@ -55,7 +55,7 @@
 		</ItemGroup>
 
 		<Error Condition="'@(_ProjectReferencesWithVersions)' == ''"
-		       Text="$(MSBuildProjectName) has project references, but NuGet's pack targets reported no versions for them (the _ProjectReferencesWithVersions items after the _GetProjectReferenceVersions target). The SDK's pack targets have probably changed; Directory.Build.targets must be updated so that the package depends on the other Pug.Scheduling packages at their exact version." />
+		       Text="$(MSBuildProjectName) has project references, but NuGet's pack targets reported no versions for them (the _ProjectReferencesWithVersions items after the _GetProjectReferenceVersions target). The SDK's pack targets have probably changed; Directory.Build.targets must be updated so that the package depends on the other Pug.Schedula packages at their exact version." />
 		<Error Condition="'@(_ReferenceWithoutExactVersion)' != ''"
 		       Text="$(MSBuildProjectName) would depend on @(_ReferenceWithoutExactVersion->'%(Filename)', ', ') at a minimum version instead of the exact version: the PinProjectReferenceVersions target in Directory.Build.targets did not run or did not apply." />
 	</Target>

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFrameworks>net6.0;net8.0;net10.0</TargetFrameworks>
+		<LangVersion>9</LangVersion>
+		<Title>Pug.Schedula.ExecutionCoordinator.Models</Title>
+		<Description>Models of the Pug.Schedula execution coordinator contract: the claimed job a worker receives, the run context handed to its handler, and the outcome it reports.</Description>
+		<PackageTags>Pug Scheduling Framework ExecutionCoordinator Models</PackageTags>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<PackageReference Include="Pug.Effable" Version="3.0.3" />
+	</ItemGroup>
+
+</Project>

@@ -1,0 +1,13 @@
+{
+  "name": "pug-schedula",
+  "description": "Skills for Pug.Schedula, the tenant-aware, database-backed job scheduler: its model, lifecycle and guarantees (at-least-once, misfire, retry, run-now), hosting the scheduler and execution coordinator, running workers in-process or remotely, writing job handlers, and managing schedules through IScheduler and SchedulerClient. Versioned with the Pug.Schedula packages.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Andrian",
+    "email": "andrian@astraliscaelum.net"
+  },
+  "homepage": "https://github.com/NDWX/Pug.Schedula",
+  "repository": "https://github.com/NDWX/Pug.Schedula",
+  "license": "Apache-2.0+",
+  "keywords": ["pug", "scheduling", "scheduler", "jobs", "cron", "worker", "dotnet"]
+}

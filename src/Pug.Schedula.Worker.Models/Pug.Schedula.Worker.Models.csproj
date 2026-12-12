@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFrameworks>net6.0;net8.0;net10.0</TargetFrameworks>
+		<LangVersion>9</LangVersion>
+		<Title>Pug.Schedula.Worker.Models</Title>
+		<Description>Models of the Pug.Schedula worker management contract: a hosted worker's runtime status.</Description>
+		<PackageTags>Pug Scheduling Framework Worker Models</PackageTags>
+	</PropertyGroup>
+
+</Project>

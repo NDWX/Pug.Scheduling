@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFrameworks>net10.0</TargetFrameworks>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+		<!-- The provider's namespace: a namespace ending in ".DbUp" would shadow the DbUp namespace for
+		     every file in it (CS0234). -->
+		<RootNamespace>Pug.Schedula.Data.Postgres</RootNamespace>
+		<Title>Pug.Schedula.Data.Postgres.DbUp</Title>
+		<Description>Migrates the PostgreSQL schedule store of the Pug.Schedula job scheduling framework with DbUp, in one call, under an advisory lock.</Description>
+		<PackageTags>Pug Scheduling Framework Postgres Data Schema Migration DbUp</PackageTags>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<InternalsVisibleTo Include="Pug.Schedula.Tests" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="../Pug.Schedula.Data.Postgres/Pug.Schedula.Data.Postgres.csproj" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<!-- dbup-postgresql 7.0.1 needs Npgsql 10.0.1 or later; NpgsqlConnection holds the advisory lock, at the
+		     version the tests and the measurement harness use. -->
+		<PackageReference Include="dbup-postgresql" Version="7.0.1" />
+		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
+		<PackageReference Include="Npgsql" Version="10.0.3" />
+	</ItemGroup>
+
+</Project>

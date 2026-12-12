@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+		<Nullable>enable</Nullable>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Title>Pug.Schedula.WebApi</Title>
+		<Description>Minimal API endpoints for the Pug.Schedula schedule management and execution coordinator surfaces.</Description>
+		<PackageTags>Pug Scheduling Framework Web API</PackageTags>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<FrameworkReference Include="Microsoft.AspNetCore.App" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<PackageReference Include="Pug.Application.Security.Abstractions" Version="3.1.0" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="../Pug.Schedula.Abstractions/Pug.Schedula.Abstractions.csproj" />
+		<ProjectReference Include="../Pug.Schedula.ExecutionCoordinator.Abstractions/Pug.Schedula.ExecutionCoordinator.Abstractions.csproj" />
+		<ProjectReference Include="../Pug.Schedula.WebApi.Models/Pug.Schedula.WebApi.Models.csproj" />
+		<ProjectReference Include="../Pug.Schedula.ExecutionCoordinator.WebApi.Models/Pug.Schedula.ExecutionCoordinator.WebApi.Models.csproj" />
+	</ItemGroup>
+
+</Project>

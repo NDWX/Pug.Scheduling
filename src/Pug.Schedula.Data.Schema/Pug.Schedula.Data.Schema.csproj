@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFrameworks>net10.0</TargetFrameworks>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+		<Title>Pug.Schedula.Data.Schema</Title>
+		<Description>Schema upgrade steps of the Pug.Schedula schedule store: releases, plans and steps loaded from embedded SQL, the release lock, and the script for DBA-run migrations. Used by the database providers and the migration adapters.</Description>
+		<PackageTags>Pug Scheduling Framework Data Schema Migration</PackageTags>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<InternalsVisibleTo Include="Pug.Schedula.Tests" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<PackageReference Include="Pug.Application.Data.Models" Version="1.1.1" />
+	</ItemGroup>
+
+</Project>
