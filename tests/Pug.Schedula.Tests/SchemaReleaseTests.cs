@@ -1,10 +1,10 @@
 using System.Reflection;
-using Pug.Scheduling.Data.Schema;
-using static Pug.Scheduling.Tests.SchemaManifestTests;
-using PostgresSchema = Pug.Scheduling.Data.Postgres.ScheduleStoreSchema;
-using SqliteSchema = Pug.Scheduling.Data.SQLite.ScheduleStoreSchema;
+using Pug.Schedula.Data.Schema;
+using static Pug.Schedula.Tests.SchemaManifestTests;
+using PostgresSchema = Pug.Schedula.Data.Postgres.ScheduleStoreSchema;
+using SqliteSchema = Pug.Schedula.Data.SQLite.ScheduleStoreSchema;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 // A fact that runs only in a release build, `dotnet test -p:SchemaRelease=true`, and is skipped
 // otherwise. xUnit 2 has no skip decided while a test runs, so the attribute decides when it is

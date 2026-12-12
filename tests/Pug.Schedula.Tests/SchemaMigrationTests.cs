@@ -5,21 +5,21 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
 using Pug.Application.Data;
-using Pug.Scheduling.Data.Abstractions;
-using Pug.Scheduling.Data.Dapper;
-using Pug.Scheduling.Data.Dapper.SchemaValidation;
-using Pug.Scheduling.Data.Schema;
-using Pug.Scheduling.DependencyInjection;
-using Pug.Scheduling.Tests.Infrastructure;
-using static Pug.Scheduling.Tests.SchemaManifestTests;
-using PostgresMigration = Pug.Scheduling.Data.Postgres.DbUpSchemaMigration;
-using PostgresMigrationOptions = Pug.Scheduling.Data.Postgres.DbUpSchemaMigrationOptions;
-using SqliteMigration = Pug.Scheduling.Data.SQLite.DbUpSchemaMigration;
-using SqliteMigrationOptions = Pug.Scheduling.Data.SQLite.DbUpSchemaMigrationOptions;
-using PostgresData = Pug.Scheduling.Data.Postgres.DapperData;
-using SqliteData = Pug.Scheduling.Data.SQLite.DapperData;
+using Pug.Schedula.Data.Abstractions;
+using Pug.Schedula.Data.Dapper;
+using Pug.Schedula.Data.Dapper.SchemaValidation;
+using Pug.Schedula.Data.Schema;
+using Pug.Schedula.DependencyInjection;
+using Pug.Schedula.Tests.Infrastructure;
+using static Pug.Schedula.Tests.SchemaManifestTests;
+using PostgresMigration = Pug.Schedula.Data.Postgres.DbUpSchemaMigration;
+using PostgresMigrationOptions = Pug.Schedula.Data.Postgres.DbUpSchemaMigrationOptions;
+using SqliteMigration = Pug.Schedula.Data.SQLite.DbUpSchemaMigration;
+using SqliteMigrationOptions = Pug.Schedula.Data.SQLite.DbUpSchemaMigrationOptions;
+using PostgresData = Pug.Schedula.Data.Postgres.DapperData;
+using SqliteData = Pug.Schedula.Data.SQLite.DapperData;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 // The DbUp adapters, DbUpSchemaMigration (issue #66), on a fresh database of each provider per test:
 // the provider's manifest applied in order and journaled, a re-run that changes nothing, and a failing
@@ -299,7 +299,7 @@ public abstract class SchemaMigrationTests
 		await AssertTheStartFailsAsync(
 				Store( connectionString, AtFirst ),
 				"The scheduling database is at schema release 0.2.0, which this host's package does not know (its latest " +
-				"release is 0.1.0): a newer host migrated it. Upgrade this host's Pug.Scheduling packages before starting it." );
+				"release is 0.1.0): a newer host migrated it. Upgrade this host's Pug.Schedula packages before starting it." );
 	} );
 
 	// Migrated with today's manifest, whose plans are all unreleased: the schedulingSchema table exists
@@ -359,7 +359,7 @@ public abstract class SchemaMigrationTests
 		await AssertTheStartFailsAsync(
 				Store( connectionString ),
 				"The scheduling database is at schema release 0.1.0, which this host's package does not know (it has no " +
-				"release yet): a newer host migrated it. Upgrade this host's Pug.Scheduling packages before starting it." );
+				"release yet): a newer host migrated it. Upgrade this host's Pug.Schedula packages before starting it." );
 	} );
 
 	[Fact]
@@ -395,7 +395,7 @@ public abstract class SchemaMigrationTests
 		Assert.StartsWith( "The schema release of the scheduling database could not be checked, so the host does not start: " +
 							"reading it failed (", failure.Message );
 		Assert.EndsWith( "). Check that the database user may read the schedulingSchema table, and that the database holds " +
-						"the schema of a Pug.Scheduling Dapper store, which this check validates.", failure.Message );
+						"the schema of a Pug.Schedula Dapper store, which this check validates.", failure.Message );
 		Assert.IsAssignableFrom<DbException>( failure.InnerException );
 		Assert.False( earlier.Started );
 	} );
@@ -412,12 +412,12 @@ public class SqliteSchemaMigrationTests : SchemaMigrationTests
 	protected override string FailingVerify => "select json( 'the verify failed' );\n";
 
 	protected override string UnreachableConnectionString =>
-		$"Data Source={Path.Combine( Path.GetTempPath(), $"pug_scheduling_missing_{Guid.NewGuid():N}", "store.db" )};Mode=ReadWrite;Pooling=False;";
+		$"Data Source={Path.Combine( Path.GetTempPath(), $"pug_schedula_missing_{Guid.NewGuid():N}", "store.db" )};Mode=ReadWrite;Pooling=False;";
 
 	protected override string SelectNothingFrom( string table ) => $"select c from {table} where 0;\n";
 
 	protected override Task<string> CreateDatabaseAsync() =>
-		Task.FromResult( $"Data Source={Path.Combine( Path.GetTempPath(), $"pug_scheduling_migration_{Guid.NewGuid():N}.db" )};Pooling=False;" );
+		Task.FromResult( $"Data Source={Path.Combine( Path.GetTempPath(), $"pug_schedula_migration_{Guid.NewGuid():N}.db" )};Pooling=False;" );
 
 	// WAL mode leaves the -wal and -shm files beside the database while a connection is open; with no
 	// pooling, none is left open, but the files are removed if SQLite kept them.
@@ -513,7 +513,7 @@ public class SqliteSchemaMigrationTests : SchemaMigrationTests
 	[Fact]
 	public async Task AnInMemoryDatabaseIsMigratedWithoutWal()
 	{
-		string connectionString = $"Data Source=pug_scheduling_migration_{Guid.NewGuid():N};Mode=Memory;Cache=Shared;";
+		string connectionString = $"Data Source=pug_schedula_migration_{Guid.NewGuid():N};Mode=Memory;Cache=Shared;";
 
 		await using SqliteConnection keepAlive = new( connectionString );
 		await keepAlive.OpenAsync();
@@ -535,7 +535,7 @@ public class PostgresSchemaMigrationTests : SchemaMigrationTests
 
 	protected override string SelectNothingFrom( string table ) => $"select c from {table} where false;\n";
 
-	protected override Task<string> CreateDatabaseAsync() => PostgresTestServer.CreateDatabaseAsync( "pug_scheduling_migration" );
+	protected override Task<string> CreateDatabaseAsync() => PostgresTestServer.CreateDatabaseAsync( "pug_schedula_migration" );
 
 	protected override Task DropDatabaseAsync( string connectionString ) => PostgresTestServer.DropDatabaseAsync( connectionString );
 

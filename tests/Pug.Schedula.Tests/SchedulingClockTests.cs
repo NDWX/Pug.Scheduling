@@ -1,11 +1,11 @@
 using Microsoft.Extensions.DependencyInjection;
-using Pug.Scheduling.Abstractions;
-using Pug.Scheduling.Data.Abstractions;
-using Pug.Scheduling.DependencyInjection;
-using Pug.Scheduling.Models;
-using Pug.Scheduling.Tests.Infrastructure;
+using Pug.Schedula.Abstractions;
+using Pug.Schedula.Data.Abstractions;
+using Pug.Schedula.DependencyInjection;
+using Pug.Schedula.Models;
+using Pug.Schedula.Tests.Infrastructure;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 // The database clock over a real schedule store of each provider, run by the subclasses below. How
 // the coordinator's claims follow it is in ExecutionCoordinatorTests (Database clock).

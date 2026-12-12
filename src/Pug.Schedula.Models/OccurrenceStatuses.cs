@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 
-namespace Pug.Scheduling.Models
+namespace Pug.Schedula.Models
 {
 	// Well-known values of OccurrenceInfo.Status (docs/design/occurrences.md, section 3).
 	public static class OccurrenceStatuses

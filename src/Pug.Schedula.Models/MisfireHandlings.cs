@@ -1,4 +1,4 @@
-namespace Pug.Scheduling.Models
+namespace Pug.Schedula.Models
 {
 	// Well-known values of MisfirePolicy.Handling.
 	public static class MisfireHandlings

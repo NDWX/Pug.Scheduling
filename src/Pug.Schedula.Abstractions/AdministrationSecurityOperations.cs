@@ -1,4 +1,4 @@
-namespace Pug.Scheduling.Abstractions
+namespace Pug.Schedula.Abstractions
 {
 	// Operations checked against SecurityObjectTypes.SchedulingDomain, qualified by the domain, one per
 	// ISchedulingAdministration capability. A domain's settings and exclusions belong to its operators, not to any

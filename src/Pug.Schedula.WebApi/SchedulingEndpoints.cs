@@ -4,11 +4,11 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Pug.Application.Security;
 using Pug.Effable;
-using Pug.Scheduling.Abstractions;
-using Pug.Scheduling.Models;
-using Pug.Scheduling.WebApi.Models;
+using Pug.Schedula.Abstractions;
+using Pug.Schedula.Models;
+using Pug.Schedula.WebApi.Models;
 
-namespace Pug.Scheduling.WebApi;
+namespace Pug.Schedula.WebApi;
 
 public static class SchedulingEndpoints
 {
@@ -29,7 +29,7 @@ public static class SchedulingEndpoints
 	/// translate its outcomes into HTTP results.
 	/// Endpoints for externally hosted workers are mapped separately by
 	/// <see cref="ExecutionCoordinatorEndpoints.MapExecutionCoordinatorEndpoints"/>; worker
-	/// management endpoints live in <c>Pug.Scheduling.Worker.WebApi</c>, so a worker host need
+	/// management endpoints live in <c>Pug.Schedula.Worker.WebApi</c>, so a worker host need
 	/// not reference this package at all.
 	/// Swagger documentation is surfaced when the host configures <c>AddEndpointsApiExplorer()</c>
 	/// and <c>AddSwaggerGen()</c>.

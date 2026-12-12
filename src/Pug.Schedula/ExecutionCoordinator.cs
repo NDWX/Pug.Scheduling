@@ -3,11 +3,11 @@ using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.Logging;
 using Pug.Application.Data;
 using Pug.Application.Security;
-using Pug.Scheduling.Abstractions;
-using Pug.Scheduling.Data.Abstractions;
-using Pug.Scheduling.Models;
+using Pug.Schedula.Abstractions;
+using Pug.Schedula.Data.Abstractions;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling
+namespace Pug.Schedula
 {
 	// Execution-side facade behind which all due-ness, misfire, retry, and next-occurrence
 	// policy lives. Workers only see IExecutionCoordinator.

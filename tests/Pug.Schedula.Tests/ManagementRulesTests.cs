@@ -1,8 +1,8 @@
-using Pug.Scheduling.Abstractions;
-using Pug.Scheduling.Models;
-using static Pug.Scheduling.Tests.RuleFixtures;
+using Pug.Schedula.Abstractions;
+using Pug.Schedula.Models;
+using static Pug.Schedula.Tests.RuleFixtures;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 // The scheduler's rules: DefinitionRules.Update and ManualRunRules.Refusal. Pure functions, no store.
 public class ManagementRulesTests

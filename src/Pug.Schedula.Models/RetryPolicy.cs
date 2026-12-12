@@ -2,7 +2,7 @@ using System;
 using System.ComponentModel.DataAnnotations;
 using System.Runtime.Serialization;
 
-namespace Pug.Scheduling.Models
+namespace Pug.Schedula.Models
 {
 	// How failed executions of a single occurrence are retried before the occurrence is recorded
 	// as a terminal failure and the schedule advances to its next occurrence.

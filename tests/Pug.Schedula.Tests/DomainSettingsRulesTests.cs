@@ -1,6 +1,6 @@
-using Pug.Scheduling.Models;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 // DomainSettingsRules: the defaults and the bounds of a domain's settings. Pure functions, no store.
 public class DomainSettingsRulesTests

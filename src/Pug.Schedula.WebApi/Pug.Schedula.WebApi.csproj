@@ -4,8 +4,8 @@
 		<TargetFrameworks>net8.0;net10.0</TargetFrameworks>
 		<Nullable>enable</Nullable>
 		<ImplicitUsings>enable</ImplicitUsings>
-		<Title>Pug.Scheduling.WebApi</Title>
-		<Description>Minimal API endpoints for the Pug.Scheduling schedule management and execution coordinator surfaces.</Description>
+		<Title>Pug.Schedula.WebApi</Title>
+		<Description>Minimal API endpoints for the Pug.Schedula schedule management and execution coordinator surfaces.</Description>
 		<PackageTags>Pug Scheduling Framework Web API</PackageTags>
 	</PropertyGroup>
 
@@ -18,10 +18,10 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="../Pug.Scheduling.Abstractions/Pug.Scheduling.Abstractions.csproj" />
-		<ProjectReference Include="../Pug.Scheduling.ExecutionCoordinator.Abstractions/Pug.Scheduling.ExecutionCoordinator.Abstractions.csproj" />
-		<ProjectReference Include="../Pug.Scheduling.WebApi.Models/Pug.Scheduling.WebApi.Models.csproj" />
-		<ProjectReference Include="../Pug.Scheduling.ExecutionCoordinator.WebApi.Models/Pug.Scheduling.ExecutionCoordinator.WebApi.Models.csproj" />
+		<ProjectReference Include="../Pug.Schedula.Abstractions/Pug.Schedula.Abstractions.csproj" />
+		<ProjectReference Include="../Pug.Schedula.ExecutionCoordinator.Abstractions/Pug.Schedula.ExecutionCoordinator.Abstractions.csproj" />
+		<ProjectReference Include="../Pug.Schedula.WebApi.Models/Pug.Schedula.WebApi.Models.csproj" />
+		<ProjectReference Include="../Pug.Schedula.ExecutionCoordinator.WebApi.Models/Pug.Schedula.ExecutionCoordinator.WebApi.Models.csproj" />
 	</ItemGroup>
 
 </Project>

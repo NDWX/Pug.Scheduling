@@ -1,9 +1,9 @@
 ---
 name: scheduling-workers
-description: Use when hosting Pug.Scheduling workers, in the scheduler's process or in a separate worker host, i.e. AddSchedulingWorkers and worker groups, host-wide worker numbering, claimants, JobType filters and dedicated (per-domain) or shared groups, a remote worker binding ExecutionCoordinatorClient with per-group credentials and the coordinator grants it needs (CLAIM_JOBS, RENEW_CLAIM, ABANDON_CLAIM, REPORT_COMPLETION), WorkerOptions (PollInterval, HeartbeatInterval, CancellationGrace, MaxDetachedHandlers, AbandonTimeout), timeouts, heartbeats and leases, detached handlers, graceful shutdown and restart takeover, or the worker management endpoints (MapScheduleWorkerEndpoints, WorkerInfo, pause and resume).
+description: Use when hosting Pug.Schedula workers, in the scheduler's process or in a separate worker host, i.e. AddSchedulingWorkers and worker groups, host-wide worker numbering, claimants, JobType filters and dedicated (per-domain) or shared groups, a remote worker binding ExecutionCoordinatorClient with per-group credentials and the coordinator grants it needs (CLAIM_JOBS, RENEW_CLAIM, ABANDON_CLAIM, REPORT_COMPLETION), WorkerOptions (PollInterval, HeartbeatInterval, CancellationGrace, MaxDetachedHandlers, AbandonTimeout), timeouts, heartbeats and leases, detached handlers, graceful shutdown and restart takeover, or the worker management endpoints (MapScheduleWorkerEndpoints, WorkerInfo, pause and resume).
 ---
 
-# Hosting Pug.Scheduling workers
+# Hosting Pug.Schedula workers
 
 A **worker** (`ScheduleWorker`, a `BackgroundService`) polls `IExecutionCoordinator` for a due run, creates the job type's handler, executes it while renewing the claim, and reports the outcome. It never touches a store, so it runs unchanged against the in-process coordinator or against a remote one over HTTP. **Each worker attends one job at a time.**
 
@@ -13,9 +13,9 @@ For writing handlers see `scheduling-job-handler`. For hosting the scheduler and
 
 | Host | Packages |
 |---|---|
-| **In-process** (beside `AddScheduling`) | `Pug.Scheduling.Worker.DependencyInjection` (brings `Pug.Scheduling.Worker`, `Pug.Scheduling.JobHandler.Abstractions`, and the contracts the worker uses: `Pug.Scheduling.ExecutionCoordinator.Abstractions`, `Pug.Scheduling.Worker.Abstractions` and `Pug.Scheduling.Common`; not the scheduler's `Pug.Scheduling.Abstractions`). The coordinator is the one `AddScheduling` registers. `Pug.Scheduling.Worker.WebApi` for the management endpoints |
-| **Remote worker host** | `Pug.Scheduling.Worker.DependencyInjection` and `Pug.Scheduling.ExecutionCoordinator.Client` (brings `Pug.HttpApiClient`), plus `Microsoft.Extensions.Http` for `AddHttpClient` and a credentials decorator, e.g. `ClientCredentialsDecorator` from `Pug.HttpApiClient.OAuth2`. **Not** `Pug.Scheduling`, `Pug.Scheduling.Abstractions`, `Pug.Scheduling.Client`, `Pug.Scheduling.DependencyInjection`, any `Pug.Scheduling.Data.*` or `Pug.Scheduling.WebApi`: a remote worker reaches the scheduler only through the coordinator endpoints. These packages pull in no ASP.NET; add `Pug.Scheduling.Worker.WebApi` only if the host also serves worker management |
-| **Handler libraries** | `Pug.Scheduling.JobHandler.Abstractions` only (`scheduling-job-handler`) |
+| **In-process** (beside `AddScheduling`) | `Pug.Schedula.Worker.DependencyInjection` (brings `Pug.Schedula.Worker`, `Pug.Schedula.JobHandler.Abstractions`, and the contracts the worker uses: `Pug.Schedula.ExecutionCoordinator.Abstractions`, `Pug.Schedula.Worker.Abstractions` and `Pug.Schedula.Common`; not the scheduler's `Pug.Schedula.Abstractions`). The coordinator is the one `AddScheduling` registers. `Pug.Schedula.Worker.WebApi` for the management endpoints |
+| **Remote worker host** | `Pug.Schedula.Worker.DependencyInjection` and `Pug.Schedula.ExecutionCoordinator.Client` (brings `Pug.HttpApiClient`), plus `Microsoft.Extensions.Http` for `AddHttpClient` and a credentials decorator, e.g. `ClientCredentialsDecorator` from `Pug.HttpApiClient.OAuth2`. **Not** `Pug.Schedula`, `Pug.Schedula.Abstractions`, `Pug.Schedula.Client`, `Pug.Schedula.DependencyInjection`, any `Pug.Schedula.Data.*` or `Pug.Schedula.WebApi`: a remote worker reaches the scheduler only through the coordinator endpoints. These packages pull in no ASP.NET; add `Pug.Schedula.Worker.WebApi` only if the host also serves worker management |
+| **Handler libraries** | `Pug.Schedula.JobHandler.Abstractions` only (`scheduling-job-handler`) |
 
 The worker packages target net10.0.
 
@@ -53,7 +53,7 @@ services.AddSchedulingWorkers( new WorkerOptions { Claimant = "jobs-host-a-tenan
 
 ## A remote worker host
 
-The worker binds `ExecutionCoordinatorClient` (`Pug.Scheduling.ExecutionCoordinator.Client`, namespace `Pug.Scheduling.Client`) to the scheduler host's coordinator endpoints. `new ExecutionCoordinatorClient( IHttpApiClient httpClient, string basePath = "executionCoordinator" )`:
+The worker binds `ExecutionCoordinatorClient` (`Pug.Schedula.ExecutionCoordinator.Client`, namespace `Pug.Schedula.Client`) to the scheduler host's coordinator endpoints. `new ExecutionCoordinatorClient( IHttpApiClient httpClient, string basePath = "executionCoordinator" )`:
 
 - `basePath` must match the host's `ExecutionCoordinatorEndpointOptions.BasePath`;
 - the `HttpApiClient`'s message decorators carry the credentials;
@@ -195,7 +195,7 @@ A worker presenting the **same claimant and number** is the same lease holder. A
 
 ## Worker management
 
-`Pug.Scheduling.Worker.WebApi` manages the workers **hosted in the serving process**, addressed by worker number. Map it in the process that runs them. That process then needs authentication and an `ISecurityManager` (`scheduling-host`), remote worker hosts included.
+`Pug.Schedula.Worker.WebApi` manages the workers **hosted in the serving process**, addressed by worker number. Map it in the process that runs them. That process then needs authentication and an `ISecurityManager` (`scheduling-host`), remote worker hosts included.
 
 ```csharp
 app.MapScheduleWorkerEndpoints( new ScheduleWorkerEndpointOptions { BasePath = "ops/workers", AuthorizationPolicies = new[] { "operators" } } );
@@ -211,7 +211,7 @@ app.MapScheduleWorkerEndpoints( new ScheduleWorkerEndpointOptions { BasePath = "
 | `GET workers/{worker}` | 200 `WorkerInfo` | 401, 403, 404 unknown number |
 | `POST workers/{worker}/pause` · `/resume` | 200 `WorkerInfo`, after the change | 401, 403, 404 |
 
-`WorkerInfo` (`Pug.Scheduling.Worker.Models`, namespace `Pug.Scheduling.Models`):
+`WorkerInfo` (`Pug.Schedula.Worker.Models`, namespace `Pug.Schedula.Models`):
 
 | Field | Meaning |
 |---|---|
@@ -225,7 +225,7 @@ app.MapScheduleWorkerEndpoints( new ScheduleWorkerEndpointOptions { BasePath = "
 | `DetachedJobs` | Detached handlers still running. At `MaxDetachedHandlers` the worker is not claiming |
 
 - **Pause** stops new claims; a run in progress continues to completion. It is held **in memory**: a restarted process starts unpaused. **Resume** lifts the pause only; a fault is not the worker's to clear. Pausing and resuming a refused worker cuts its `RefusedPollRetryInterval` wait short, so it claims again at once once the grant is in place. To stop a schedule rather than a worker, pause the schedule (`scheduling-api`).
-- **In code:** `IScheduleWorkerRegistry` (`Workers`, `Find( number )`) gives each `IScheduleWorker` (`GetInfo()`, `Pause()`, `Resume()`). Both are in `Pug.Scheduling.Worker.Abstractions`, namespace `Pug.Scheduling.Worker`. It performs no authorization of its own.
+- **In code:** `IScheduleWorkerRegistry` (`Workers`, `Find( number )`) gives each `IScheduleWorker` (`GetInfo()`, `Pause()`, `Resume()`). Both are in `Pug.Schedula.Worker.Abstractions`, namespace `Pug.Schedula.Worker`. It performs no authorization of its own.
 - There is no management client: call the routes with any HTTP client.
 
 ## Pitfalls

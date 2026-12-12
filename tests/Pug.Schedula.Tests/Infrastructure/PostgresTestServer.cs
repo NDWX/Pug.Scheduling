@@ -1,7 +1,7 @@
 using Npgsql;
 using Testcontainers.PostgreSql;
 
-namespace Pug.Scheduling.Tests.Infrastructure;
+namespace Pug.Schedula.Tests.Infrastructure;
 
 /// <summary>
 /// The one PostgreSQL container of a test run, started on first use and shared by every Postgres

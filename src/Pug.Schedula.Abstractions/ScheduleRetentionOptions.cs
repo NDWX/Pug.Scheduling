@@ -1,6 +1,6 @@
 using System;
 
-namespace Pug.Scheduling.Abstractions
+namespace Pug.Schedula.Abstractions
 {
 	// How long the schedule store keeps what ended (IScheduleRetention), and how often the hosted
 	// retention service sweeps it.

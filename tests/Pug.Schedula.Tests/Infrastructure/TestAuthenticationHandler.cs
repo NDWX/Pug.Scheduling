@@ -4,7 +4,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
-namespace Pug.Scheduling.Tests.Infrastructure;
+namespace Pug.Schedula.Tests.Infrastructure;
 
 /// <summary>
 /// Authenticates the caller named by the <c>X-Test-User</c> request header, so endpoint tests can

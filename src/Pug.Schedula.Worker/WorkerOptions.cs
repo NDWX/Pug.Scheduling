@@ -1,5 +1,5 @@
 
-namespace Pug.Scheduling.Worker
+namespace Pug.Schedula.Worker
 {
 	// Configuration of one worker group: Workers identical workers that claim under one claimant
 	// identity, each holding its claims as "Claimant/{its host-wide worker number}".

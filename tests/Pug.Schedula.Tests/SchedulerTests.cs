@@ -1,10 +1,10 @@
 using Pug.Application.Security;
 using Pug.Effable;
-using Pug.Scheduling.Abstractions;
-using Pug.Scheduling.Models;
-using Pug.Scheduling.Tests.Infrastructure;
+using Pug.Schedula.Abstractions;
+using Pug.Schedula.Models;
+using Pug.Schedula.Tests.Infrastructure;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 // The scheduler facade over a real schedule store, run against each provider by the subclasses
 // below, which declare the class fixture.

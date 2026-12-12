@@ -4,10 +4,10 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Pug.Application.Security;
-using Pug.Scheduling.Models;
-using Pug.Scheduling.WebApi.Models;
+using Pug.Schedula.Models;
+using Pug.Schedula.WebApi.Models;
 
-namespace Pug.Scheduling.WebApi;
+namespace Pug.Schedula.WebApi;
 
 public static class ExecutionCoordinatorEndpoints
 {

@@ -1,4 +1,4 @@
-namespace Pug.Scheduling.Data.SQLite
+namespace Pug.Schedula.Data.SQLite
 {
 	// The time limit of a SQLite schema migration (DbUpSchemaMigration.MigrateSchedulingSchema). The
 	// limit is optional, and null keeps the behaviour without the option. A limit given must be positive.

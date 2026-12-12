@@ -4,11 +4,11 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Pug.Application.Data;
 using Pug.Application.Security;
-using Pug.Scheduling.Abstractions;
-using Pug.Scheduling.Data.Abstractions;
-using Pug.Scheduling.Services;
+using Pug.Schedula.Abstractions;
+using Pug.Schedula.Data.Abstractions;
+using Pug.Schedula.Services;
 
-namespace Pug.Scheduling.DependencyInjection
+namespace Pug.Schedula.DependencyInjection
 {
 	public static class IServiceCollectionExtensions
 	{
@@ -139,7 +139,7 @@ namespace Pug.Scheduling.DependencyInjection
 		/// <summary>
 		/// Declares a job type schedulable without registering a local handler — for deployments
 		/// where this host only accepts schedules, e.g. because jobs execute in separate worker hosts, or
-		/// to pair with a handler registered through Pug.Scheduling.Worker.DependencyInjection.
+		/// to pair with a handler registered through Pug.Schedula.Worker.DependencyInjection.
 		/// </summary>
 		public static IServiceCollection AddSchedulableJobType( this IServiceCollection serviceCollection,
 																string jobType )

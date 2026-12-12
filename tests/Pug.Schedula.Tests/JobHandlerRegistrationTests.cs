@@ -1,10 +1,10 @@
 using Microsoft.Extensions.DependencyInjection;
 using Pug.Effable;
-using Pug.Scheduling.JobHandler.Abstractions;
-using Pug.Scheduling.Models;
-using Pug.Scheduling.Worker.DependencyInjection;
+using Pug.Schedula.JobHandler.Abstractions;
+using Pug.Schedula.Models;
+using Pug.Schedula.Worker.DependencyInjection;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 // Handler registration in the worker host's DI: factory registry lookup and the one-scope-per-run
 // lifetime of handlers registered through AddScheduledJobHandler.

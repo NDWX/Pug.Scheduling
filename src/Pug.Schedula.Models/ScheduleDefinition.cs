@@ -2,7 +2,7 @@ using System;
 using System.ComponentModel.DataAnnotations;
 using System.Runtime.Serialization;
 
-namespace Pug.Scheduling.Models
+namespace Pug.Schedula.Models
 {
 	// User-authored portion of a schedule: what job it runs, and when. The owning principal is
 	// assigned at registration and lives on ScheduleInfo, not here; runtime execution state

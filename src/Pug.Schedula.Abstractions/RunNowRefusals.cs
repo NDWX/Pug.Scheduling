@@ -1,4 +1,4 @@
-namespace Pug.Scheduling.Abstractions
+namespace Pug.Schedula.Abstractions
 {
 	// Well-known values of RunNowRefusedException.Reason.
 	public static class RunNowRefusals

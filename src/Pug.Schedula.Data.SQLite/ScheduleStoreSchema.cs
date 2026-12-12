@@ -1,6 +1,6 @@
-using Pug.Scheduling.Data.Schema;
+using Pug.Schedula.Data.Schema;
 
-namespace Pug.Scheduling.Data.SQLite
+namespace Pug.Schedula.Data.SQLite
 {
 	// The schedule store's schema on SQLite: its releases and plans in the order they run. Each step's
 	// SQL is in Schema/<plan>/<step>.{deploy,verify,rollback}.sql, embedded in this assembly; those files

@@ -1,9 +1,9 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Pug.Scheduling.Models;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling.JobHandler.Abstractions
+namespace Pug.Schedula.JobHandler.Abstractions
 {
 	// Executes the business logic of one run of a job type. A handler is created per run by the
 	// IScheduledJobHandlerFactory registered for the job type, and disposed by the worker once its

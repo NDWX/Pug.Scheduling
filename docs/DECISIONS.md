@@ -1,4 +1,4 @@
-# Pug.Scheduling — Design Decisions
+# Pug.Schedula — Design Decisions
 
 Decision log for the scheduled-report-generation initiative (approved plan:
 `~/.claude/plans/consider-the-following-requirements-rustling-eagle.md`). Each entry records the
@@ -9,7 +9,7 @@ decision and the reasoning, so work can resume without the original conversation
 Customers of the user's .NET microservice SaaS want reports generated on a schedule and emailed.
 On-demand report generation already exists in the SaaS. Agreed shape (2026-08-19/20):
 
-- **Hybrid landing**: generic scheduling (`Pug.Scheduling`, this repo) and generic report
+- **Hybrid landing**: generic scheduling (`Pug.Schedula`, this repo) and generic report
   definition/configuration (`Pug.ReportConfigurations`, Phase 2, not yet started) as reusable
   Pug.* NuGet packages; report rendering, the `ScheduledReportJobHandler`, and email sending stay
   app-specific in the SaaS.
@@ -95,14 +95,14 @@ the worker times its claim by; `ClaimExpiry` stays informational.
 
 ## D6 — Lease claiming is its own abstraction with its own store (user directive) — SUPERSEDED by D23
 
-Historical: the lease provider and the `Pug.Scheduling.Leases*` projects were removed in #10; the
+Historical: the lease provider and the `Pug.Schedula.Leases*` projects were removed in #10; the
 lease now lives on the schedule row (D23).
 
 `IExecutionLeaseProvider { TryAcquireAsync( schedule, claimant, expiry ), RenewAsync,
 ReleaseAsync, GetAsync }` in Abstractions. Implementation (in-memory, database — same or
 different DB — or remote lock service) is transparent to the coordinator; lease state is **never
 stored with the schedule** (no lease columns; `ScheduleInfo.ExecutionLease` is composed from the
-provider at read time). `Pug.Scheduling.Leases` implements it over its own
+provider at read time). `Pug.Schedula.Leases` implements it over its own
 `Leases.Data.Abstractions` store (Postgres/SQLite: single-statement conditional upsert
 `insert … on conflict(schedule) do update … where expired-or-own`, so exclusivity is the store's
 atomicity and any number of coordinators race safely). An InMemory provider was considered and
@@ -172,7 +172,7 @@ the marker) — deliberate.
 `nextRun` while a run was active, so the occurrence was duplicated after a crash.
 - **Run-now is refused while a run is active, live or lapsed** (awaiting adoption):
   `RunInProgressException { Schedule, Run, Holder, LeaseExpiry }`, 409 over HTTP with a
-  `RunInProgressResultInfo` body (`Pug.Scheduling.WebApi.Models`); the client rebuilds the exception.
+  `RunInProgressResultInfo` body (`Pug.Schedula.WebApi.Models`); the client rebuilds the exception.
 - **The marker never moves `nextRun`.** `RequestRunAsync`, `ClearRunRequestAsync` and the defensive
   clearing are gone; the claim that honors the request clears it in its own unit.
 - **Manual runs are not retried**: a failed manual run leaves the occurrence grid alone.
@@ -270,9 +270,9 @@ the "only when idle" rule above is history.
 
 `IJobTypeRegistry` (Abstractions) separates what is *schedulable* at the API host from what is
 *executable* where (handlers may live in other processes). Scheduler DI
-(`Pug.Scheduling.DependencyInjection`): `AddJobPayloadValidator<T>(jobType)` (keyed singleton) and
+(`Pug.Schedula.DependencyInjection`): `AddJobPayloadValidator<T>(jobType)` (keyed singleton) and
 `AddSchedulableJobType(jobType)`, both of which mark the type schedulable. Worker DI
-(`Pug.Scheduling.Worker.DependencyInjection`, D19): `AddScheduledJobHandler<T>(jobType)` and
+(`Pug.Schedula.Worker.DependencyInjection`, D19): `AddScheduledJobHandler<T>(jobType)` and
 `AddScheduledJobHandlerFactory<T>(jobType)`, which register how a type is *executed* and no longer
 mark it schedulable — an in-process host calls `AddSchedulableJobType` as well. Unregistered job
 types are rejected at registration.
@@ -301,15 +301,15 @@ makes the call. This leaves one extension point instead of two.
   pass it on.
 - **The worker disposes handlers** after every run (`IAsyncDisposable`, else `IDisposable`),
   whatever the outcome; dispose failures are logged and swallowed.
-- **Two new projects.** `Pug.Scheduling.JobHandler.Abstractions` (multi-target, depends on Models
-  only: all a handler author needs) and `Pug.Scheduling.Worker.DependencyInjection` (net10.0;
+- **Two new projects.** `Pug.Schedula.JobHandler.Abstractions` (multi-target, depends on Models
+  only: all a handler author needs) and `Pug.Schedula.Worker.DependencyInjection` (net10.0;
   `AddSchedulingWorker` — `AddSchedulingWorkers` since D20 — `AddScheduledJobHandler<T>`,
   `AddScheduledJobHandlerFactory<T>`). The
   worker host's DI is separate from the scheduler's because an out-of-process worker host must not
-  reference `Pug.Scheduling`, the data stores or the lease stores. `AddScheduledJobHandler<T>` keeps
+  reference `Pug.Schedula`, the data stores or the lease stores. `AddScheduledJobHandler<T>` keeps
   one DI scope per run: its factory creates the scope and the returned handler wrapper disposes it.
 - **Behaviour change:** handler registration no longer marks a job type schedulable; that bookkeeping
-  stays in `Pug.Scheduling.DependencyInjection` (`AddSchedulableJobType`, `AddJobPayloadValidator`).
+  stays in `Pug.Schedula.DependencyInjection` (`AddSchedulableJobType`, `AddJobPayloadValidator`).
 - Worker logging was completed (started/stopping, paused/resumed, claimed, finished, timed out,
   failures, dispose failures; Debug for empty polls and renewals).
 
@@ -322,15 +322,15 @@ segment is the default of a host-configurable base path, and each surface takes 
 
 | Extension | Package | Routes |
 |---|---|---|
-| `MapSchedulingEndpoints()` | `Pug.Scheduling.WebApi` | `GET/POST schedules`, `GET/PUT/DELETE schedules/{identifier}`, `POST schedules/{identifier}/pause|resume|run`, `GET schedules/{identifier}/runs` |
-| `MapExecutionCoordinatorEndpoints()` | `Pug.Scheduling.WebApi` | `POST executionCoordinator/JobRunClaims`, `POST executionCoordinator/JobRuns/{run}/leaseRenewal?claimant=&worker=`, `POST executionCoordinator/JobRuns/{run}/abandonment?claimant=&worker=` (D27), `POST executionCoordinator/JobRuns/{run}/completion?claimant=&worker=` |
-| `MapSchedulerWorkerEndpoints()` | `Pug.Scheduling.Worker.WebApi` | `GET workers`, `GET workers/{worker}`, `POST workers/{worker}/pause|resume` (D20) |
+| `MapSchedulingEndpoints()` | `Pug.Schedula.WebApi` | `GET/POST schedules`, `GET/PUT/DELETE schedules/{identifier}`, `POST schedules/{identifier}/pause|resume|run`, `GET schedules/{identifier}/runs` |
+| `MapExecutionCoordinatorEndpoints()` | `Pug.Schedula.WebApi` | `POST executionCoordinator/JobRunClaims`, `POST executionCoordinator/JobRuns/{run}/leaseRenewal?claimant=&worker=`, `POST executionCoordinator/JobRuns/{run}/abandonment?claimant=&worker=` (D27), `POST executionCoordinator/JobRuns/{run}/completion?claimant=&worker=` |
+| `MapSchedulerWorkerEndpoints()` | `Pug.Schedula.Worker.WebApi` | `GET workers`, `GET workers/{worker}`, `POST workers/{worker}/pause|resume` (D20) |
 
 - **Coordinator endpoints are the out-of-process worker's transport** (user directive): the wire
   contract is `IExecutionCoordinator` unchanged, so D5 holds over HTTP — a remote worker still
   never reaches the data backend, and due-ness/misfire/retry/next-occurrence stay behind the
   facade. Request bodies `JobRunClaimRequest { Claimant, Worker, JobType }` (`JobType` optional) and
-  `JobRunCompletion { Result, Outcome }` live in **`Pug.Scheduling.WebApi.Models`** (see D17): HTTP
+  `JobRunCompletion { Result, Outcome }` live in **`Pug.Schedula.WebApi.Models`** (see D17): HTTP
   surface contracts, not domain models — nothing but the transport uses them — and deliberately
   outside the ASP.NET-referencing WebApi packages so a worker host's client never pulls those in. A claim answers `200` with
   the `ClaimedJob`, or `204` when nothing is due (the client maps it back to null). Renewal answers
@@ -338,7 +338,7 @@ segment is the default of a host-configurable base path, and each surface takes 
   failure. Renewal and completion identify the caller by query `claimant` and `worker`; the worker
   number is parsed by the handler, so an omitted or malformed one is a structured 400 like any
   other.
-- **Worker management endpoints are their own package** `Pug.Scheduling.Worker.WebApi` (user
+- **Worker management endpoints are their own package** `Pug.Schedula.Worker.WebApi` (user
   directive): a worker hosted out-of-process reaches the scheduler solely through the coordinator
   transport and must not have to reference packages it does not need. They manage the workers
   hosted in the serving process through `ISchedulerWorkerRegistry`, addressing each by its
@@ -359,7 +359,7 @@ segment is the default of a host-configurable base path, and each surface takes 
   `WorkerSecurityOperations` on `SecurityObjectTypes.SchedulerWorker`, qualified by claimant, with
   no owner exemption.
 - **`ISchedulerWorker` moved to Abstractions and `WorkerInfo` to Models** (from
-  `Pug.Scheduling.Worker`): both WebApi packages multi-target `net6.0;net8.0;net10.0` and cannot
+  `Pug.Schedula.Worker`): both WebApi packages multi-target `net6.0;net8.0;net10.0` and cannot
   reference the net10.0-only worker implementation. `ISchedulerWorkerRegistry` sits beside it for
   the same reason (D20). The interface stays synchronous — it manages
   the locally hosted instance, not a remote one.
@@ -458,12 +458,12 @@ is history.
 
 ## D17 — API clients
 
-`Pug.Scheduling.Client` implements **both** facades over the 1e routes: `SchedulerClient`
+`Pug.Schedula.Client` implements **both** facades over the 1e routes: `SchedulerClient`
 (`IScheduler`) and `ExecutionCoordinatorClient` (`IExecutionCoordinator`), the latter being what an
 out-of-process worker host binds so `SchedulerWorker` runs unchanged against a remote scheduler
 (user directive). Built on `Pug.HttpApiClient` 0.6.0; the package references only Abstractions, so
 a worker host pulls in no ASP.NET-referencing package. **Amended (D35):** `ExecutionCoordinatorClient` now has a package of
-its own, `Pug.Scheduling.ExecutionCoordinator.Client`, so a worker host also pulls in none of the
+its own, `Pug.Schedula.ExecutionCoordinator.Client`, so a worker host also pulls in none of the
 scheduler's contracts.
 
 - **Substitutability is the contract.** The clients reproduce the facades' documented exceptions,
@@ -471,7 +471,7 @@ scheduler's contracts.
   `UnknownRunException`, 400 → `ArgumentException` rebuilt from the `BadRequestResultInfo` body.
   401 stays the transport's `AuthenticationException`: no facade contract covers failing to
   authenticate.
-- **`Pug.Scheduling.WebApi.Models` holds every HTTP surface contract** (user directive):
+- **`Pug.Schedula.WebApi.Models` holds every HTTP surface contract** (user directive):
   `BadRequestResultInfo`, `JobRunClaimRequest`, `JobRunCompletion`. Both the `.WebApi` projects that
   render them and the `.Client` projects that read them back may reference it. It sits apart from
   the domain models — these describe the transport, and nothing in the domain uses them — and apart
@@ -535,7 +535,7 @@ adds detached handlers, `WorkerInfo.DetachedJobs`, and the `CancellationGrace` a
   resolves `IExecutionCoordinator` from the container.
 - **Per-worker management.** `ISchedulerWorker` stays per instance; the single `ISchedulerWorker`
   registration is replaced by `ISchedulerWorkerRegistry { Workers; Find( worker ) }` in
-  Abstractions (implemented by `SchedulerWorkerRegistry` in `Pug.Scheduling.Worker`), so the
+  Abstractions (implemented by `SchedulerWorkerRegistry` in `Pug.Schedula.Worker`), so the
   multi-targeted endpoints can see it. `WorkerInfo` gains `Worker` and `JobType`. Routes and
   authorization: D15. Grants remain `SCHEDULER_WORKER` qualified by the worker's claimant, so a
   group's workers share them.
@@ -665,7 +665,7 @@ row and a separate lease. And no deciding read shared a transaction with its wri
   transitions of `ExecutionCoordinator`; run-now, definition update and delete are `Scheduler`'s. The
   lock replaces every policy-bearing SQL condition (the guard, conditional adoption, the stale
   check).
-- **Rules are small internal pure functions in `Pug.Scheduling`**, unit-tested without a database:
+- **Rules are small internal pure functions in `Pug.Schedula`**, unit-tested without a database:
   `OccurrenceState.Classify` (adopt > MANUAL > RETRY > MISFIRE/SKIP/SCHEDULE),
   `CompletionRules` (retry, manual-run rules, baselines) and `DefinitionRules` (when `nextRun` may
   change). **`IDataSession` holds storage primitives only**: reads (`GetScheduleAsync`/
@@ -677,7 +677,7 @@ row and a separate lease. And no deciding read shared a transaction with its wri
 - **The holder on the schedule row is the authority** for renewal and completion; a completion by a
   holder whose lease lapsed but was not adopted is accepted with a warning. `scheduleRun.claimedBy`
   is audit only. A schedule with a lease always has a run in progress.
-- **Leases projects removed:** the four `Pug.Scheduling.Leases*` projects and
+- **Leases projects removed:** the four `Pug.Schedula.Leases*` projects and
   `IExecutionLeaseProvider` are deleted; `ScheduleInfo.ExecutionLease` is composed from the row.
 - **D20 restart takeover is by holder:** a claim whose holder equals the row's holder adopts the
   unfinished run even while the lease is live.
@@ -704,7 +704,7 @@ row and a separate lease. And no deciding read shared a transaction with its wri
   Since #26 (D34), the claim locks the schedule first like every other unit: its skipping candidate
   read locks the occurrence and its schedule, and a waiting read is each domain's last resort.
 - **Clocks (amended in #12):** `ExecutionCoordinator` and `Scheduler` take an `ISchedulingClock`
-  (`Pug.Scheduling`), not a `TimeProvider`. Every coordination decision and every time they write —
+  (`Pug.Schedula`), not a `TimeProvider`. Every coordination decision and every time they write —
   due-ness (the candidate read included), misfire classification, lease expiry on claim, adoption,
   renewal and abandonment, the completion lapse check, retry and next-occurrence times, run
   `Started`/`Finished`, registration `NextRun` and the audit `ActionContext` stamps — reads "now"
@@ -764,7 +764,7 @@ Microsoft.Data.Sqlite ignores `TransactionScope`, so on SQLite every statement a
   D22). The claim alone uses `RowLock.SkipLocked`, `for update skip locked` (D23, #14). SQLite
   maps every mode to no clause: its `IMMEDIATE` write unit holds the database write lock, so there
   is no row contention to wait on or skip, and a claim there waits for a peer's whole unit.
-- **Shared `DapperDataSessionBase`** (new `Pug.Scheduling.Data.Dapper`): the SQL, row types,
+- **Shared `DapperDataSessionBase`** (new `Pug.Schedula.Data.Dapper`): the SQL, row types,
   `Compose` and the JSON handler are written once. Providers override only the dialect:
   enabled/paused predicate, run-requested predicate, locking clause, current-time expression (#12,
   D23), and SQLite's D18 UTC stamping (`ReadTimestamp`). This replaces the hand-mirrored Postgres session. The due-candidate read is a
@@ -870,11 +870,11 @@ D15's first route segments (`schedules`, `executionCoordinator`, `workers`) are 
 host may also gate each API with its own authorization policies.
 
 - **One options class per API**, in its WebApi package: `SchedulingEndpointOptions`,
-  `ExecutionCoordinatorEndpointOptions` (`Pug.Scheduling.WebApi`) and `SchedulerWorkerEndpointOptions`
-  (`Pug.Scheduling.Worker.WebApi`), each with `BasePath` and `AuthorizationPolicies`. Passed to the
+  `ExecutionCoordinatorEndpointOptions` (`Pug.Schedula.WebApi`) and `SchedulerWorkerEndpointOptions`
+  (`Pug.Schedula.Worker.WebApi`), each with `BasePath` and `AuthorizationPolicies`. Passed to the
   `Map…Endpoints( options? )` call; omitted, today's behaviour. Invalid values throw
   `ArgumentException` when the API is mapped.
-- **Defaults live once** in `Pug.Scheduling.WebApi.Models` (`ApiBasePaths`), with the one
+- **Defaults live once** in `Pug.Schedula.WebApi.Models` (`ApiBasePaths`), with the one
   normalization (`Normalize`: trim `/`, non-empty) that server options and clients share, so a client
   and a server given the same base path agree.
 - **Each Map method makes a `RouteGroupBuilder`** on the base path, applies the authorization once
@@ -891,14 +891,14 @@ host may also gate each API with its own authorization policies.
   the policies admit — a permissive `DefaultPolicy` included — and even under `.AllowAnonymous()`.
   The filter resolves `ISecurityManager`, so a host mapping these APIs must register one; without
   it every request is a 500. Both live once
-  in `Pug.Scheduling.WebApi`'s internal `ApiAccess`, compiled into `Pug.Scheduling.Worker.WebApi` as a
+  in `Pug.Schedula.WebApi`'s internal `ApiAccess`, compiled into `Pug.Schedula.Worker.WebApi` as a
   linked source file, so the worker host still references no server package of the scheduler (D15).
   This is what D16's trust in a missing principal rests on.
 - **The policy is a transport gate, not a grant decision.** It narrows who may call the API at all;
   the facades (`Scheduler`, `ExecutionCoordinator`) and, for worker management, the endpoint handlers
   still enforce the ACL grants (D16, D20), so an in-process caller is held to the same rules.
 - **Clients** take an optional `basePath` (default from `ApiBasePaths`), normalized and validated alike.
-- **`Pug.Scheduling.WebApi` and `Pug.Scheduling.Worker.WebApi` drop net6.0** (net8.0;net10.0) for
+- **`Pug.Schedula.WebApi` and `Pug.Schedula.Worker.WebApi` drop net6.0** (net8.0;net10.0) for
   `MapGroup`; the `NET7_0_OR_GREATER` branches are gone. `Worker.WebApi` now references
   `WebApi.Models` (no ASP.NET dependency) for the defaults.
 
@@ -1366,9 +1366,9 @@ schedules' own retention period and the separate administration facade (marked b
     implemented by `ScheduleRetention`, and an opt-in hosted service registered by
     `AddScheduleRetention( ScheduleRetentionOptions )` that sweeps at start-up and then `Interval` after
     each sweep ends. In-process only: no route and no security operation. The hosted service,
-    `ScheduleRetentionService`, lives in `Pug.Scheduling.Services` (#62; user decision): public, so a
+    `ScheduleRetentionService`, lives in `Pug.Schedula.Services` (#62; user decision): public, so a
     host that wires its own hosted services constructs it itself, and the home of every hosted service
-    of the framework; `Pug.Scheduling.DependencyInjection` only registers it.
+    of the framework; `Pug.Schedula.DependencyInjection` only registers it.
   - **Options:** `ScheduleRetentionOptions { RetentionPeriod = 30 days, DeletedScheduleRetentionPeriod
     = 90 days, Interval = 1 hour }` (plan decision), with `Validate()`: both periods at least 1 day, the
     interval positive and within `TimerBounds`.
@@ -1724,7 +1724,7 @@ last, with the user's decisions marked.
   `PollInterval` late, so a schedule's misfire threshold, and `SchedulerOptions.MinimumMisfireThreshold`,
   must stay larger than the workers' `PollInterval`.
 - **Measurement** (the method of #14 and D33, with the harness kept in the repository,
-  `benchmarking/Pug.Scheduling.ClaimMeasurement`): Postgres 17 in Testcontainers with the database
+  `benchmarking/Pug.Schedula.ClaimMeasurement`): Postgres 17 in Testcontainers with the database
   clock, N coordinator instances claiming back to back, each claim as a worker number of its own,
   runs left active, median of 3 runs. At each empty claim made while claimable work remained, the
   harness records how many occurrences and schedules still had work and when in the run it came; it
@@ -1792,39 +1792,39 @@ last, with the user's decisions marked.
 
 ## D35 — The abstractions split by audience
 
-`Pug.Scheduling.Abstractions` held three audiences' contracts: the scheduler host's (`IScheduler`,
+`Pug.Schedula.Abstractions` held three audiences' contracts: the scheduler host's (`IScheduler`,
 `ISchedulingAdministration`, retention, options), the coordinator's, which workers call, and worker
 management's. Every worker project referenced all of it. Following D28's rule that a worker host
 references nothing it does not need, the contracts are split (user decisions):
 
 | Project | Types | Namespace |
 |---|---|---|
-| `Pug.Scheduling.Common` | `SecurityObjectTypes`, `TimerBounds`, `RunResults`: shared by every side | `Pug.Scheduling` |
-| `Pug.Scheduling.ExecutionCoordinator.Abstractions` | `IExecutionCoordinator`, `ClaimNotHeldException`, `UnknownRunException`, `CoordinatorSecurityOperations` | `Pug.Scheduling` |
-| `Pug.Scheduling.Worker.Abstractions` | `IScheduleWorker`, `IScheduleWorkerRegistry`, `WorkerSecurityOperations`, `WorkerFaults` | `Pug.Scheduling.Worker` |
-| `Pug.Scheduling.ExecutionCoordinator.Models` | `ClaimedJob`, `ScheduledJobContext`, `JobOutcome` | `Pug.Scheduling.Models` |
-| `Pug.Scheduling.Worker.Models` | `WorkerInfo` | `Pug.Scheduling.Models` |
-| `Pug.Scheduling.Abstractions` | the rest: the scheduler host's contracts | `Pug.Scheduling.Abstractions` |
+| `Pug.Schedula.Common` | `SecurityObjectTypes`, `TimerBounds`, `RunResults`: shared by every side | `Pug.Schedula` |
+| `Pug.Schedula.ExecutionCoordinator.Abstractions` | `IExecutionCoordinator`, `ClaimNotHeldException`, `UnknownRunException`, `CoordinatorSecurityOperations` | `Pug.Schedula` |
+| `Pug.Schedula.Worker.Abstractions` | `IScheduleWorker`, `IScheduleWorkerRegistry`, `WorkerSecurityOperations`, `WorkerFaults` | `Pug.Schedula.Worker` |
+| `Pug.Schedula.ExecutionCoordinator.Models` | `ClaimedJob`, `ScheduledJobContext`, `JobOutcome` | `Pug.Schedula.Models` |
+| `Pug.Schedula.Worker.Models` | `WorkerInfo` | `Pug.Schedula.Models` |
+| `Pug.Schedula.Abstractions` | the rest: the scheduler host's contracts | `Pug.Schedula.Abstractions` |
 
-- **Namespaces.** The coordinator's contract is in `Pug.Scheduling`, not
-  `Pug.Scheduling.ExecutionCoordinator`: a namespace of that name would clash with the
-  `Pug.Scheduling.ExecutionCoordinator` class wherever both are seen (CS0434). Code anywhere under
-  `Pug.Scheduling` resolves the `Pug.Scheduling` types without a `using`.
+- **Namespaces.** The coordinator's contract is in `Pug.Schedula`, not
+  `Pug.Schedula.ExecutionCoordinator`: a namespace of that name would clash with the
+  `Pug.Schedula.ExecutionCoordinator` class wherever both are seen (CS0434). Code anywhere under
+  `Pug.Schedula` resolves the `Pug.Schedula` types without a `using`.
 - **References.** The three new projects are contracts (`net6.0;net8.0;net10.0`). Common references
   nothing; the coordinator and worker contracts reference Models and Common, as does
-  `Pug.Scheduling.Abstractions`. `Pug.Scheduling.Worker` references the coordinator, worker and job
-  handler contracts and no longer `Pug.Scheduling.Abstractions`; `Pug.Scheduling.Worker.WebApi`
-  references only the worker contracts (and `WebApi.Models`). `Pug.Scheduling` and
-  `Pug.Scheduling.WebApi` serve both surfaces and reference both.
+  `Pug.Schedula.Abstractions`. `Pug.Schedula.Worker` references the coordinator, worker and job
+  handler contracts and no longer `Pug.Schedula.Abstractions`; `Pug.Schedula.Worker.WebApi`
+  references only the worker contracts (and `WebApi.Models`). `Pug.Schedula` and
+  `Pug.Schedula.WebApi` serve both surfaces and reference both.
 - **The clients split the same way** (user decision). `ExecutionCoordinatorClient` moves into
-  `Pug.Scheduling.ExecutionCoordinator.Client` (namespace `Pug.Scheduling.Client`, unchanged, for the same
+  `Pug.Schedula.ExecutionCoordinator.Client` (namespace `Pug.Schedula.Client`, unchanged, for the same
   clash as above), which references the coordinator contract and `WebApi.Models` only;
-  `Pug.Scheduling.Client` keeps `SchedulerClient` and `SchedulingAdministrationClient` and no longer
+  `Pug.Schedula.Client` keeps `SchedulerClient` and `SchedulingAdministrationClient` and no longer
   references the coordinator contract. The failure translation both share, `ApiFailures`, now depends
   on neither surface (the run-now 409 mapping moved into `SchedulerClient`, its only caller) and is
-  compiled into the coordinator client as a linked source file, as `Pug.Scheduling.Worker.WebApi` does
-  with `ApiAccess.cs`. A remote worker host (`Pug.Scheduling.Worker.DependencyInjection` and
-  `Pug.Scheduling.ExecutionCoordinator.Client`) therefore receives none of the scheduler's contracts.
+  compiled into the coordinator client as a linked source file, as `Pug.Schedula.Worker.WebApi` does
+  with `ApiAccess.cs`. A remote worker host (`Pug.Schedula.Worker.DependencyInjection` and
+  `Pug.Schedula.ExecutionCoordinator.Client`) therefore receives none of the scheduler's contracts.
 - **The worker types are renamed `ScheduleWorker`** (user decision): `IScheduleWorker`,
   `IScheduleWorkerRegistry`, `ScheduleWorker`, `ScheduleWorkerRegistry`, `ScheduleWorkerEndpoints`
   (`MapScheduleWorkerEndpoints()`, endpoint names `GetScheduleWorkers`, `GetScheduleWorkerInfo`,
@@ -1840,26 +1840,26 @@ references nothing it does not need, the contracts are split (user decisions):
   `OccurrenceStatuses`, `RunTriggers` and `MisfireHandlings` stay in Models: only the scheduler side
   (with retention and the store's SQL) uses them.
 - **Models beside their contracts** (user decision): `ClaimedJob` moves to
-  `Pug.Scheduling.ExecutionCoordinator.Models` (referenced by the coordinator contract; it references
-  Models for `ScheduledJobContext`) and `WorkerInfo` to `Pug.Scheduling.Worker.Models` (referenced by the
+  `Pug.Schedula.ExecutionCoordinator.Models` (referenced by the coordinator contract; it references
+  Models for `ScheduledJobContext`) and `WorkerInfo` to `Pug.Schedula.Worker.Models` (referenced by the
   worker contracts, which no longer reference Models; it references nothing). Both keep the namespace
-  `Pug.Scheduling.Models`, so no code changed but the project references.
+  `Pug.Schedula.Models`, so no code changed but the project references.
 - **The run and its outcome** (user decision): `JobOutcome` moves to
-  `Pug.Scheduling.ExecutionCoordinator.Models` too, and `ScheduledJobContext` with it, since Models'
+  `Pug.Schedula.ExecutionCoordinator.Models` too, and `ScheduledJobContext` with it, since Models'
   `ScheduleRun.Outcome` and `OccurrenceInfo.LastOutcome` embed `JobOutcome`, and the coordinator's
   models referencing Models (for `ClaimedJob.Context`) would otherwise make a cycle. The coordinator's
   models now reference only `Pug.Effable`; Models references them. The coordinator contract and the job
-  handler contract reference them and not Models, so `Pug.Scheduling.Worker` and a handler library no
+  handler contract reference them and not Models, so `Pug.Schedula.Worker` and a handler library no
   longer receive Models.
 - **The Web API models split the same way** (user decision), all keeping the namespace
-  `Pug.Scheduling.WebApi.Models`: `Pug.Scheduling.WebApi.Common` (`ApiBasePaths`, `BadRequestResultInfo`:
-  every surface's; references nothing), `Pug.Scheduling.ExecutionCoordinator.WebApi.Models`
+  `Pug.Schedula.WebApi.Models`: `Pug.Schedula.WebApi.Common` (`ApiBasePaths`, `BadRequestResultInfo`:
+  every surface's; references nothing), `Pug.Schedula.ExecutionCoordinator.WebApi.Models`
   (`JobRunClaimRequest`, `JobRunCompletion`; references the coordinator's models and WebApi.Common) and
-  `Pug.Scheduling.WebApi.Models` (the scheduler's and administration's; references Models and
+  `Pug.Schedula.WebApi.Models` (the scheduler's and administration's; references Models and
   WebApi.Common). The coordinator client references the coordinator's Web API models, and
-  `Pug.Scheduling.Worker.WebApi` only WebApi.Common. A remote worker host
-  (`Pug.Scheduling.Worker.DependencyInjection` and `Pug.Scheduling.ExecutionCoordinator.Client`) now
-  receives no scheduler package at all: neither `Pug.Scheduling.Abstractions` nor Models nor the
+  `Pug.Schedula.Worker.WebApi` only WebApi.Common. A remote worker host
+  (`Pug.Schedula.Worker.DependencyInjection` and `Pug.Schedula.ExecutionCoordinator.Client`) now
+  receives no scheduler package at all: neither `Pug.Schedula.Abstractions` nor Models nor the
   scheduler's Web API models.
 
 ## D36 — Distributing the schema (#66)
@@ -1901,7 +1901,7 @@ write, release and apply steps: `docs/schema-steps.md`.
   own manifest, with the same plan and step names on both. Only the loader types are shared:
   `SchemaStep`, `SchemaPlan`, `SchemaRelease`, `SchemaManifest`, `ISchemaReleaseMarker` (each
   provider's marker SQL) and the internal `SchemaLock`. They live in a project of their own,
-  `Pug.Scheduling.Data.Schema` (moved out of `Pug.Scheduling.Data.Dapper` during the work), which
+  `Pug.Schedula.Data.Schema` (moved out of `Pug.Schedula.Data.Dapper` during the work), which
   references only `Pug.Application.Data.Models`: none of them uses Dapper, and the migration adapters
   need them without the session base.
 - **The freeze is a hash lock with a test (user decision).** Each provider's `Schema/schema.lock`
@@ -1936,8 +1936,8 @@ write, release and apply steps: `docs/schema-steps.md`.
   `SchemaManifestTests` checks all of these rules on each provider's manifest and on a manifest
   releasing today's plans with the provider's real marker, so the generated marker steps are covered
   before the first release.
-- **The DbUp adapters (user decision; issue #66's scope):** `Pug.Scheduling.Data.Postgres.DbUp` and
-  `Pug.Scheduling.Data.SQLite.DbUp`, separate packages so the core providers take no DbUp dependency.
+- **The DbUp adapters (user decision; issue #66's scope):** `Pug.Schedula.Data.Postgres.DbUp` and
+  `Pug.Schedula.Data.SQLite.DbUp`, separate packages so the core providers take no DbUp dependency.
   `DbUpSchemaMigration.MigrateSchedulingSchema( connectionString, logger, options )` applies the
   manifest's steps the journal lacks, unreleased plans included, with `WithTransactionPerScript()` (each
   step and its journal row in one transaction) and `WithVariablesDisabled()`, each step under its
@@ -1959,7 +1959,7 @@ write, release and apply steps: `docs/schema-steps.md`.
     The upgrader is built with a null schema: given only the connection string, DbUp would take its
     `Search Path` as the name of a schema to create (the whole list, commas included).
   - **Time limits (review of PR #68):** `DbUpSchemaMigrationOptions`, one type per adapter in the
-    adapter's package (the limits are the adapter's: `Pug.Scheduling.Data.Schema` knows no migration
+    adapter's package (the limits are the adapter's: `Pug.Schedula.Data.Schema` knows no migration
     tool, and the Postgres limits mean nothing on SQLite). Each is null by default, which keeps the
     behaviour without it. Postgres: `CommandTimeout` (DbUp's execution timeout per statement),
     `LockTimeout` (`set local lock_timeout`, prepended to each step as it is handed to DbUp, so the
@@ -1990,17 +1990,17 @@ write, release and apply steps: `docs/schema-steps.md`.
   that the provider package needs (the last of its manifest's releases) with the release the database
   records, and fails the host's start when the database is behind, ahead or cannot be read. Ahead fails
   too (user decision): strict, so a host older than the database's schema never starts against it. It
-  is a hosting sanity check, not a business rule. Sub-phase D placed it in `Pug.Scheduling.Services`,
+  is a hosting sanity check, not a business rule. Sub-phase D placed it in `Pug.Schedula.Services`,
   registered by `AddScheduling`, reading two new `IDataSession` members. Since it only makes sense for a
   host that uses the schema this library provides, it moved:
-  - into a new package, `Pug.Scheduling.Data.Dapper.SchemaValidation`, beside the Dapper stores it
+  - into a new package, `Pug.Schedula.Data.Dapper.SchemaValidation`, beside the Dapper stores it
     checks: `SchemaReleaseCheckService` (an `IHostedLifecycleService` that checks in `StartingAsync`,
     which the host runs before any hosted service's `StartAsync`, so no worker, retention sweep or web
     server starts), the pure rule `SchemaReleaseRules.Compare` (current, behind or ahead, by position in
     the manifest's list of releases), and `AddScheduleStoreSchemaValidation()`, which registers it once.
-    `AddScheduling` registers no check, and `Pug.Scheduling.Services` holds the retention sweep only;
+    `AddScheduling` registers no check, and `Pug.Schedula.Services` holds the retention sweep only;
   - off `IDataSession`: `IScheduleStoreSchemaSession` (`SchemaReleases`, `GetSchemaReleaseAsync()`) is
-    in `Pug.Scheduling.Data.Dapper` and implemented by `DapperDataSessionBase`, so a store of the host's
+    in `Pug.Schedula.Data.Dapper` and implemented by `DapperDataSessionBase`, so a store of the host's
     own implements nothing extra. `GetSchemaReleaseAsync()` reads the catalog first (the
     `TableExistsQuery` dialect hook: `to_regclass` on Postgres, `sqlite_master` on SQLite), so a missing
     table reads as no release. The release list sits on the session, although it is a constant of the
@@ -2036,7 +2036,7 @@ for 1.0, continuous integration and a release pipeline. How to release: `RELEASI
   Version 0.x promises no compatibility and the contracts still change with most issues, so separate
   version lines would only add bookkeeping.
 - **Exact versions between the packages (user decision).** Each package depends on the other
-  Pug.Scheduling packages at exactly its own version (`[0.1.0]`), so a host cannot restore packages of
+  Pug.Schedula packages at exactly its own version (`[0.1.0]`), so a host cannot restore packages of
   two 0.x releases side by side: a mismatch fails at package restore instead of at run time. `dotnet pack`
   writes a minimum version (`>=`) for a project reference, so the root `Directory.Build.targets` rewrites
   the versions NuGet's pack targets collect and fails the pack if that rewrite stops applying (it relies
@@ -2046,12 +2046,12 @@ for 1.0, continuous integration and a release pipeline. How to release: `RELEASI
     `ExecutionCoordinator.Abstractions`, `Worker.Abstractions`, `JobHandler.Abstractions`,
     `WebApi.Common`, `WebApi.Models` and `ExecutionCoordinator.WebApi.Models`, versioned independently
     under strict semantic versioning.
-  - **Server:** `Pug.Scheduling`, `Services`, `DependencyInjection`, `WebApi`, `Data.Abstractions`,
+  - **Server:** `Pug.Schedula`, `Services`, `DependencyInjection`, `WebApi`, `Data.Abstractions`,
     `Data.Dapper`, `Data.Schema`, `Data.Postgres`, `Data.SQLite`, both DbUp adapters and
     `Data.Dapper.SchemaValidation`, moving together as one version, after which a schema release is
     named. `Data.Abstractions` belongs here despite its name: `IDataSession` gains members with most
     features, and a provider built against an earlier `IDataSession`, loaded beside a later
-    `Pug.Scheduling`, fails to load at run time. The server line's packages therefore keep exact versions
+    `Pug.Schedula`, fails to load at run time. The server line's packages therefore keep exact versions
     between them, and depend on the contracts at a minimum version, which lets the contracts move on
     their own.
   - **Worker and client:** `Worker`, `Worker.DependencyInjection`, `Worker.WebApi`, `Client` and
@@ -2069,12 +2069,12 @@ for 1.0, continuous integration and a release pipeline. How to release: `RELEASI
   the contracts' references relaxed to a minimum version and the validation baselines are made at 1.0,
   in an issue of their own.
 - **Tag per product (user decision; the pattern of Pug.Sal and Pug.Sqetch).** During 0.x the tag
-  `scheduling-v<X.Y.Z>` releases every package at `X.Y.Z`, and `scheduling-pre-v<X.Y.Z>` makes the
+  `schedula-v<X.Y.Z>` releases every package at `X.Y.Z`, and `schedula-pre-v<X.Y.Z>` makes the
   pre-release `X.Y.Z-pre.<UTC stamp>`; the tag's `X.Y.Z` must equal `<Version>`. A manual run of the
   release workflow is a dry run that tests and packs `<Version>-dev.<stamp>` (or `<Version>` itself when
   asked to build as a release, below) and publishes nothing. From
-  1.0 each line gets a prefix of its own (`scheduling_contracts-v`, `scheduling_server-v`,
-  `scheduling_worker-v`, the underscore keeping the `scheduling-*` patterns from matching them), with
+  1.0 each line gets a prefix of its own (`schedula_contracts-v`, `schedula_server-v`,
+  `schedula_worker-v`, the underscore keeping the `schedula-*` patterns from matching them), with
   each line's version in a props file of its own.
 - **Tags on `main` (user decision).** Release and pre-release tags go on `main`, after `develop` is merged
   into it; the release workflow's first job fails for a tagged commit that is not on `origin/main`. It
@@ -2111,12 +2111,12 @@ for 1.0, continuous integration and a release pipeline. How to release: `RELEASI
   matches the repository, the workflow file and the environment, not the ref, and an environment that a
   job creates on first use has no protection, so the environment's protection is the gate (review of
   PR #70): it is created, before the first tag, with required reviewers and a deployment rule admitting
-  only tags matching `scheduling-v*` and `scheduling-pre-v*`, and a tag ruleset restricting those tags
+  only tags matching `schedula-v*` and `schedula-pre-v*`, and a tag ruleset restricting those tags
   to the owner is recommended (`RELEASING.md`, One-time setup). The push stage takes only `X.Y.Z` and
   `X.Y.Z-pre.<stamp>` on nuget.org and fails there for a pre-release of a released `X.Y.Z`, rather than
   skipping it as it does for the previews on GitHub Packages, so a draft never claims packages that were
   not pushed; the release stage checks that `dist/` holds packages at the version the tag builds.
-  The `pug-scheduling` Claude Code plugin is versioned with the packages: `build/build.ps1` fails when
+  The `pug-schedula` Claude Code plugin is versioned with the packages: `build/build.ps1` fails when
   its `plugin.json` version differs from `<Version>`.
 - **The schema in a release.** A release tag builds, tests and packs with `-p:SchemaRelease=true`: the
   tests refuse unreleased plans (D36), the provider packs refuse a step missing from their lock (D36), and
@@ -2125,7 +2125,7 @@ for 1.0, continuous integration and a release pipeline. How to release: `RELEASI
   unit-tested on every run, the assertion runs in the release build only and reads each provider
   assembly's informational version). The release then attaches, per provider, the file for a new database
   (`Render( null )`) and one upgrade file from each earlier schema release (`Render( release )`), written
-  by `build/Pug.Scheduling.SchemaFiles`, a console project in the solution that is never packed, from the
+  by `build/Pug.Schedula.SchemaFiles`, a console project in the solution that is never packed, from the
   tested build. A pre-release tag and a dry run build without the switch: unreleased plans are allowed in
   a pre-release, which ships no SQL file. A dry run can opt in (the workflow's `schema-release` input), so
   a release commit merged into `main` can be checked before it is tagged; it then builds `<Version>`
@@ -2136,14 +2136,14 @@ for 1.0, continuous integration and a release pipeline. How to release: `RELEASI
 
 ## Verification conventions
 
-Completion gate: `dotnet build Pug.Scheduling.slnx -warnaserror -m:1` clean **and**
-`dotnet test tests/Pug.Scheduling.Tests` green. The store-backed suites (coordinator,
+Completion gate: `dotnet build Pug.Schedula.slnx -warnaserror -m:1` clean **and**
+`dotnet test tests/Pug.Schedula.Tests` green. The store-backed suites (coordinator,
 scheduler, worker groups, migration) are generic over fixture interfaces and run against both
 providers: SQLite (a temporary database per fixture, migrated by the SQLite DbUp adapter,
 `MigrateSchedulingSchema`, which sets WAL mode; the busy timeout in the connection string) and
 PostgreSQL via Testcontainers (one `postgres:17-alpine` container per test run, a database per
 fixture migrated by the Postgres DbUp adapter; D36). The Postgres classes carry `[Trait( "Category", "Postgres" )]`
-and need Docker (on this machine: `sg docker -c "dotnet test tests/Pug.Scheduling.Tests"`); without
+and need Docker (on this machine: `sg docker -c "dotnet test tests/Pug.Schedula.Tests"`); without
 Docker run `--filter "Category!=Postgres"`. The HTTP/API suites stay on SQLite.
 
 ## Phase status (per approved plan; pause for user review after every sub-phase)
@@ -2203,19 +2203,19 @@ Docker run `--filter "Category!=Postgres"`. The HTTP/API suites stay on SQLite.
   failures and extra windows, limits on misfire skips per schedule and per claim, the bound stated and
   measured, the deterministic and stress tests on both providers, and the measurement harness extended
   (D34) — **implemented, awaiting review**.
-- **The abstractions split by audience** — `Pug.Scheduling.Common`, `Pug.Scheduling.ExecutionCoordinator.Abstractions`
-  and `Pug.Scheduling.Worker.Abstractions` out of `Pug.Scheduling.Abstractions`, and
-  `Pug.Scheduling.ExecutionCoordinator.Client` out of `Pug.Scheduling.Client` (D35) — **implemented,
+- **The abstractions split by audience** — `Pug.Schedula.Common`, `Pug.Schedula.ExecutionCoordinator.Abstractions`
+  and `Pug.Schedula.Worker.Abstractions` out of `Pug.Schedula.Abstractions`, and
+  `Pug.Schedula.ExecutionCoordinator.Client` out of `Pug.Schedula.Client` (D35) — **implemented,
   awaiting review**.
 - **Distributing the schema (#66)** — the schema as releases, plans and steps in embedded SQL with a
-  C# manifest per provider (`Pug.Scheduling.Data.Schema`), the hash lock and the release-build check,
+  C# manifest per provider (`Pug.Schedula.Data.Schema`), the hash lock and the release-build check,
   the DbUp adapters (`MigrateSchedulingSchema`), the file for database administrators (`Render`), and
-  the opt-in start-up check (`Pug.Scheduling.Data.Dapper.SchemaValidation`) (D36) — **implemented,
+  the opt-in start-up check (`Pug.Schedula.Data.Dapper.SchemaValidation`) (D36) — **implemented,
   awaiting review**.
 - **Versioning and the release pipeline (#69)** — one source of package metadata with one 0.x version
   and exact versions between the packages (sub-phase A); the build script and continuous integration
   with previews from `develop` to GitHub Packages (sub-phase B); the release workflow on
-  `scheduling-v` / `scheduling-pre-v` tags on `main`, the tested build packed once, nuget.org through
+  `schedula-v` / `schedula-pre-v` tags on `main`, the tested build packed once, nuget.org through
   trusted publishing, a draft GitHub release with the SQL files for database administrators, the schema
   release version guard, and `RELEASING.md` (sub-phase C) (D37) — **implemented, awaiting review**. Next:
   the first release (0.1.0), whose release commit follows `RELEASING.md`.

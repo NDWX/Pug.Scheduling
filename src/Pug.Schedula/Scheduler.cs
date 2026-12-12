@@ -1,11 +1,11 @@
 using Pug.Application.Data;
 using Pug.Application.Security;
 using Pug.Effable;
-using Pug.Scheduling.Abstractions;
-using Pug.Scheduling.Data.Abstractions;
-using Pug.Scheduling.Models;
+using Pug.Schedula.Abstractions;
+using Pug.Schedula.Data.Abstractions;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling
+namespace Pug.Schedula
 {
 	// Management facade over the schedule store: configuration and observation only — never
 	// execution. Enforces validation, service-level defaults, and authorization (owner rule

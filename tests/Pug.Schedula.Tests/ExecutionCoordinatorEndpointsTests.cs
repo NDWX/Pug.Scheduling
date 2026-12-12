@@ -1,10 +1,10 @@
 using System.Net;
-using Pug.Scheduling.Models;
-using Pug.Scheduling.WebApi.Models;
-using Pug.Scheduling.Tests.Infrastructure;
+using Pug.Schedula.Models;
+using Pug.Schedula.WebApi.Models;
+using Pug.Schedula.Tests.Infrastructure;
 
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 /// <summary>
 /// Endpoint tests for the transport an externally hosted worker binds

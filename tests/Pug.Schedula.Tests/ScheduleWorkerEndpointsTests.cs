@@ -1,10 +1,10 @@
 using System.Net;
-using Pug.Scheduling.Models;
-using Pug.Scheduling.Tests.Infrastructure;
-using Pug.Scheduling.Worker;
-using Pug.Scheduling.Worker.WebApi;
+using Pug.Schedula.Models;
+using Pug.Schedula.Tests.Infrastructure;
+using Pug.Schedula.Worker;
+using Pug.Schedula.Worker.WebApi;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 /// <summary>
 /// Worker management endpoints have no owner exemption: every operation requires an explicit

@@ -1,7 +1,7 @@
-using Pug.Scheduling.JobHandler.Abstractions;
-using Pug.Scheduling.Models;
+using Pug.Schedula.JobHandler.Abstractions;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling.Tests.Infrastructure;
+namespace Pug.Schedula.Tests.Infrastructure;
 
 /// <summary>
 /// Handler that runs a supplied delegate for each claimed job and counts its disposals — the job

@@ -1,6 +1,6 @@
-using Pug.Scheduling.Models;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling.Worker
+namespace Pug.Schedula.Worker
 {
 	// Management surface of a worker instance: pause/resume claiming and inspect runtime status.
 	// Pausing stops new claims; jobs already executing run to completion. Authorization is the

@@ -1,8 +1,8 @@
 using System.Data;
-using Pug.Scheduling.Data.Abstractions;
-using Pug.Scheduling.Data.Dapper;
+using Pug.Schedula.Data.Abstractions;
+using Pug.Schedula.Data.Dapper;
 
-namespace Pug.Scheduling.Data.Postgres
+namespace Pug.Schedula.Data.Postgres
 {
 	// The PostgreSQL dialect of the schedule store. Npgsql enlists in the ambient TransactionScope
 	// natively, so unlike SQLite this session needs no enlistment of its own; timestamptz columns

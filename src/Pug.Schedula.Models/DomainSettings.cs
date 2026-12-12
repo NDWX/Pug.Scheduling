@@ -1,7 +1,7 @@
 using System.Runtime.Serialization;
 using Pug.Effable;
 
-namespace Pug.Scheduling.Models
+namespace Pug.Schedula.Models
 {
 	// The settings of one domain (docs/design/occurrences.md, section 4.3), stored in the schedule
 	// store and managed through ISchedulingAdministration. A null setting means the default below; a

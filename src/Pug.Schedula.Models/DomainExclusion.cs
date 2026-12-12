@@ -2,7 +2,7 @@ using System;
 using System.Runtime.Serialization;
 using Pug.Effable;
 
-namespace Pug.Scheduling.Models
+namespace Pug.Schedula.Models
 {
 	// An exclusion of a domain's work from shared claims (docs/design/domain-partitioned-claims.md,
 	// section 6), stored in the schedule store and managed through ISchedulingAdministration. A shared

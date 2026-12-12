@@ -1,9 +1,9 @@
 using Pug.Effable;
-using Pug.Scheduling.Data.Abstractions;
-using Pug.Scheduling.Models;
-using Pug.Scheduling.Tests.Infrastructure;
+using Pug.Schedula.Data.Abstractions;
+using Pug.Schedula.Models;
+using Pug.Schedula.Tests.Infrastructure;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 // A UnitsOfWork unit is one local transaction on every provider: its writes commit or roll back
 // together, and a write unit that reads and then writes is not overtaken by a concurrent one. On

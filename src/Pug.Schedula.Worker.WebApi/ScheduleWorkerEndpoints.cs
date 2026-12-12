@@ -3,11 +3,11 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Pug.Application.Security;
-using Pug.Scheduling.Models;
-using Pug.Scheduling.WebApi;
-using Pug.Scheduling.WebApi.Models;
+using Pug.Schedula.Models;
+using Pug.Schedula.WebApi;
+using Pug.Schedula.WebApi.Models;
 
-namespace Pug.Scheduling.Worker.WebApi;
+namespace Pug.Schedula.Worker.WebApi;
 
 public static class ScheduleWorkerEndpoints
 {

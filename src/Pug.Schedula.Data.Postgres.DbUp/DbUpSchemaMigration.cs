@@ -3,9 +3,9 @@ using DbUp.Builder;
 using DbUp.Engine;
 using Microsoft.Extensions.Logging;
 using Npgsql;
-using Pug.Scheduling.Data.Schema;
+using Pug.Schedula.Data.Schema;
 
-namespace Pug.Scheduling.Data.Postgres
+namespace Pug.Schedula.Data.Postgres
 {
 	// Migrates a PostgreSQL schedule store with DbUp: every step of the provider's manifest
 	// (ScheduleStoreSchema) that the database's journal does not list yet, in manifest order. A database

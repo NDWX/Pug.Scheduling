@@ -1,4 +1,4 @@
-namespace Pug.Scheduling.Data.Schema
+namespace Pug.Schedula.Data.Schema
 {
 	// A plan groups the steps of one schema change (one issue or task) in the order they run, and names
 	// the plans whose objects those steps need. Plan and step names are kebab-case; each step's SQL is

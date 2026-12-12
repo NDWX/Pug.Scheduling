@@ -1,6 +1,6 @@
-using Pug.Scheduling.Models;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling.JobHandler.Abstractions
+namespace Pug.Schedula.JobHandler.Abstractions
 {
 	// Creates the handler for one run. The worker calls Create once per claimed run and disposes
 	// the handler afterwards. Third-party code: an exception or null return from Create is

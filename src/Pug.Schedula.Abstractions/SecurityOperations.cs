@@ -1,4 +1,4 @@
-namespace Pug.Scheduling.Abstractions
+namespace Pug.Schedula.Abstractions
 {
 	// Operations checked against SecurityObjectTypes.Schedule, one per IScheduler capability,
 	// except CreateOnBehalf, which is checked against the owner principal (the owner's Type and

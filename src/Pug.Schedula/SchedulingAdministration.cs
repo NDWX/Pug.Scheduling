@@ -1,10 +1,10 @@
 using Pug.Application.Data;
 using Pug.Application.Security;
-using Pug.Scheduling.Abstractions;
-using Pug.Scheduling.Data.Abstractions;
-using Pug.Scheduling.Models;
+using Pug.Schedula.Abstractions;
+using Pug.Schedula.Data.Abstractions;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling
+namespace Pug.Schedula
 {
 	// Administration facade over the schedule store: a domain's settings (DomainSettings) and its
 	// exclusions from shared claims (DomainExclusion). Every operation requires its

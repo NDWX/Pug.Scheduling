@@ -6,20 +6,20 @@
 		<Nullable>enable</Nullable>
 		<!-- The provider's namespace: a namespace ending in ".DbUp" would shadow the DbUp namespace for
 		     every file in it (CS0234). -->
-		<RootNamespace>Pug.Scheduling.Data.SQLite</RootNamespace>
-		<Title>Pug.Scheduling.Data.SQLite.DbUp</Title>
-		<Description>Migrates the SQLite schedule store of the Pug.Scheduling job scheduling framework with DbUp, in one call, and sets the database's WAL journal mode.</Description>
+		<RootNamespace>Pug.Schedula.Data.SQLite</RootNamespace>
+		<Title>Pug.Schedula.Data.SQLite.DbUp</Title>
+		<Description>Migrates the SQLite schedule store of the Pug.Schedula job scheduling framework with DbUp, in one call, and sets the database's WAL journal mode.</Description>
 		<PackageTags>Pug Scheduling Framework SQLite Data Schema Migration DbUp</PackageTags>
 	</PropertyGroup>
 
 	<ItemGroup>
-		<InternalsVisibleTo Include="Pug.Scheduling.Tests" />
+		<InternalsVisibleTo Include="Pug.Schedula.Tests" />
 	</ItemGroup>
 
 	<ItemGroup>
 		<!-- The provider brings Microsoft.Data.Sqlite.Core 10.0.0, above the 9.0.10 dbup-sqlite 6.0.4 needs; the
 		     host supplies the native SQLite bundle, as for the provider. -->
-		<ProjectReference Include="../Pug.Scheduling.Data.SQLite/Pug.Scheduling.Data.SQLite.csproj" />
+		<ProjectReference Include="../Pug.Schedula.Data.SQLite/Pug.Schedula.Data.SQLite.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>

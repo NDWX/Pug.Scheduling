@@ -1,8 +1,8 @@
 using System.Collections.Generic;
 using System.Threading.Tasks;
-using Pug.Scheduling.Models;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling.Abstractions
+namespace Pug.Schedula.Abstractions
 {
 	// Optional per-job-type validation of schedule definitions at registration and update time,
 	// registered against the job type key. The scheduler validates recurrence, time zone, and

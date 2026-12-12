@@ -3,11 +3,11 @@ using System.Text.RegularExpressions;
 using Dapper;
 using Microsoft.Data.Sqlite;
 using Npgsql;
-using Pug.Scheduling.Data.Schema;
-using Pug.Scheduling.Tests.Infrastructure;
-using static Pug.Scheduling.Tests.SchemaManifestTests;
+using Pug.Schedula.Data.Schema;
+using Pug.Schedula.Tests.Infrastructure;
+using static Pug.Schedula.Tests.SchemaManifestTests;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 // The DBA file, SchemaManifest.Render (issue #66): its shape on a manifest built here, with no database.
 public class SchemaRenderTests
@@ -37,7 +37,7 @@ public class SchemaRenderTests
 		string header = file[ ..file.IndexOf( "\n\n-- precondition", StringComparison.Ordinal ) ];
 
 		Assert.All( header.Split( '\n' ), line => Assert.StartsWith( "-- ", line ) );
-		Assert.StartsWith( "-- Pug.Scheduling: the schema upgrade of the test store, to run by hand.\n", header );
+		Assert.StartsWith( "-- Pug.Schedula: the schema upgrade of the test store, to run by hand.\n", header );
 		Assert.Contains( "-- Releases applied: 0.2.0.\n", header );
 		Assert.Contains( "-- The database must already hold release 0.1.0 ", header );
 		Assert.Contains( "migrated by hand, with the file of each later release, for its\n-- whole life", header );
@@ -298,7 +298,7 @@ public class SqliteSchemaRenderApplyTests : SchemaRenderApplyTests
 	protected override string SelectNothingFrom( string table ) => $"select c from {table} where 0;\n";
 
 	protected override Task<string> CreateDatabaseAsync() =>
-		Task.FromResult( $"Data Source={Path.Combine( Path.GetTempPath(), $"pug_scheduling_render_{Guid.NewGuid():N}.db" )};Pooling=False;" );
+		Task.FromResult( $"Data Source={Path.Combine( Path.GetTempPath(), $"pug_schedula_render_{Guid.NewGuid():N}.db" )};Pooling=False;" );
 
 	protected override Task DropDatabaseAsync( string connectionString )
 	{
@@ -378,7 +378,7 @@ public class PostgresSchemaRenderApplyTests : SchemaRenderApplyTests
 
 	protected override string SelectNothingFrom( string table ) => $"select c from {table} where false;\n";
 
-	protected override Task<string> CreateDatabaseAsync() => PostgresTestServer.CreateDatabaseAsync( "pug_scheduling_render" );
+	protected override Task<string> CreateDatabaseAsync() => PostgresTestServer.CreateDatabaseAsync( "pug_schedula_render" );
 
 	protected override Task DropDatabaseAsync( string connectionString ) => PostgresTestServer.DropDatabaseAsync( connectionString );
 

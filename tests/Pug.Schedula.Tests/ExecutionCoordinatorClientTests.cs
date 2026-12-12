@@ -1,11 +1,11 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Pug.Application.Security;
-using Pug.Scheduling.Abstractions;
-using Pug.Scheduling.Client;
-using Pug.Scheduling.Models;
-using Pug.Scheduling.Tests.Infrastructure;
+using Pug.Schedula.Abstractions;
+using Pug.Schedula.Client;
+using Pug.Schedula.Models;
+using Pug.Schedula.Tests.Infrastructure;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 /// <summary>
 /// Round-trips <see cref="IExecutionCoordinator"/> through the API client — the binding an

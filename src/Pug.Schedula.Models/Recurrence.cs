@@ -2,7 +2,7 @@ using System;
 using System.ComponentModel.DataAnnotations;
 using System.Runtime.Serialization;
 
-namespace Pug.Scheduling.Models
+namespace Pug.Schedula.Models
 {
 	// When the schedule fires. Exactly one of CronExpression or Interval must be specified.
 	[DataContract]

@@ -1,6 +1,6 @@
 using System;
 
-namespace Pug.Scheduling.WebApi.Models
+namespace Pug.Schedula.WebApi.Models
 {
 	/// <summary>
 	/// The default base path of each HTTP API, defined once so the endpoints a host maps and the

@@ -1,8 +1,8 @@
 using System.ComponentModel.DataAnnotations;
 using System.Runtime.Serialization;
-using Pug.Scheduling.Models;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling.WebApi.Models
+namespace Pug.Schedula.WebApi.Models
 {
 	// The body of POST {schedules}: the schedule's definition and, optionally, the state it is
 	// registered in (IScheduler.RegisterAsync; issue #17). Shared by the endpoint and the client.

@@ -1,13 +1,13 @@
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Pug.Scheduling.Abstractions;
+using Pug.Schedula.Abstractions;
 
-namespace Pug.Scheduling.Services
+namespace Pug.Schedula.Services
 {
 	// The hosted service that sweeps the schedule store (IScheduleRetention): at start-up, then again
 	// interval after each sweep ends. A sweep that fails is logged and the next one is tried after the
 	// interval, so a store outage never stops retention for good. AddScheduleRetention (in
-	// Pug.Scheduling.DependencyInjection) registers it; a host that wires its own hosted services may
+	// Pug.Schedula.DependencyInjection) registers it; a host that wires its own hosted services may
 	// construct it itself.
 	public sealed class ScheduleRetentionService : BackgroundService
 	{

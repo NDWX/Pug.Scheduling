@@ -1,8 +1,8 @@
 using Microsoft.Extensions.DependencyInjection;
-using Pug.Scheduling.JobHandler.Abstractions;
-using Pug.Scheduling.Models;
+using Pug.Schedula.JobHandler.Abstractions;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling.Worker.DependencyInjection
+namespace Pug.Schedula.Worker.DependencyInjection
 {
 	// Creates the handler registered (keyed, scoped) for the job type from a dedicated
 	// dependency-injection scope per run, so handlers may take scoped dependencies. The scope

@@ -1,7 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using System.Runtime.Serialization;
 
-namespace Pug.Scheduling.WebApi.Models
+namespace Pug.Schedula.WebApi.Models
 {
 	// Body of the 409 response to an action on a deleted schedule (ScheduleDeletedException). Its
 	// Reason, DELETED, tells it apart from a refused run-now (RunNowRefusedResultInfo, whose reasons

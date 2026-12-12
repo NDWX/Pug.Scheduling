@@ -1,14 +1,14 @@
 ---
 name: scheduling-api
-description: Use when an application creates or manages Pug.Scheduling schedules, i.e. calling IScheduler in-process or over HTTP with SchedulerClient (and its basePath) to register a schedule (ScheduleDefinition, cron with an IANA time zone or an interval, NotBefore/NotAfter, misfire and retry policies, timeout and their defaults), register on behalf of another owner (CREATE_ON_BEHALF), list, read, choose the initial state (ScheduleStateRequirement: enabled, paused, first run time), update a definition (and what happens to the schedule's occurrences), delete (soft: 409 ScheduleDeletedException afterwards), pause, resume (RUN_ALL's count of missed occurrences), enable, disable (cancel or keep), run now (409 RunNowRefusedException / RunNowRefusedResultInfo while disabled, paused or while a manual run is pending), let a schedule run several instances at once (AllowMultipleInstances), read or set a domain's settings (ISchedulingAdministration, SchedulingAdministrationClient, GET/PUT schedulingDomains/settings?domain=, GET_DOMAIN_SETTINGS / SET_DOMAIN_SETTINGS) or read run history, or when handling its exceptions, HTTP status codes, SecurityOperations and the owner rule.
+description: Use when an application creates or manages Pug.Schedula schedules, i.e. calling IScheduler in-process or over HTTP with SchedulerClient (and its basePath) to register a schedule (ScheduleDefinition, cron with an IANA time zone or an interval, NotBefore/NotAfter, misfire and retry policies, timeout and their defaults), register on behalf of another owner (CREATE_ON_BEHALF), list, read, choose the initial state (ScheduleStateRequirement: enabled, paused, first run time), update a definition (and what happens to the schedule's occurrences), delete (soft: 409 ScheduleDeletedException afterwards), pause, resume (RUN_ALL's count of missed occurrences), enable, disable (cancel or keep), run now (409 RunNowRefusedException / RunNowRefusedResultInfo while disabled, paused or while a manual run is pending), let a schedule run several instances at once (AllowMultipleInstances), read or set a domain's settings (ISchedulingAdministration, SchedulingAdministrationClient, GET/PUT schedulingDomains/settings?domain=, GET_DOMAIN_SETTINGS / SET_DOMAIN_SETTINGS) or read run history, or when handling its exceptions, HTTP status codes, SecurityOperations and the owner rule.
 ---
 
 # Managing schedules with `IScheduler`
 
-`IScheduler` (`Pug.Scheduling.Abstractions`) is the management API: configuration and observation only. Nothing it does executes a job. Run-now only records an occurrence that a worker claims. It has two implementations with **the same contract, exceptions included**:
+`IScheduler` (`Pug.Schedula.Abstractions`) is the management API: configuration and observation only. Nothing it does executes a job. Run-now only records an occurrence that a worker claims. It has two implementations with **the same contract, exceptions included**:
 
 - **in-process**, `Scheduler`, when your application hosts the scheduler (`AddScheduling`; see `scheduling-host`);
-- **over HTTP**, `SchedulerClient` (`Pug.Scheduling.Client`), against a host that maps `MapSchedulingEndpoints()`.
+- **over HTTP**, `SchedulerClient` (`Pug.Schedula.Client`), against a host that maps `MapSchedulingEndpoints()`.
 
 Code against the interface and choose the implementation in DI. For what the states and triggers mean, see `scheduling-concepts`.
 
@@ -16,13 +16,13 @@ Code against the interface and choose the implementation in DI. For what the sta
 
 | Package | For |
 |---|---|
-| `Pug.Scheduling.Abstractions` | `IScheduler`, `ISchedulingAdministration`, `AdministrationSecurityOperations`, `UnknownScheduleException`, `RunNowRefusedException` (with `RunNowRefusals`), `ScheduleDeletedException`, `SecurityOperations`, `SchedulerOptions` |
-| `Pug.Scheduling.Common` | `RunResults`, `TimerBounds` and `SecurityObjectTypes`, in namespace `Pug.Scheduling` |
-| `Pug.Scheduling.Models` | `ScheduleDefinition`, `Recurrence`, `MisfirePolicy`, `RetryPolicy`, `ScheduleInfo`, `OccurrenceInfo`, `ScheduleRun`, `ScheduleStateRequirement`, `DomainSettings`, and the string constants `MisfireHandlings`, `OccurrenceStatuses`, `RunTriggers` (`RunResults` is in `Pug.Scheduling.Common`). Brings in `Pug.Effable`, whose `Reference` is the owner type (`using Pug.Effable;`) |
-| `Pug.Scheduling.Client` | `SchedulerClient` and `SchedulingAdministrationClient`, on `Pug.HttpApiClient`. Targets `net6.0`, `net8.0` and `net10.0` |
-| `Pug.Scheduling.WebApi.Models` | `ScheduleRegistration` (the registration body), `DomainSettingsRequest` (the domain settings body), `RunNowRefusedResultInfo` and `ScheduleDeletedResultInfo`, for callers reading raw HTTP responses. `BadRequestResultInfo` (the 400 body) is in `Pug.Scheduling.WebApi.Common`; all in namespace `Pug.Scheduling.WebApi.Models` |
+| `Pug.Schedula.Abstractions` | `IScheduler`, `ISchedulingAdministration`, `AdministrationSecurityOperations`, `UnknownScheduleException`, `RunNowRefusedException` (with `RunNowRefusals`), `ScheduleDeletedException`, `SecurityOperations`, `SchedulerOptions` |
+| `Pug.Schedula.Common` | `RunResults`, `TimerBounds` and `SecurityObjectTypes`, in namespace `Pug.Schedula` |
+| `Pug.Schedula.Models` | `ScheduleDefinition`, `Recurrence`, `MisfirePolicy`, `RetryPolicy`, `ScheduleInfo`, `OccurrenceInfo`, `ScheduleRun`, `ScheduleStateRequirement`, `DomainSettings`, and the string constants `MisfireHandlings`, `OccurrenceStatuses`, `RunTriggers` (`RunResults` is in `Pug.Schedula.Common`). Brings in `Pug.Effable`, whose `Reference` is the owner type (`using Pug.Effable;`) |
+| `Pug.Schedula.Client` | `SchedulerClient` and `SchedulingAdministrationClient`, on `Pug.HttpApiClient`. Targets `net6.0`, `net8.0` and `net10.0` |
+| `Pug.Schedula.WebApi.Models` | `ScheduleRegistration` (the registration body), `DomainSettingsRequest` (the domain settings body), `RunNowRefusedResultInfo` and `ScheduleDeletedResultInfo`, for callers reading raw HTTP responses. `BadRequestResultInfo` (the 400 body) is in `Pug.Schedula.WebApi.Common`; all in namespace `Pug.Schedula.WebApi.Models` |
 
-`NotAuthorized` comes from `Pug.Application.Security.Abstractions` (`using Pug.Application.Security;`). Keep every `Pug.Scheduling.*` package at one version.
+`NotAuthorized` comes from `Pug.Application.Security.Abstractions` (`using Pug.Application.Security;`). Keep every `Pug.Schedula.*` package at one version.
 
 ## Calling a remote scheduler
 
@@ -46,8 +46,8 @@ In-process, inject `IScheduler`. **Every call needs a current principal** (`ISec
 
 ```csharp
 using Pug.Effable;
-using Pug.Scheduling.Abstractions;
-using Pug.Scheduling.Models;
+using Pug.Schedula.Abstractions;
+using Pug.Schedula.Models;
 
 string id = await scheduler.RegisterAsync( new ScheduleDefinition
 {

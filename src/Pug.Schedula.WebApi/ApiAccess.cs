@@ -6,7 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Pug.Application.Security;
 
-namespace Pug.Scheduling.WebApi;
+namespace Pug.Schedula.WebApi;
 
 /// <summary>
 /// The transport gate every scheduling API group applies: who may call the API at all. It is not
@@ -17,8 +17,8 @@ namespace Pug.Scheduling.WebApi;
 /// call through its endpoints ever being mistaken for one.
 /// </summary>
 /// <remarks>
-/// This file is compiled into <c>Pug.Scheduling.WebApi</c> and, as a linked source file, into
-/// <c>Pug.Scheduling.Worker.WebApi</c>: all three APIs share one gate, while a worker host still
+/// This file is compiled into <c>Pug.Schedula.WebApi</c> and, as a linked source file, into
+/// <c>Pug.Schedula.Worker.WebApi</c>: all three APIs share one gate, while a worker host still
 /// does not reference this package (D15). Being internal, each assembly carries its own copy.
 /// </remarks>
 internal static class ApiAccess

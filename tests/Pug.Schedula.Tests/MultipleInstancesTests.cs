@@ -1,11 +1,11 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Pug.Effable;
-using Pug.Scheduling.Abstractions;
-using Pug.Scheduling.Data.Abstractions;
-using Pug.Scheduling.Models;
-using Pug.Scheduling.Tests.Infrastructure;
+using Pug.Schedula.Abstractions;
+using Pug.Schedula.Data.Abstractions;
+using Pug.Schedula.Models;
+using Pug.Schedula.Tests.Infrastructure;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 // Several instances of one schedule (ScheduleDefinition.AllowMultipleInstances; issue #53, stage 3)
 // against a real schedule store of each provider: concurrent runs up to the domain's limit, a lowered

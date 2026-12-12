@@ -2,7 +2,7 @@ using System.ComponentModel.DataAnnotations;
 using System.Runtime.Serialization;
 using Pug.Effable;
 
-namespace Pug.Scheduling.Models
+namespace Pug.Schedula.Models
 {
 	// Composed top-level schedule entity: user-authored Definition, scheduler-maintained State,
 	// the live Occurrences, and registration/update audit contexts.

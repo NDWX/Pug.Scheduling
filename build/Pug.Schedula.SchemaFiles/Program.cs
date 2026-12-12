@@ -1,16 +1,16 @@
 using System.Text;
-using Pug.Scheduling.Data.Schema;
-using PostgresSchema = Pug.Scheduling.Data.Postgres.ScheduleStoreSchema;
-using SqliteSchema = Pug.Scheduling.Data.SQLite.ScheduleStoreSchema;
+using Pug.Schedula.Data.Schema;
+using PostgresSchema = Pug.Schedula.Data.Postgres.ScheduleStoreSchema;
+using SqliteSchema = Pug.Schedula.Data.SQLite.ScheduleStoreSchema;
 
-namespace Pug.Scheduling.SchemaFiles
+namespace Pug.Schedula.SchemaFiles
 {
 	// Writes, for each schedule store provider, the SQL files for database administrators that a release
 	// attaches to its GitHub release (docs/schema-steps.md, "Applying the schema"):
 	//
-	//   pug-scheduling-<provider>-<version>.sql              SchemaManifest.Render( null ): every schema
+	//   pug-schedula-<provider>-<version>.sql              SchemaManifest.Render( null ): every schema
 	//                                                        release, for a new database;
-	//   pug-scheduling-<provider>-<release>-to-<version>.sql SchemaManifest.Render( release ), for each
+	//   pug-schedula-<provider>-<release>-to-<version>.sql SchemaManifest.Render( release ), for each
 	//                                                        schema release before the manifest's newest:
 	//                                                        a database at that release upgraded in one file.
 	//
@@ -19,7 +19,7 @@ namespace Pug.Scheduling.SchemaFiles
 	// end at the newest earlier schema release, which is the one its packages need. No upgrade file starts
 	// at the newest schema release, since it would hold no step.
 	//
-	//   Pug.Scheduling.SchemaFiles <output directory> <package version>
+	//   Pug.Schedula.SchemaFiles <output directory> <package version>
 	//
 	// It fails when a provider's manifest has no schema release at all: such a file would hold no step.
 	// build/build.ps1 -Stage schema-files runs it on the build the tests ran, for release builds only
@@ -30,7 +30,7 @@ namespace Pug.Scheduling.SchemaFiles
 		{
 			if( arguments.Length != 2 )
 			{
-				Console.Error.WriteLine( "Usage: Pug.Scheduling.SchemaFiles <output directory> <package version>" );
+				Console.Error.WriteLine( "Usage: Pug.Schedula.SchemaFiles <output directory> <package version>" );
 
 				return 2;
 			}
@@ -65,10 +65,10 @@ namespace Pug.Scheduling.SchemaFiles
 
 			foreach( ( string provider, SchemaManifest manifest ) in stores )
 			{
-				Write( $"pug-scheduling-{provider}-{version}.sql", manifest.Render( null ) );
+				Write( $"pug-schedula-{provider}-{version}.sql", manifest.Render( null ) );
 
 				foreach( SchemaRelease earlier in manifest.Releases.Take( manifest.Releases.Count - 1 ) )
-					Write( $"pug-scheduling-{provider}-{earlier.Name}-to-{version}.sql", manifest.Render( earlier.Name ) );
+					Write( $"pug-schedula-{provider}-{earlier.Name}-to-{version}.sql", manifest.Render( earlier.Name ) );
 			}
 
 			return 0;

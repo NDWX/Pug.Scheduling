@@ -1,6 +1,6 @@
-using Pug.Scheduling.Data.Abstractions;
+using Pug.Schedula.Data.Abstractions;
 
-namespace Pug.Scheduling
+namespace Pug.Schedula
 {
 	// The clock every time-dependent decision of the facades reads: due-ness, misfire, lease
 	// expiry, retry and next-occurrence times, and the run and audit timestamps they write.

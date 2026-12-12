@@ -2,9 +2,9 @@ using System.Data.Common;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Pug.Application.Data;
-using Pug.Scheduling.Data.Abstractions;
+using Pug.Schedula.Data.Abstractions;
 
-namespace Pug.Scheduling.Data.Dapper.SchemaValidation
+namespace Pug.Schedula.Data.Dapper.SchemaValidation
 {
 	// The start-up check of the schedule store's schema (issue #66): it fails the host's start when the
 	// database's schema release is not the one this host's package needs (SchemaReleaseRules): when the
@@ -13,7 +13,7 @@ namespace Pug.Scheduling.Data.Dapper.SchemaValidation
 	// (such as the provider's DbUp package) or the release's SQL file. It is opt-in, for hosts that use the
 	// schema this library provides: AddScheduleStoreSchemaValidation registers it, and a host that wires
 	// its own hosted services may construct it itself. It reads the release through the registered store's
-	// sessions as IScheduleStoreSchemaSession, which only the Pug.Scheduling Dapper stores implement; a
+	// sessions as IScheduleStoreSchemaSession, which only the Pug.Schedula Dapper stores implement; a
 	// store whose sessions do not fails the start, since the check has nothing to validate there.
 	//
 	// The check runs in StartingAsync, not StartAsync: the host calls the StartingAsync of every
@@ -76,7 +76,7 @@ namespace Pug.Scheduling.Data.Dapper.SchemaValidation
 						( unreachable
 							? "Make sure the host can reach the database with its connection string."
 							: "Check that the database user may read the schedulingSchema table, and that the database holds " +
-							  "the schema of a Pug.Scheduling Dapper store, which this check validates." ),
+							  "the schema of a Pug.Schedula Dapper store, which this check validates." ),
 						exception );
 			}
 
@@ -84,7 +84,7 @@ namespace Pug.Scheduling.Data.Dapper.SchemaValidation
 				throw new InvalidOperationException(
 						"The registered schedule store does not provide the schema this check validates, so the host does not " +
 						$"start: its sessions ({foreignSession}) do not implement IScheduleStoreSchemaSession. Remove " +
-						"AddScheduleStoreSchemaValidation from the host's services, or register a Pug.Scheduling Dapper store " +
+						"AddScheduleStoreSchemaValidation from the host's services, or register a Pug.Schedula Dapper store " +
 						"(the Postgres or SQLite DapperData)." );
 
 			// The release the package needs: the last of its releases, or none before its first release.
@@ -106,7 +106,7 @@ namespace Pug.Scheduling.Data.Dapper.SchemaValidation
 					throw new InvalidOperationException(
 							$"The scheduling database is at schema release {database}, which this host's package does not know " +
 							( required is null ? "(it has no release yet)" : $"(its latest release is {required})" ) +
-							": a newer host migrated it. Upgrade this host's Pug.Scheduling packages before starting it." );
+							": a newer host migrated it. Upgrade this host's Pug.Schedula packages before starting it." );
 
 				default:
 					if( required is null )

@@ -1,6 +1,6 @@
-using Pug.Scheduling.Data.Abstractions;
+using Pug.Schedula.Data.Abstractions;
 
-namespace Pug.Scheduling
+namespace Pug.Schedula
 {
 	// The database's clock (IDataSession.GetCurrentTimeAsync): the default ISchedulingClock.
 	public sealed class DatabaseClock : ISchedulingClock

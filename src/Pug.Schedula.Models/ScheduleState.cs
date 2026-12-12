@@ -3,7 +3,7 @@ using System.ComponentModel.DataAnnotations;
 using System.Runtime.Serialization;
 using Pug.Effable;
 
-namespace Pug.Scheduling.Models
+namespace Pug.Schedula.Models
 {
 	// Runtime scheduling state, maintained exclusively by the scheduler and the execution
 	// coordinator — never authored by users. Lives alongside the definition on the same schedule row

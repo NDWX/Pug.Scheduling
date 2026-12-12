@@ -1,11 +1,11 @@
 using Dapper;
 using Microsoft.Data.Sqlite;
 using Pug.Application.Data;
-using Pug.Scheduling.Data.Abstractions;
-using DapperData = Pug.Scheduling.Data.SQLite.DapperData;
-using DbUpSchemaMigration = Pug.Scheduling.Data.SQLite.DbUpSchemaMigration;
+using Pug.Schedula.Data.Abstractions;
+using DapperData = Pug.Schedula.Data.SQLite.DapperData;
+using DbUpSchemaMigration = Pug.Schedula.Data.SQLite.DbUpSchemaMigration;
 
-namespace Pug.Scheduling.Tests.Infrastructure;
+namespace Pug.Schedula.Tests.Infrastructure;
 
 /// <summary>
 /// Provisions a fresh, isolated SQLite file database for the schedule store, migrated the way a host
@@ -22,7 +22,7 @@ public sealed class SqliteScheduleDatabaseFixture : IScheduleDatabaseFixture, IA
 
 	public Task InitializeAsync()
 	{
-		_dbPath = Path.Combine( Path.GetTempPath(), $"pug_scheduling_schedule_test_{Guid.NewGuid():N}.db" );
+		_dbPath = Path.Combine( Path.GetTempPath(), $"pug_schedula_schedule_test_{Guid.NewGuid():N}.db" );
 
 		// Pooling=False ensures each connection is physically closed when disposed. Default Timeout
 		// (seconds) is the busy timeout of every connection; a PRAGMA would only reach one.

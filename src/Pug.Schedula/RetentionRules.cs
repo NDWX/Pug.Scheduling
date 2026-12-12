@@ -1,6 +1,6 @@
-using Pug.Scheduling.Models;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling
+namespace Pug.Schedula
 {
 	// What retention may remove (docs/design/occurrences.md, section 12, as resolved in section 17). Pure
 	// functions of what the retention unit read under the schedule's lock, the cutoffs (now less a

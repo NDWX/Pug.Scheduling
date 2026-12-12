@@ -1,4 +1,4 @@
-namespace Pug.Scheduling.Models
+namespace Pug.Schedula.Models
 {
 	// Well-known values of ScheduleRun.Trigger and ScheduledJobContext.Trigger.
 	public static class RunTriggers

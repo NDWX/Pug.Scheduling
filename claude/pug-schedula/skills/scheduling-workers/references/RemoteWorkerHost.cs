@@ -1,8 +1,8 @@
 // Program.cs of a remote worker host (scheduling-workers skill): workers that reach the scheduler only
-// through its execution coordinator endpoints. Packages: Pug.Scheduling.Worker.DependencyInjection,
-// Pug.Scheduling.ExecutionCoordinator.Client, Microsoft.Extensions.Hosting, Microsoft.Extensions.Http, Pug.HttpApiClient.OAuth2
+// through its execution coordinator endpoints. Packages: Pug.Schedula.Worker.DependencyInjection,
+// Pug.Schedula.ExecutionCoordinator.Client, Microsoft.Extensions.Hosting, Microsoft.Extensions.Http, Pug.HttpApiClient.OAuth2
 // (for ClientCredentialsDecorator; any IHttpRequestMessageDecorator that adds credentials will do), and the
-// libraries holding your handlers. No store, no Pug.Scheduling, no ASP.NET.
+// libraries holding your handlers. No store, no Pug.Schedula, no ASP.NET.
 //
 // The scheduler host maps MapExecutionCoordinatorEndpoints() and grants each group's service principal
 // CLAIM_JOBS, RENEW_CLAIM, ABANDON_CLAIM and REPORT_COMPLETION on { Domain, Type = "EXECUTION_COORDINATOR",
@@ -12,10 +12,10 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Pug.HttpApiClient;
 using Pug.HttpApiClient.OAuth2;
-using Pug.Scheduling.Abstractions;
-using Pug.Scheduling.Client;
-using Pug.Scheduling.Worker;
-using Pug.Scheduling.Worker.DependencyInjection;
+using Pug.Schedula.Abstractions;
+using Pug.Schedula.Client;
+using Pug.Schedula.Worker;
+using Pug.Schedula.Worker.DependencyInjection;
 
 HostApplicationBuilder builder = Host.CreateApplicationBuilder( args );
 

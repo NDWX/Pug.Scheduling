@@ -1,4 +1,4 @@
-namespace Pug.Scheduling.Data.Abstractions
+namespace Pug.Schedula.Data.Abstractions
 {
 	// A domain in which a shared claim may find work: one of IDataSession.GetHeldClaimDomainsAsync, or a
 	// due domain of a window GetDueClaimDomainsAsync returned (OwnHeld false). OwnHeld is true when the

@@ -1,8 +1,8 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Pug.Scheduling.JobHandler.Abstractions;
+using Pug.Schedula.JobHandler.Abstractions;
 
-namespace Pug.Scheduling.Worker.DependencyInjection
+namespace Pug.Schedula.Worker.DependencyInjection
 {
 	// One AddSchedulingWorkers call: its options, its optional coordinator factory, and the
 	// host-wide number of its first worker.

@@ -1,6 +1,6 @@
-using Pug.Scheduling.Models;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling
+namespace Pug.Schedula
 {
 	// An occurrence a management action creates: its scheduled time (it is due then), trigger and
 	// status. The scheduler gives it an identifier and the schedule's copies (OccurrenceRules.New).

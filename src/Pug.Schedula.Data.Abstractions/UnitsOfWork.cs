@@ -2,7 +2,7 @@ using System.Transactions;
 using Pug.Application.Data;
 using Pug.Application.Data.Extensions;
 
-namespace Pug.Scheduling.Data.Abstractions
+namespace Pug.Schedula.Data.Abstractions
 {
 	// How the schedule store runs units of work (the Pug.Sal pattern). Each runs in a local
 	// transaction of its own (RequiresNew), never in a caller's ambient one, whose isolation level

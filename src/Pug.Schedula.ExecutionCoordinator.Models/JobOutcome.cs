@@ -1,7 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using System.Runtime.Serialization;
 
-namespace Pug.Scheduling.Models
+namespace Pug.Schedula.Models
 {
 	// Execution outcome of one occurrence, reported by the job handler. Handler implementations
 	// are third-party code, so the worker never assumes a well-behaved return: any exception

@@ -2,7 +2,7 @@ using System;
 using System.ComponentModel.DataAnnotations;
 using System.Runtime.Serialization;
 
-namespace Pug.Scheduling.Models
+namespace Pug.Schedula.Models
 {
 	// How occurrences missed while no worker was running are handled once a worker returns.
 	// An occurrence counts as misfired when it is overdue by more than Threshold.

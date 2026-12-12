@@ -1,7 +1,7 @@
-using Pug.Scheduling.Models;
-using static Pug.Scheduling.Tests.RuleFixtures;
+using Pug.Schedula.Models;
+using static Pug.Schedula.Tests.RuleFixtures;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 // ClaimRules.Decide: what a claim does with a locked candidate occurrence. A pure function, no store.
 public class ClaimRulesTests

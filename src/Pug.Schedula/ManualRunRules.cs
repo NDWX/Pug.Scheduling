@@ -1,7 +1,7 @@
-using Pug.Scheduling.Abstractions;
-using Pug.Scheduling.Models;
+using Pug.Schedula.Abstractions;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling
+namespace Pug.Schedula
 {
 	// Whether run-now may create a MANUAL occurrence (docs/design/occurrences.md, section 8.5). A pure
 	// function of the schedule as locked and its live occurrences read under that lock.

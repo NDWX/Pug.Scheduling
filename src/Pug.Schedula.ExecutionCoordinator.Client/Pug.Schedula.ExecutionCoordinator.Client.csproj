@@ -4,8 +4,8 @@
 		<TargetFrameworks>net6.0;net8.0;net10.0</TargetFrameworks>
 		<Nullable>enable</Nullable>
 		<ImplicitUsings>enable</ImplicitUsings>
-		<Title>Pug.Scheduling.ExecutionCoordinator.Client</Title>
-		<Description>HTTP API client for the Pug.Scheduling execution coordinator: what an out-of-process worker host claims, renews, releases and reports through.</Description>
+		<Title>Pug.Schedula.ExecutionCoordinator.Client</Title>
+		<Description>HTTP API client for the Pug.Schedula execution coordinator: what an out-of-process worker host claims, renews, releases and reports through.</Description>
 		<PackageTags>Pug Scheduling Framework ExecutionCoordinator Client</PackageTags>
 	</PropertyGroup>
 
@@ -15,13 +15,13 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="../Pug.Scheduling.ExecutionCoordinator.Abstractions/Pug.Scheduling.ExecutionCoordinator.Abstractions.csproj" />
-		<ProjectReference Include="../Pug.Scheduling.ExecutionCoordinator.WebApi.Models/Pug.Scheduling.ExecutionCoordinator.WebApi.Models.csproj" />
+		<ProjectReference Include="../Pug.Schedula.ExecutionCoordinator.Abstractions/Pug.Schedula.ExecutionCoordinator.Abstractions.csproj" />
+		<ProjectReference Include="../Pug.Schedula.ExecutionCoordinator.WebApi.Models/Pug.Schedula.ExecutionCoordinator.WebApi.Models.csproj" />
 	</ItemGroup>
 
 	<!-- The failure translation both client packages share; it depends on neither surface's contracts. -->
 	<ItemGroup>
-		<Compile Include="../Pug.Scheduling.Client/ApiFailures.cs" Link="ApiFailures.cs" />
+		<Compile Include="../Pug.Schedula.Client/ApiFailures.cs" Link="ApiFailures.cs" />
 	</ItemGroup>
 
 </Project>

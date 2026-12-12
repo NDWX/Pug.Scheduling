@@ -1,11 +1,11 @@
 using Dapper;
 using Npgsql;
 using Pug.Application.Data;
-using Pug.Scheduling.Data.Abstractions;
-using DapperData = Pug.Scheduling.Data.Postgres.DapperData;
-using DbUpSchemaMigration = Pug.Scheduling.Data.Postgres.DbUpSchemaMigration;
+using Pug.Schedula.Data.Abstractions;
+using DapperData = Pug.Schedula.Data.Postgres.DapperData;
+using DbUpSchemaMigration = Pug.Schedula.Data.Postgres.DbUpSchemaMigration;
 
-namespace Pug.Scheduling.Tests.Infrastructure;
+namespace Pug.Schedula.Tests.Infrastructure;
 
 /// <summary>
 /// Provisions a fresh, isolated PostgreSQL database for the schedule store in the run's shared

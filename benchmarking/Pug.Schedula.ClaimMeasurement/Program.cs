@@ -6,13 +6,13 @@ using Npgsql;
 using Pug.Application.Data;
 using Pug.Application.Security;
 using Pug.Effable;
-using Pug.Scheduling;
-using Pug.Scheduling.Abstractions;
-using Pug.Scheduling.Data.Abstractions;
-using Pug.Scheduling.Models;
+using Pug.Schedula;
+using Pug.Schedula.Abstractions;
+using Pug.Schedula.Data.Abstractions;
+using Pug.Schedula.Models;
 using Testcontainers.PostgreSql;
-using DapperData = Pug.Scheduling.Data.Postgres.DapperData;
-using DbUpSchemaMigration = Pug.Scheduling.Data.Postgres.DbUpSchemaMigration;
+using DapperData = Pug.Schedula.Data.Postgres.DapperData;
+using DbUpSchemaMigration = Pug.Schedula.Data.Postgres.DbUpSchemaMigration;
 
 // The claim's measurement under many simultaneous claims, repeating the method of issue #14 (pull
 // request #25), as used for issue #54 (D33) and issue #26. See README.md beside this file.

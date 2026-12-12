@@ -1,17 +1,17 @@
 ---
 name: scheduling-concepts
-description: Use when designing with, explaining or debugging Pug.Scheduling (the tenant-aware, database-backed job scheduler), i.e. understanding schedules, runs, owners and execution leases, the roles of IScheduler, IExecutionCoordinator, workers and job handlers, the claim, execute, heartbeat and report lifecycle, at-least-once execution and the (Schedule, ScheduledFor) idempotency key, occurrences (their statuses, attempts, re-take and put-back of crashed runs), pause, resume, disable, enable and soft delete as changes to occurrences, triggers (SCHEDULE, MISFIRE, RETRY, MANUAL), misfire policies (FIRE_ONCE, SKIP, RUN_ALL), retry backoff, run-now, several instances of one schedule (AllowMultipleInstances) and the per-domain settings (DomainSettings), retention of ended occurrences and deleted schedules, the scheduling clock, or deciding whether Pug.Scheduling can do something at all. Start here, then load the sibling skill for the task.
+description: Use when designing with, explaining or debugging Pug.Schedula (the tenant-aware, database-backed job scheduler), i.e. understanding schedules, runs, owners and execution leases, the roles of IScheduler, IExecutionCoordinator, workers and job handlers, the claim, execute, heartbeat and report lifecycle, at-least-once execution and the (Schedule, ScheduledFor) idempotency key, occurrences (their statuses, attempts, re-take and put-back of crashed runs), pause, resume, disable, enable and soft delete as changes to occurrences, triggers (SCHEDULE, MISFIRE, RETRY, MANUAL), misfire policies (FIRE_ONCE, SKIP, RUN_ALL), retry backoff, run-now, several instances of one schedule (AllowMultipleInstances) and the per-domain settings (DomainSettings), retention of ended occurrences and deleted schedules, the scheduling clock, or deciding whether Pug.Schedula can do something at all. Start here, then load the sibling skill for the task.
 ---
 
-# Pug.Scheduling concepts
+# Pug.Schedula concepts
 
-Pug.Scheduling is a library. It stores **schedules** (a recurrence, a job type and an opaque payload, owned by a principal, in a tenant `Domain`) in one database, works out when each is due, and hands due occurrences to **workers**, which run them through **job handlers** and report back. It never executes anything itself, and workers never touch the database.
+Pug.Schedula is a library. It stores **schedules** (a recurrence, a job type and an opaque payload, owned by a principal, in a tenant `Domain`) in one database, works out when each is due, and hands due occurrences to **workers**, which run them through **job handlers** and report back. It never executes anything itself, and workers never touch the database.
 
 Everything below is enforced by the library. The sibling skills say how to wire and call it.
 
 ## The model
 
-**`ScheduleInfo`** (`Pug.Scheduling.Models`), one row per schedule:
+**`ScheduleInfo`** (`Pug.Schedula.Models`), one row per schedule:
 
 | Section | Holds | Who writes it |
 |---|---|---|
@@ -51,7 +51,7 @@ The recurrence's occurrences form one chain per schedule. An occurrence **holds 
 | `Attempt` | Which claim of the occurrence this run is: 1, 2, … (0 for a `SKIPPED` record) |
 | `Trigger` | `RunTriggers`: `SCHEDULE`, `MISFIRE`, `RETRY`, `MANUAL` |
 | `Started`, `Finished` | `Finished` is null while the run is in progress |
-| `Result` | `RunResults` (`Pug.Scheduling.Common`): `SUCCEEDED`, `FAILED`, `TIMED_OUT` (reported); `SKIPPED`, `ABORTED` (the coordinator's: an interrupted run, whose occurrence was re-taken, put back or released). Null while in progress |
+| `Result` | `RunResults` (`Pug.Schedula.Common`): `SUCCEEDED`, `FAILED`, `TIMED_OUT` (reported); `SKIPPED`, `ABORTED` (the coordinator's: an interrupted run, whose occurrence was re-taken, put back or released). Null while in progress |
 | `Outcome` | The handler's `JobOutcome { Successful, Details, Error }`. Null in progress, and for `SKIPPED` and `ABORTED` runs |
 | `ClaimedBy` | The worker that claimed it (audit only) |
 
@@ -61,12 +61,12 @@ The recurrence's occurrences form one chain per schedule. An occurrence **holds 
 
 | Role | Type (package) | Does |
 |---|---|---|
-| Management | `IScheduler` (`Pug.Scheduling.Abstractions`), implemented by `Scheduler` (`Pug.Scheduling`) and `SchedulerClient` (`Pug.Scheduling.Client`) | Register, read, update, delete, pause, resume, enable, disable, run-now, run history. Configuration only: it never executes |
+| Management | `IScheduler` (`Pug.Schedula.Abstractions`), implemented by `Scheduler` (`Pug.Schedula`) and `SchedulerClient` (`Pug.Schedula.Client`) | Register, read, update, delete, pause, resume, enable, disable, run-now, run history. Configuration only: it never executes |
 | Administration | `ISchedulingAdministration`, implemented by `SchedulingAdministration` and `SchedulingAdministrationClient` | A domain's settings (`DomainSettings`), for the domain's operators |
 | Retention | `IScheduleRetention`, implemented by `ScheduleRetention`; opt-in hosted service `AddScheduleRetention` | Removes ended occurrences and their runs after `RetentionPeriod` (30 days), deleted schedules after `DeletedScheduleRetentionPeriod` (90 days). In-process only |
-| Execution coordination | `IExecutionCoordinator` (`Pug.Scheduling.ExecutionCoordinator.Abstractions`), implemented by `ExecutionCoordinator` and `ExecutionCoordinatorClient` (`Pug.Scheduling.ExecutionCoordinator.Client`) | Claim, renew, abandon, report. **The workers' only surface.** Due-ness, misfire, retry and next-occurrence rules all live behind it |
-| Worker | `ScheduleWorker` (`Pug.Scheduling.Worker`), a hosted service | Polls the coordinator, runs one attended job at a time, heartbeats, reports |
-| Job handler | `IScheduledJobHandler` + `IScheduledJobHandlerFactory` (`Pug.Scheduling.JobHandler.Abstractions`) | Your code: executes one run of a job type and returns a `JobOutcome` |
+| Execution coordination | `IExecutionCoordinator` (`Pug.Schedula.ExecutionCoordinator.Abstractions`), implemented by `ExecutionCoordinator` and `ExecutionCoordinatorClient` (`Pug.Schedula.ExecutionCoordinator.Client`) | Claim, renew, abandon, report. **The workers' only surface.** Due-ness, misfire, retry and next-occurrence rules all live behind it |
+| Worker | `ScheduleWorker` (`Pug.Schedula.Worker`), a hosted service | Polls the coordinator, runs one attended job at a time, heartbeats, reports |
+| Job handler | `IScheduledJobHandler` + `IScheduledJobHandlerFactory` (`Pug.Schedula.JobHandler.Abstractions`) | Your code: executes one run of a job type and returns a `JobOutcome` |
 
 Both facades are the same contract in-process and over HTTP, exceptions included. A worker cannot tell whether its coordinator is local or remote.
 
@@ -231,4 +231,4 @@ All times are UTC (`DateTimeKind.Utc` from both stores). Cron is evaluated in th
 | Writing a job handler or factory: context, timeout, cancellation, outcomes, idempotency, DI scope, disposal, detach | `scheduling-job-handler` |
 | Creating and managing schedules through `IScheduler` or `SchedulerClient`: recurrence, policies, run-now, runs, errors, permissions | `scheduling-api` |
 
-The D-numbers cited here refer to `docs/DECISIONS.md` in the Pug.Scheduling repository (https://github.com/NDWX/Pug.Scheduling).
+The D-numbers cited here refer to `docs/DECISIONS.md` in the Pug.Schedula repository (https://github.com/NDWX/Pug.Schedula).

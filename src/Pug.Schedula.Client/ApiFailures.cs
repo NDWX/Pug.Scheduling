@@ -2,9 +2,9 @@ using System.Net;
 using System.Text.Json;
 using Pug.Application.Security;
 using Pug.HttpApiClient;
-using Pug.Scheduling.WebApi.Models;
+using Pug.Schedula.WebApi.Models;
 
-namespace Pug.Scheduling.Client;
+namespace Pug.Schedula.Client;
 
 /// <summary>
 /// Translates the transport's failures back into the exceptions the scheduling abstractions
@@ -15,8 +15,8 @@ namespace Pug.Scheduling.Client;
 /// covers "you did not authenticate", and it is not the caller's argument that is at fault.
 /// Every other failure status surfaces as <see cref="HttpApiRequestException"/>; a call that returns
 /// the raw response must pass it through <see cref="EnsureSuccess"/> for that to hold.
-/// Compiled into both client packages (Pug.Scheduling.Client and, as a linked source file,
-/// Pug.Scheduling.ExecutionCoordinator.Client), so it must not depend on either surface's contracts:
+/// Compiled into both client packages (Pug.Schedula.Client and, as a linked source file,
+/// Pug.Schedula.ExecutionCoordinator.Client), so it must not depend on either surface's contracts:
 /// a call's own exceptions are passed in (unknownResource, conflict) or built by its client.
 /// </summary>
 internal static class ApiFailures

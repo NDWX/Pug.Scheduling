@@ -1,10 +1,10 @@
 using Microsoft.Extensions.Logging;
 using Pug.Application.Data;
-using Pug.Scheduling.Abstractions;
-using Pug.Scheduling.Data.Abstractions;
-using Pug.Scheduling.Models;
+using Pug.Schedula.Abstractions;
+using Pug.Schedula.Data.Abstractions;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling
+namespace Pug.Schedula
 {
 	// Removes what the schedule store no longer needs (IScheduleRetention; docs/design/occurrences.md,
 	// sections 12 and 17), in two steps per sweep:

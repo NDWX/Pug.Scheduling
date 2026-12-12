@@ -1,10 +1,10 @@
 using System.Net;
-using Pug.Scheduling.Abstractions;
-using Pug.Scheduling.Models;
-using Pug.Scheduling.Tests.Infrastructure;
-using Pug.Scheduling.WebApi.Models;
+using Pug.Schedula.Abstractions;
+using Pug.Schedula.Models;
+using Pug.Schedula.Tests.Infrastructure;
+using Pug.Schedula.WebApi.Models;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 /// <summary>
 /// The administration endpoints (<c>schedulingDomains/settings?domain=</c>, and

@@ -1,6 +1,6 @@
-using Pug.Scheduling.Models;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling
+namespace Pug.Schedula
 {
 	// How a definition update affects the schedule's occurrences (docs/design/occurrences.md, section
 	// 8.6, as amended by issue #53). A pure function of the schedule's current definition, the new

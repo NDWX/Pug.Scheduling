@@ -1,6 +1,6 @@
-using Pug.Scheduling.WebApi.Models;
+using Pug.Schedula.WebApi.Models;
 
-namespace Pug.Scheduling.Worker.WebApi;
+namespace Pug.Schedula.Worker.WebApi;
 
 /// <summary>
 /// How the worker management endpoints are mapped: where, and under which authorization policies.

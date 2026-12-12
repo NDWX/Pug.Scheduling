@@ -1,6 +1,6 @@
-using Pug.Scheduling.Models;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling.Worker
+namespace Pug.Schedula.Worker
 {
 	/// <summary>
 	/// The successful outcomes a worker could not get recorded, kept so that a later claim of the

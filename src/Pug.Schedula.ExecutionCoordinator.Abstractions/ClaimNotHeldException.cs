@@ -1,6 +1,6 @@
 using System;
 
-namespace Pug.Scheduling
+namespace Pug.Schedula
 {
 	// Thrown by IExecutionCoordinator.ReportCompletionAsync when the reporting worker cannot be
 	// verified to hold the claim on the run: the run is no longer its occurrence's current claim

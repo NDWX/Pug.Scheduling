@@ -2,7 +2,7 @@
 
 This console program measures the execution coordinator's claim under many simultaneous claims. It repeats the method of issue #14 (pull request #25). It produced the measurement of issue #54 (`docs/DECISIONS.md`, D33) and that of issue #26 (D34).
 
-It is part of `Pug.Scheduling.slnx`, so the build gate keeps it compiling against the current API. It is neither packed nor run by the tests.
+It is part of `Pug.Schedula.slnx`, so the build gate keeps it compiling against the current API. It is neither packed nor run by the tests.
 
 ## What it does
 
@@ -56,7 +56,7 @@ The pass-over, last-resort and error columns come from a logger that counts entr
 Docker is needed. On the development machine it is reached through `sg docker`:
 
 ```sh
-sg docker -c "dotnet run -c Release --project benchmarking/Pug.Scheduling.ClaimMeasurement"
+sg docker -c "dotnet run -c Release --project benchmarking/Pug.Schedula.ClaimMeasurement"
 ```
 
 - The first argument is a comma-separated list of variants (`plain,excluded,ungranted,single,single-dedicated,clustered` by default).
@@ -69,7 +69,7 @@ sg docker -c "dotnet run -c Release --project benchmarking/Pug.Scheduling.ClaimM
 For example, to measure the plain workload at 1, 8 and 32 coordinators:
 
 ```sh
-sg docker -c "LABEL=develop dotnet run -c Release --project benchmarking/Pug.Scheduling.ClaimMeasurement -- plain 1,8,32"
+sg docker -c "LABEL=develop dotnet run -c Release --project benchmarking/Pug.Schedula.ClaimMeasurement -- plain 1,8,32"
 ```
 
 ## Comparing with an earlier commit

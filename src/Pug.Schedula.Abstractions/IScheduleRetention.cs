@@ -1,7 +1,7 @@
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace Pug.Scheduling.Abstractions
+namespace Pug.Schedula.Abstractions
 {
 	// Removes what the schedule store no longer needs to keep (docs/design/occurrences.md, section 12,
 	// as resolved in section 17): occurrences that ended longer ago than

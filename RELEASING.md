@@ -1,8 +1,8 @@
 # Releasing
 
-While Pug.Scheduling is at 0.x, every package shares one version: `<Version>` in the root
+While Pug.Schedula is at 0.x, every package shares one version: `<Version>` in the root
 `Directory.Build.props` (decision D37 in `docs/DECISIONS.md`). Each package depends on the other
-Pug.Scheduling packages at exactly that version, so a host cannot mix packages of two releases. You start a
+Pug.Schedula packages at exactly that version, so a host cannot mix packages of two releases. You start a
 release by pushing a tag to a commit on `main`. The release workflow (`.github/workflows/release.yml`)
 then:
 
@@ -24,8 +24,8 @@ Every step lives in `build/build.ps1`, so each one also runs on a workstation (s
 `.github/workflows/ci.yml` runs on a push to any branch. It calls the tested build,
 `.github/workflows/build.yml`, which the release workflow calls too:
 
-- `build/build.ps1 -Stage test`: a Release build of `Pug.Scheduling.slnx` with `-warnaserror`, then
-  `tests/Pug.Scheduling.Tests` on that build, the Postgres tests against a Testcontainers PostgreSQL
+- `build/build.ps1 -Stage test`: a Release build of `Pug.Schedula.slnx` with `-warnaserror`, then
+  `tests/Pug.Schedula.Tests` on that build, the Postgres tests against a Testcontainers PostgreSQL
   (Docker is present on the GitHub runner);
 - `build/build.ps1 -Stage pack`: that build packed, one package and one symbol package per packable
   project, kept as the run's `packages` artifact.
@@ -38,15 +38,15 @@ Packages (see [Preview packages](#preview-packages)). A push to any other branch
 
 | Tag | Builds | Publishes |
 |---|---|---|
-| `scheduling-v1.2.3` | version `1.2.3`, as a release (`-SchemaRelease`) | nuget.org, then a draft GitHub release with the SQL files for database administrators |
-| `scheduling-pre-v1.2.3` | version `1.2.3-pre.<yyyyMMddHHmm>` (UTC build time) | nuget.org (as a pre-release), then a draft GitHub release marked *pre-release*, without SQL files |
+| `schedula-v1.2.3` | version `1.2.3`, as a release (`-SchemaRelease`) | nuget.org, then a draft GitHub release with the SQL files for database administrators |
+| `schedula-pre-v1.2.3` | version `1.2.3-pre.<yyyyMMddHHmm>` (UTC build time) | nuget.org (as a pre-release), then a draft GitHub release marked *pre-release*, without SQL files |
 
 - **Version check.** The tag's `X.Y.Z` must equal `<Version>`, or the workflow fails before it builds
   anything. `<Version>` is set in the release commit (below); tag that commit.
 - **Tags go on `main`, both kinds.** Release and pre-release tags are put on `main` after `develop` is
   merged into it. The first job fetches `main` from GitHub and fails when the tagged commit is not on it.
   To try a change before it reaches `main`, use the previews of `develop` or a dry run instead.
-- **A release version is published once.** A `scheduling-v` tag fails before it builds anything when its
+- **A release version is published once.** A `schedula-v` tag fails before it builds anything when its
   version is already on nuget.org from a different commit, as when the tag was moved. Bump `<Version>`
   instead.
 - **A tag is finished once its GitHub release is published.** Any tag, of either kind, fails before it
@@ -71,7 +71,7 @@ Packages (see [Preview packages](#preview-packages)). A push to any other branch
   *Re-run all jobs* runs the first job again, which decides the version again and builds again. For a
   pre-release tag that means a new stamp: the first run's packages stay on nuget.org beside the new ones,
   possibly as a partial set, so the first job refuses a pre-release tag whose commit already has a
-  pre-release of `X.Y.Z` on nuget.org (it reads the commit each version's `Pug.Scheduling` package
+  pre-release of `X.Y.Z` on nuget.org (it reads the commit each version's `Pug.Schedula` package
   records). For a release tag the version stays the same, but the packages are built again: those
   already on nuget.org are skipped, the others are pushed from the new build, and the draft gets the new
   build's files, so the release would mix two builds of one commit. The first job allows this, as a
@@ -79,7 +79,7 @@ Packages (see [Preview packages](#preview-packages)). A push to any other branch
   behind; do not use *Re-run all jobs* on a release tag once its `nuget` job has started.
 
 At 1.0 the packages split into three version lines with a tag prefix each (D37); the underscore in those
-prefixes (`scheduling_server-v` and so on) keeps the patterns above from matching them.
+prefixes (`schedula_server-v` and so on) keeps the patterns above from matching them.
 
 ## Built once
 
@@ -126,8 +126,8 @@ How the schema is organized, released and applied: `docs/schema-steps.md`.
      releases. Run the tests: `SchemaLockTests` prints, for each provider, the lines to append to its
      `Schema/schema.lock`. Append them as printed and run the tests again. At the first release, also
      update the tests that state that no release exists yet (`docs/schema-steps.md`, Releasing).
-   - `version` in `claude/pug-scheduling/.claude-plugin/plugin.json` equals `<Version>` (see
-     [Bumping the version](#bumping-the-version)), and the skills under `claude/pug-scheduling/skills`
+   - `version` in `claude/pug-schedula/.claude-plugin/plugin.json` equals `<Version>` (see
+     [Bumping the version](#bumping-the-version)), and the skills under `claude/pug-schedula/skills`
      describe what the release changes.
    - Check it as the release will: `pwsh build/build.ps1 -Stage test -SchemaRelease`, which fails while a
      plan is unreleased or a lock line is missing.
@@ -137,8 +137,8 @@ How the schema is organized, released and applied: `docs/schema-steps.md`.
 
    ```sh
    git fetch origin
-   git tag scheduling-vX.Y.Z origin/main
-   git push origin scheduling-vX.Y.Z
+   git tag schedula-vX.Y.Z origin/main
+   git push origin schedula-vX.Y.Z
    ```
 
 5. **Approve the `release` environment** in the workflow run. The packages go to nuget.org, and the draft
@@ -163,12 +163,12 @@ own version: never push them by hand; the tag's run builds and publishes its own
 
 ## What a release contains
 
-- One `.nupkg` and one `.snupkg` for each packable project of `Pug.Scheduling.slnx` (every project under
+- One `.nupkg` and one `.snupkg` for each packable project of `Pug.Schedula.slnx` (every project under
   `src`), all at the release's version, each depending on the others at that exact version.
 - For a release (not a pre-release), the SQL files for database administrators, for each provider
   (`postgres`, `sqlite`):
-  - `pug-scheduling-<provider>-X.Y.Z.sql`: the schema of every schema release, for a new database;
-  - `pug-scheduling-<provider>-<release>-to-X.Y.Z.sql`, one per earlier schema release: the upgrade of a
+  - `pug-schedula-<provider>-X.Y.Z.sql`: the schema of every schema release, for a new database;
+  - `pug-schedula-<provider>-<release>-to-X.Y.Z.sql`, one per earlier schema release: the upgrade of a
     database at that release to the one the packages of `X.Y.Z` need.
 
   A version that changes no schema has no schema release of its own; its files end at the newest earlier
@@ -178,9 +178,9 @@ own version: never push them by hand; the tag's run builds and publishes its own
 
 ## Bumping the version
 
-The `pug-scheduling` Claude Code plugin, at `claude/pug-scheduling`, documents the packages and is
+The `pug-schedula` Claude Code plugin, at `claude/pug-schedula`, documents the packages and is
 versioned with them. **Every `<Version>` bump also bumps the plugin's version:** set `<Version>` in
-`Directory.Build.props` and `version` in `claude/pug-scheduling/.claude-plugin/plugin.json` to the same
+`Directory.Build.props` and `version` in `claude/pug-schedula/.claude-plugin/plugin.json` to the same
 `X.Y.Z` in one commit. `build.ps1`'s `identify` and `test` stages fail when the two differ, so CI catches
 a missed bump and a release tag cannot publish one.
 
@@ -190,13 +190,13 @@ All logic lives in `build/build.ps1`, which needs PowerShell 7. The workflows on
 stages run on a workstation:
 
 ```sh
-pwsh build/build.ps1 -Stage identify -Ref refs/tags/scheduling-pre-v0.1.0     # NUGET_USER must be set for a tag
+pwsh build/build.ps1 -Stage identify -Ref refs/tags/schedula-pre-v0.1.0     # NUGET_USER must be set for a tag
 pwsh build/build.ps1 -Stage test -Version 0.1.0-pre.1 [-SchemaRelease]
 pwsh build/build.ps1 -Stage pack -Version 0.1.0-pre.1 [-SchemaRelease]
 pwsh build/build.ps1 -Stage schema-files                                     # after a test and pack with -SchemaRelease
 pwsh build/build.ps1 -Stage checksums
 pwsh build/build.ps1 -Stage push -DryRun
-pwsh build/build.ps1 -Stage release -Tag scheduling-pre-v0.1.0 -Version 0.1.0-pre.1 -Prerelease -DryRun
+pwsh build/build.ps1 -Stage release -Tag schedula-pre-v0.1.0 -Version 0.1.0-pre.1 -Prerelease -DryRun
 ```
 
 - `identify` with a tag reference runs every check a tag's run does: it needs `NUGET_USER` set to any
@@ -250,7 +250,7 @@ or, in the application's `nuget.config`, with the token kept out of the file:
 </configuration>
 ```
 
-Then reference a preview by its full version, such as `0.2.0-preview.57`, for every `Pug.Scheduling.*`
+Then reference a preview by its full version, such as `0.2.0-preview.57`, for every `Pug.Schedula.*`
 package at once: the exact-version dependencies refuse a mix.
 
 ## One-time setup
@@ -275,11 +275,11 @@ package at once: the exact-version dependencies refuse a mix.
    - **Required reviewers**: you (and whoever else may publish). Each push to nuget.org then waits for an
      approval, which shows the tag and the commit.
    - **Deployment branches and tags** set to *Selected branches and tags*, with two **tag** rules,
-     `scheduling-v*` and `scheduling-pre-v*`, and no branch rule. A run of any branch, or of any other tag,
+     `schedula-v*` and `schedula-pre-v*`, and no branch rule. A run of any branch, or of any other tag,
      is then refused the environment and so the key.
 
    Also recommended: a **tag ruleset** (*Settings → Rules → Rulesets → New tag ruleset*) targeting
-   `scheduling-v*` and `scheduling-pre-v*`, restricting creations, updates and deletions, with only you on
+   `schedula-v*` and `schedula-pre-v*`, restricting creations, updates and deletions, with only you on
    its bypass list. The environment's tag rules admit any tag that matches, and a tag's run uses the
    `release.yml` of the commit it points at, which could be an edited one that skips the checks of the
    first job; with the ruleset only you can create or move a release tag, and the reviewers' approval is
@@ -287,7 +287,7 @@ package at once: the exact-version dependencies refuse a mix.
 4. **NuGet trusted publishing.** The workflow stores no API key. Its `nuget` job exchanges its GitHub
    OIDC token for a nuget.org API key that expires after an hour (`NuGet/login`).
    - On nuget.org, under *your profile → Trusted Publishing*, add a GitHub Actions policy: owner `NDWX`,
-     repository `Pug.Scheduling`, workflow file `release.yml` (the file name only), environment
+     repository `Pug.Schedula`, workflow file `release.yml` (the file name only), environment
      `release`. The policy's owner, you or an organization you belong to, owns the packages it
      publishes, and the first push of each package creates it.
    - Add the `NUGET_USER` repository **variable**: the nuget.org profile name (not the e-mail address)

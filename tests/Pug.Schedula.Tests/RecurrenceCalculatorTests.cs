@@ -1,6 +1,6 @@
-using Pug.Scheduling.Models;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 public class RecurrenceCalculatorTests
 {

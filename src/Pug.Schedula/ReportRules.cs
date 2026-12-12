@@ -1,6 +1,6 @@
-using Pug.Scheduling.Models;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling
+namespace Pug.Schedula
 {
 	// What a worker's report does to the IN_PROGRESS occurrence it holds (docs/design/occurrences.md,
 	// section 7). A pure function of the occurrence as locked, the schedule's retry policy, the

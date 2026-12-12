@@ -1,5 +1,5 @@
 
-namespace Pug.Scheduling.Worker
+namespace Pug.Schedula.Worker
 {
 	/// <summary>
 	/// The <see cref="ScheduleWorker"/> instances hosted in this process, by worker number.

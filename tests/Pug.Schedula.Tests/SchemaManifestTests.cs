@@ -3,11 +3,11 @@ using System.Text.RegularExpressions;
 using Microsoft.Data.Sqlite;
 using Npgsql;
 using Pug.Application.Data;
-using Pug.Scheduling.Data.Schema;
-using PostgresSchema = Pug.Scheduling.Data.Postgres.ScheduleStoreSchema;
-using SqliteSchema = Pug.Scheduling.Data.SQLite.ScheduleStoreSchema;
+using Pug.Schedula.Data.Schema;
+using PostgresSchema = Pug.Schedula.Data.Postgres.ScheduleStoreSchema;
+using SqliteSchema = Pug.Schedula.Data.SQLite.ScheduleStoreSchema;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 // The schema manifests (issue #66): each provider's ScheduleStoreSchema, the steps' embedded SQL, the
 // manifest's validation and the release marker steps it generates. No database: the SQL is checked as

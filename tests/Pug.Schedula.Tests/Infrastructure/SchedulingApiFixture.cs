@@ -1,8 +1,8 @@
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
-using Pug.Scheduling.Models;
-using Pug.Scheduling.WebApi.Models;
+using Pug.Schedula.Models;
+using Pug.Schedula.WebApi.Models;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Authentication;
@@ -13,16 +13,16 @@ using Microsoft.AspNetCore.Http;
 using Pug.Application.Data;
 using Pug.Application.Security;
 using Pug.HttpApiClient;
-using Pug.Scheduling.Abstractions;
-using Pug.Scheduling.Data.Abstractions;
-using Pug.Scheduling.DependencyInjection;
+using Pug.Schedula.Abstractions;
+using Pug.Schedula.Data.Abstractions;
+using Pug.Schedula.DependencyInjection;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Routing;
-using Pug.Scheduling.WebApi;
-using Pug.Scheduling.Worker;
-using Pug.Scheduling.Worker.WebApi;
+using Pug.Schedula.WebApi;
+using Pug.Schedula.Worker;
+using Pug.Schedula.Worker.WebApi;
 
-namespace Pug.Scheduling.Tests.Infrastructure;
+namespace Pug.Schedula.Tests.Infrastructure;
 
 /// <summary>
 /// Hosts the scheduling endpoints over a TestServer against a real SQLite schedule store, wired through the production DI extensions — so endpoint tests exercise the same

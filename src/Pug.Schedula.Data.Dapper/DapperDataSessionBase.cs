@@ -2,10 +2,10 @@ using System.Data;
 using Dapper;
 using Pug.Application.Data;
 using Pug.Effable;
-using Pug.Scheduling.Data.Abstractions;
-using Pug.Scheduling.Models;
+using Pug.Schedula.Data.Abstractions;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling.Data.Dapper
+namespace Pug.Schedula.Data.Dapper
 {
 	// The schedule store's SQL and row mapping, shared by every Dapper provider. A provider
 	// subclasses it with its dialect: the clause that locks a row read in each RowLock mode, how a

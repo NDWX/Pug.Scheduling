@@ -1,6 +1,6 @@
-using Pug.Scheduling.Abstractions;
+using Pug.Schedula.Abstractions;
 
-namespace Pug.Scheduling.Tests.Infrastructure;
+namespace Pug.Schedula.Tests.Infrastructure;
 
 internal sealed class SequentialIdGenerator : IdentifierGenerator
 {

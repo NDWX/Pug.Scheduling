@@ -1,7 +1,7 @@
-using Pug.Scheduling.Models;
-using static Pug.Scheduling.Tests.RuleFixtures;
+using Pug.Schedula.Models;
+using static Pug.Schedula.Tests.RuleFixtures;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 // ReportRules.Next: the occurrence's status and due time after its worker's report (the IN_PROGRESS
 // row of the design's report table). A pure function, no store.

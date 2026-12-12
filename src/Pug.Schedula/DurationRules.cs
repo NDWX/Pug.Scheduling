@@ -1,4 +1,4 @@
-namespace Pug.Scheduling
+namespace Pug.Schedula
 {
 	// The rule shared by every schedule duration (interval, misfire threshold, retry backoff,
 	// timeout and their defaults): whole seconds. The stores keep durations as whole seconds, so a

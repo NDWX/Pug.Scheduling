@@ -1,10 +1,10 @@
-namespace Pug.Scheduling.Data.Dapper
+namespace Pug.Schedula.Data.Dapper
 {
-	// What a session of a Pug.Scheduling Dapper store tells about the schema this library provides (issue
+	// What a session of a Pug.Schedula Dapper store tells about the schema this library provides (issue
 	// #66): the releases of the provider's manifest and the release the database records. Only the
 	// stores built on that schema implement it (DapperDataSessionBase, so the Postgres and SQLite
 	// providers); a host with a store or a schema of its own implements nothing of it. Its one consumer is
-	// the opt-in start-up check in Pug.Scheduling.Data.Dapper.SchemaValidation, which reads it from the
+	// the opt-in start-up check in Pug.Schedula.Data.Dapper.SchemaValidation, which reads it from the
 	// store's IDataSession.
 	public interface IScheduleStoreSchemaSession
 	{

@@ -1,7 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
-using Pug.Scheduling.JobHandler.Abstractions;
+using Pug.Schedula.JobHandler.Abstractions;
 
-namespace Pug.Scheduling.Worker.DependencyInjection
+namespace Pug.Schedula.Worker.DependencyInjection
 {
 	// Resolves the factory registered (keyed) for the job type, or null.
 	internal sealed class JobHandlerFactoryRegistry : IScheduledJobHandlerFactoryRegistry

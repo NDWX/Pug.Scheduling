@@ -6,19 +6,19 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Pug.Application.Data;
 using Pug.Application.Security;
-using Pug.Scheduling.Abstractions;
-using Pug.Scheduling.Data.Abstractions;
-using Pug.Scheduling.Data.Dapper.SchemaValidation;
-using Pug.Scheduling.DependencyInjection;
-using Pug.Scheduling.Services;
-using Pug.Scheduling.Tests.Infrastructure;
-using DapperData = Pug.Scheduling.Data.SQLite.DapperData;
+using Pug.Schedula.Abstractions;
+using Pug.Schedula.Data.Abstractions;
+using Pug.Schedula.Data.Dapper.SchemaValidation;
+using Pug.Schedula.DependencyInjection;
+using Pug.Schedula.Services;
+using Pug.Schedula.Tests.Infrastructure;
+using DapperData = Pug.Schedula.Data.SQLite.DapperData;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 // The scheduler host's DI for stage 3: the administration facade AddScheduling registers, the opt-in
 // retention AddScheduleRetention registers, and the opt-in schema release check
-// AddScheduleStoreSchemaValidation registers (Pug.Scheduling.Data.Dapper.SchemaValidation).
+// AddScheduleStoreSchemaValidation registers (Pug.Schedula.Data.Dapper.SchemaValidation).
 public class SchedulingRegistrationTests
 {
 	// Counts sweeps, and signals the first.
@@ -82,7 +82,7 @@ public class SchedulingRegistrationTests
 		Assert.IsType<SchemaReleaseCheckService>( Assert.Single( provider.GetServices<IHostedService>() ) );
 	}
 
-	// A store of the host's own, whose sessions are no Pug.Scheduling Dapper sessions: GetSession hands
+	// A store of the host's own, whose sessions are no Pug.Schedula Dapper sessions: GetSession hands
 	// out a Moq IDataSession, since a hand-written one would have to implement every member of that large
 	// interface, and the check reads none of them. Moq's default behaviour lets Dispose, which the unit of
 	// work calls, do nothing.
@@ -95,7 +95,7 @@ public class SchedulingRegistrationTests
 		public IEnumerable<SchemaUpgradeScript> GetSchemaUpgradeScripts() => [];
 	}
 
-	// The check validates only the schema the Pug.Scheduling Dapper stores provide: over any other store
+	// The check validates only the schema the Pug.Schedula Dapper stores provide: over any other store
 	// the host does not start, and says how to fix its registration.
 	[Fact]
 	public async Task TheSchemaReleaseCheckFailsTheStartOverAStoreWithoutTheSchema()
@@ -113,7 +113,7 @@ public class SchedulingRegistrationTests
 		Assert.StartsWith( "The registered schedule store does not provide the schema this check validates, so the host " +
 							"does not start: its sessions (", exception.Message );
 		Assert.EndsWith( ") do not implement IScheduleStoreSchemaSession. Remove AddScheduleStoreSchemaValidation from " +
-						"the host's services, or register a Pug.Scheduling Dapper store (the Postgres or SQLite DapperData).",
+						"the host's services, or register a Pug.Schedula Dapper store (the Postgres or SQLite DapperData).",
 						exception.Message );
 	}
 

@@ -1,7 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using System.Runtime.Serialization;
 
-namespace Pug.Scheduling.WebApi.Models
+namespace Pug.Schedula.WebApi.Models
 {
 	// Body of a 400 response: which request argument was rejected and why. Shared by the endpoints
 	// that render it and the API clients that read it back — the client reconstructs the

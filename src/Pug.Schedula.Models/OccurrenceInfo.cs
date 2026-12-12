@@ -2,7 +2,7 @@ using System;
 using System.ComponentModel.DataAnnotations;
 using System.Runtime.Serialization;
 
-namespace Pug.Scheduling.Models
+namespace Pug.Schedula.Models
 {
 	// One occurrence of a schedule: a record that the schedule must run at a given time, with its own
 	// status, attempts, lease and last report (docs/design/occurrences.md). Maintained only by the

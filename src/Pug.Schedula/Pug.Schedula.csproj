@@ -3,19 +3,19 @@
 	<PropertyGroup>
 		<TargetFrameworks>net10.0</TargetFrameworks>
 		<ImplicitUsings>enable</ImplicitUsings>
-		<Title>Pug.Scheduling</Title>
+		<Title>Pug.Schedula</Title>
 		<Description>Tenant-aware, database-backed job scheduling: schedule management facade and execution coordinator.</Description>
 		<PackageTags>Pug Scheduling Framework</PackageTags>
 	</PropertyGroup>
 
 	<ItemGroup>
-		<InternalsVisibleTo Include="Pug.Scheduling.Tests" />
+		<InternalsVisibleTo Include="Pug.Schedula.Tests" />
 	</ItemGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="../Pug.Scheduling.Abstractions/Pug.Scheduling.Abstractions.csproj" />
-		<ProjectReference Include="../Pug.Scheduling.ExecutionCoordinator.Abstractions/Pug.Scheduling.ExecutionCoordinator.Abstractions.csproj" />
-		<ProjectReference Include="../Pug.Scheduling.Data.Abstractions/Pug.Scheduling.Data.Abstractions.csproj" />
+		<ProjectReference Include="../Pug.Schedula.Abstractions/Pug.Schedula.Abstractions.csproj" />
+		<ProjectReference Include="../Pug.Schedula.ExecutionCoordinator.Abstractions/Pug.Schedula.ExecutionCoordinator.Abstractions.csproj" />
+		<ProjectReference Include="../Pug.Schedula.Data.Abstractions/Pug.Schedula.Data.Abstractions.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>

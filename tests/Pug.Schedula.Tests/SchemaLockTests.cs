@@ -1,7 +1,7 @@
-using Pug.Scheduling.Data.Schema;
-using static Pug.Scheduling.Tests.SchemaManifestTests;
+using Pug.Schedula.Data.Schema;
+using static Pug.Schedula.Tests.SchemaManifestTests;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 // The freeze of the released schema steps (issue #66): each provider's Schema/schema.lock must list
 // exactly the steps its manifest releases, unchanged and in order (SchemaLock.Check). The checks are
@@ -28,7 +28,7 @@ public class SchemaLockTests
 		IReadOnlyList<string> problems = SchemaLock.Check( Manifest( provider ), ReadLock( provider ) );
 
 		Assert.True( problems.Count == 0,
-					$"src/Pug.Scheduling.Data.{provider}/Schema/schema.lock disagrees with the manifest:\n- " +
+					$"src/Pug.Schedula.Data.{provider}/Schema/schema.lock disagrees with the manifest:\n- " +
 					string.Join( "\n- ", problems ) );
 	}
 

@@ -1,4 +1,4 @@
-namespace Pug.Scheduling.Worker
+namespace Pug.Schedula.Worker
 {
 	// Operations checked against SecurityObjectTypes.ScheduleWorker, one per IScheduleWorker
 	// capability. Unlike schedule operations these have no owner exemption — worker management is

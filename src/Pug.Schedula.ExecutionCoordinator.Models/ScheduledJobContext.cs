@@ -3,7 +3,7 @@ using System.ComponentModel.DataAnnotations;
 using System.Runtime.Serialization;
 using Pug.Effable;
 
-namespace Pug.Scheduling.Models
+namespace Pug.Schedula.Models
 {
 	// Everything a job handler needs to execute one occurrence of a schedule. Serializable so
 	// handler factories that run the job elsewhere (e.g. one calling a webhook) can carry it across the wire

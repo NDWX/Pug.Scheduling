@@ -1,6 +1,6 @@
-using Pug.Scheduling.WebApi.Models;
+using Pug.Schedula.WebApi.Models;
 
-namespace Pug.Scheduling.WebApi;
+namespace Pug.Schedula.WebApi;
 
 /// <summary>
 /// How the schedule management endpoints are mapped: where, and under which authorization policies.

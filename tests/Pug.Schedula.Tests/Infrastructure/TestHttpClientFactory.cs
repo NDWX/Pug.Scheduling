@@ -1,6 +1,6 @@
 using Pug.HttpApiClient;
 
-namespace Pug.Scheduling.Tests.Infrastructure;
+namespace Pug.Schedula.Tests.Infrastructure;
 
 /// <summary>
 /// Feeds <see cref="HttpApiClient"/> clients bound to the TestServer, authenticated as a fixed

@@ -2,7 +2,7 @@ using System;
 using System.ComponentModel.DataAnnotations;
 using System.Runtime.Serialization;
 
-namespace Pug.Scheduling.Models
+namespace Pug.Schedula.Models
 {
 	// Record of one claim of an occurrence (one execution attempt), or of an occurrence skipped by the
 	// misfire policy: the execution audit trail. (Schedule, ScheduledFor, Attempt) is unique among the

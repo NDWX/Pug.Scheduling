@@ -1,7 +1,7 @@
-using Pug.Scheduling.Models;
-using static Pug.Scheduling.Tests.RuleFixtures;
+using Pug.Schedula.Models;
+using static Pug.Schedula.Tests.RuleFixtures;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 // Several instances of one schedule (issue #53, stage 3): who holds the chain
 // (OccurrenceRules.HoldsChain), the instance limit and the chain's advance at a first claim

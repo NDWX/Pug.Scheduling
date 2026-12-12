@@ -1,10 +1,10 @@
 using Pug.Application.Data;
 using Pug.Application.Security;
 using Pug.Effable;
-using Pug.Scheduling.Data.Abstractions;
-using Pug.Scheduling.Models;
+using Pug.Schedula.Data.Abstractions;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling
+namespace Pug.Schedula
 {
 	public abstract class SchedulerBase
 	{

@@ -1,7 +1,7 @@
 using System;
-using Pug.Scheduling.Models;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling.Abstractions
+namespace Pug.Schedula.Abstractions
 {
 	// Service-level defaults applied to registrations that omit optional policies, and the
 	// host-level limits on schedule durations. Every duration is whole seconds.

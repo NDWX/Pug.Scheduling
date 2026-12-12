@@ -1,37 +1,37 @@
-# Pug.Scheduling
+# Pug.Schedula
 
 Tenant-aware, database-backed job scheduling for the `Pug.*` family. Schedules carry their tenant
 (`Domain`), owner principal, and an arbitrary job payload as first-class, queryable data; workers
 claim due occurrences through a single facade and never touch a data store, wherever they are
 hosted.
 
-Design rationale for every major shape lives in [`docs/DECISIONS.md`](https://github.com/NDWX/Pug.Scheduling/blob/main/docs/DECISIONS.md).
+Design rationale for every major shape lives in [`docs/DECISIONS.md`](https://github.com/NDWX/Pug.Schedula/blob/main/docs/DECISIONS.md).
 
 ## Packages
 
 | Package | What it is for |
 |---|---|
-| `Pug.Scheduling.Models` | Entities and wire contracts. Referenced by everything. |
-| `Pug.Scheduling.ExecutionCoordinator.Models` · `.Worker.Models` | `ClaimedJob`, `ScheduledJobContext` and `JobOutcome` (a claim, the run a handler receives, its result), and `WorkerInfo` (a worker's status), each beside its contract; namespace `Pug.Scheduling.Models`. |
-| `Pug.Scheduling.Common` | `SecurityObjectTypes` and `TimerBounds`, shared by every side. |
-| `Pug.Scheduling.Abstractions` | `IScheduler`, `ISchedulingAdministration`, `IScheduleRetention`, options, the scheduler's security constants. |
-| `Pug.Scheduling.ExecutionCoordinator.Abstractions` | `IExecutionCoordinator`, the workers' only surface, with its exceptions and security constants. |
-| `Pug.Scheduling.Worker.Abstractions` | `IScheduleWorker`, `IScheduleWorkerRegistry` and `WorkerSecurityOperations`, worker management. |
-| `Pug.Scheduling` | The facades: `Scheduler` (management), `SchedulingAdministration` (domain settings) and `ExecutionCoordinator` (execution), plus `ScheduleRetention`. |
-| `Pug.Scheduling.Data.Abstractions` · `.Data.Dapper` · `.Data.Postgres` · `.Data.SQLite` | Schedule store contract (storage primitives and `UnitsOfWork`), the shared Dapper session, and the Postgres and SQLite providers, each carrying its schema as embedded SQL listed by a manifest. |
-| `Pug.Scheduling.Data.Schema` | The schema's releases, plans and steps, shared by the providers and the migration packages, and the SQL file for database administrators (`SchemaManifest.Render`). |
-| `Pug.Scheduling.Data.Postgres.DbUp` · `.Data.SQLite.DbUp` | Optional: `MigrateSchedulingSchema`, which migrates the store with DbUp in one call. |
-| `Pug.Scheduling.Data.Dapper.SchemaValidation` | Optional: `AddScheduleStoreSchemaValidation()`, a start-up check that the database is at the schema release the provider package needs. |
-| `Pug.Scheduling.JobHandler.Abstractions` | `IScheduledJobHandler`, `IScheduledJobHandlerFactory` and its registry — all a handler author references. |
-| `Pug.Scheduling.Worker` | `ScheduleWorker` — the execution pump, one attended job at a time — and `WorkerOptions`. |
-| `Pug.Scheduling.Worker.DependencyInjection` | `AddSchedulingWorkers` (one call per worker group), `AddScheduledJobHandler<T>`, `AddScheduledJobHandlerFactory<T>` — the worker host's DI. |
-| `Pug.Scheduling.DependencyInjection` | `AddScheduling`, `AddScheduleRetention` (opt-in), job type registration (`AddSchedulableJobType`, `AddJobPayloadValidator`). |
-| `Pug.Scheduling.Services` | The scheduler's hosted service: `ScheduleRetentionService`, which `AddScheduleRetention` registers, or a host constructs itself. |
-| `Pug.Scheduling.WebApi.Common` · `.WebApi.Models` · `.ExecutionCoordinator.WebApi.Models` | HTTP surface contracts shared by the endpoints and the clients: those every surface shares, the scheduler's and administration's, and the coordinator's. |
-| `Pug.Scheduling.WebApi` | `MapSchedulingEndpoints()`, `MapExecutionCoordinatorEndpoints()`, `MapSchedulingAdministrationEndpoints()`. |
-| `Pug.Scheduling.Worker.WebApi` | `MapScheduleWorkerEndpoints()` — separate so a worker host references nothing it does not need. |
-| `Pug.Scheduling.Client` | `SchedulerClient` and `SchedulingAdministrationClient` over the HTTP surfaces. |
-| `Pug.Scheduling.ExecutionCoordinator.Client` | `ExecutionCoordinatorClient` over the coordinator endpoints, for remote worker hosts. |
+| `Pug.Schedula.Models` | Entities and wire contracts. Referenced by everything. |
+| `Pug.Schedula.ExecutionCoordinator.Models` · `.Worker.Models` | `ClaimedJob`, `ScheduledJobContext` and `JobOutcome` (a claim, the run a handler receives, its result), and `WorkerInfo` (a worker's status), each beside its contract; namespace `Pug.Schedula.Models`. |
+| `Pug.Schedula.Common` | `SecurityObjectTypes` and `TimerBounds`, shared by every side. |
+| `Pug.Schedula.Abstractions` | `IScheduler`, `ISchedulingAdministration`, `IScheduleRetention`, options, the scheduler's security constants. |
+| `Pug.Schedula.ExecutionCoordinator.Abstractions` | `IExecutionCoordinator`, the workers' only surface, with its exceptions and security constants. |
+| `Pug.Schedula.Worker.Abstractions` | `IScheduleWorker`, `IScheduleWorkerRegistry` and `WorkerSecurityOperations`, worker management. |
+| `Pug.Schedula` | The facades: `Scheduler` (management), `SchedulingAdministration` (domain settings) and `ExecutionCoordinator` (execution), plus `ScheduleRetention`. |
+| `Pug.Schedula.Data.Abstractions` · `.Data.Dapper` · `.Data.Postgres` · `.Data.SQLite` | Schedule store contract (storage primitives and `UnitsOfWork`), the shared Dapper session, and the Postgres and SQLite providers, each carrying its schema as embedded SQL listed by a manifest. |
+| `Pug.Schedula.Data.Schema` | The schema's releases, plans and steps, shared by the providers and the migration packages, and the SQL file for database administrators (`SchemaManifest.Render`). |
+| `Pug.Schedula.Data.Postgres.DbUp` · `.Data.SQLite.DbUp` | Optional: `MigrateSchedulingSchema`, which migrates the store with DbUp in one call. |
+| `Pug.Schedula.Data.Dapper.SchemaValidation` | Optional: `AddScheduleStoreSchemaValidation()`, a start-up check that the database is at the schema release the provider package needs. |
+| `Pug.Schedula.JobHandler.Abstractions` | `IScheduledJobHandler`, `IScheduledJobHandlerFactory` and its registry — all a handler author references. |
+| `Pug.Schedula.Worker` | `ScheduleWorker` — the execution pump, one attended job at a time — and `WorkerOptions`. |
+| `Pug.Schedula.Worker.DependencyInjection` | `AddSchedulingWorkers` (one call per worker group), `AddScheduledJobHandler<T>`, `AddScheduledJobHandlerFactory<T>` — the worker host's DI. |
+| `Pug.Schedula.DependencyInjection` | `AddScheduling`, `AddScheduleRetention` (opt-in), job type registration (`AddSchedulableJobType`, `AddJobPayloadValidator`). |
+| `Pug.Schedula.Services` | The scheduler's hosted service: `ScheduleRetentionService`, which `AddScheduleRetention` registers, or a host constructs itself. |
+| `Pug.Schedula.WebApi.Common` · `.WebApi.Models` · `.ExecutionCoordinator.WebApi.Models` | HTTP surface contracts shared by the endpoints and the clients: those every surface shares, the scheduler's and administration's, and the coordinator's. |
+| `Pug.Schedula.WebApi` | `MapSchedulingEndpoints()`, `MapExecutionCoordinatorEndpoints()`, `MapSchedulingAdministrationEndpoints()`. |
+| `Pug.Schedula.Worker.WebApi` | `MapScheduleWorkerEndpoints()` — separate so a worker host references nothing it does not need. |
+| `Pug.Schedula.Client` | `SchedulerClient` and `SchedulingAdministrationClient` over the HTTP surfaces. |
+| `Pug.Schedula.ExecutionCoordinator.Client` | `ExecutionCoordinatorClient` over the coordinator endpoints, for remote worker hosts. |
 
 ## Concepts
 
@@ -171,7 +171,7 @@ and there is no separate lease provider), then the framework:
 
 ```csharp
 services.AddSingleton<IApplicationData<IDataSession>>(
-        new Pug.Scheduling.Data.Postgres.DapperData( scheduleConnectionString, NpgsqlFactory.Instance ) );
+        new Pug.Schedula.Data.Postgres.DapperData( scheduleConnectionString, NpgsqlFactory.Instance ) );
 
 // ISecurityManager comes from the host's own security stack.
 
@@ -192,11 +192,11 @@ services.AddSchedulingWorkers( new WorkerOptions { Workers = 4 } );   // omit wh
 call:
 
 ```csharp
-// Pug.Scheduling.Data.Postgres.DbUp; on SQLite, Pug.Scheduling.Data.SQLite.DbUp has the same call.
+// Pug.Schedula.Data.Postgres.DbUp; on SQLite, Pug.Schedula.Data.SQLite.DbUp has the same call.
 IReadOnlyList<string> applied =
-        Pug.Scheduling.Data.Postgres.DbUpSchemaMigration.MigrateSchedulingSchema( scheduleConnectionString, logger );
+        Pug.Schedula.Data.Postgres.DbUpSchemaMigration.MigrateSchedulingSchema( scheduleConnectionString, logger );
 
-services.AddScheduleStoreSchemaValidation();   // optional (Pug.Scheduling.Data.Dapper.SchemaValidation)
+services.AddScheduleStoreSchemaValidation();   // optional (Pug.Schedula.Data.Dapper.SchemaValidation)
 ```
 
 `MigrateSchedulingSchema` applies the steps that DbUp's journal (`schedulingschemajournal` on Postgres,
@@ -220,7 +220,7 @@ restart, even after an additive change. A package built before the schema's firs
 schema release: with it the check passes a database that records
 none, and a database created by such a package's scripts must be dropped and recreated before a
 released package can migrate it. How the schema is organized, changed and released:
-[`docs/schema-steps.md`](https://github.com/NDWX/Pug.Scheduling/blob/main/docs/schema-steps.md).
+[`docs/schema-steps.md`](https://github.com/NDWX/Pug.Schedula/blob/main/docs/schema-steps.md).
 
 **Claim limits.** `ExecutionCoordinatorOptions` (passed to `AddScheduling`) bounds each claim.
 `ClaimCandidates` (10) is the most tries a claim makes before it answers no job: candidates whose
@@ -328,7 +328,7 @@ endpoints (a gateway, say) must register one; without it every request is a 500.
 
 ## Hosting a worker out-of-process
 
-The worker host references `Pug.Scheduling.Worker.DependencyInjection` and `Pug.Scheduling.ExecutionCoordinator.Client` — no data stores, no
+The worker host references `Pug.Schedula.Worker.DependencyInjection` and `Pug.Schedula.ExecutionCoordinator.Client` — no data stores, no
 server-side packages — and binds the coordinator to its HTTP client:
 
 ```csharp
@@ -430,10 +430,10 @@ outcomes.
 ## Building
 
 ```sh
-dotnet build Pug.Scheduling.slnx -warnaserror -m:1
-dotnet test tests/Pug.Scheduling.Tests
+dotnet build Pug.Schedula.slnx -warnaserror -m:1
+dotnet test tests/Pug.Schedula.Tests
 ```
 
 Tests run against real SQLite stores and, through Testcontainers (Docker required; on this
-machine `sg docker -c "dotnet test tests/Pug.Scheduling.Tests"`), PostgreSQL. Use
+machine `sg docker -c "dotnet test tests/Pug.Schedula.Tests"`), PostgreSQL. Use
 `--filter "Category!=Postgres"` without Docker.

@@ -1,6 +1,6 @@
-using Pug.Scheduling.Models;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling
+namespace Pug.Schedula
 {
 	// What a claim does with a candidate occurrence, as decided by ClaimRules.Decide.
 	internal enum ClaimAction

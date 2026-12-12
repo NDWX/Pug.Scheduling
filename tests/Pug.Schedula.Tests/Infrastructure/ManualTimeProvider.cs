@@ -1,4 +1,4 @@
-namespace Pug.Scheduling.Tests.Infrastructure;
+namespace Pug.Schedula.Tests.Infrastructure;
 
 /// <summary>
 /// A clock that stands still until advanced, for asserting that a facade takes its time from the

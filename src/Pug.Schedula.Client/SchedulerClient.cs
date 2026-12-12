@@ -4,11 +4,11 @@ using System.Text.Json;
 using Pug.Effable;
 using Pug.HttpApiClient;
 using Pug.HttpApiClient.Json;
-using Pug.Scheduling.Abstractions;
-using Pug.Scheduling.Models;
-using Pug.Scheduling.WebApi.Models;
+using Pug.Schedula.Abstractions;
+using Pug.Schedula.Models;
+using Pug.Schedula.WebApi.Models;
 
-namespace Pug.Scheduling.Client;
+namespace Pug.Schedula.Client;
 
 /// <summary>
 /// <see cref="IScheduler"/> over the routes mapped by <c>MapSchedulingEndpoints()</c>. Callers

@@ -1,8 +1,8 @@
 using Pug.Application.Data;
 using Pug.Effable;
-using Pug.Scheduling.Models;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling.Data.Abstractions
+namespace Pug.Schedula.Data.Abstractions
 {
 	// Storage contract for the schedule store, consumed only by the core Scheduler facade and
 	// ExecutionCoordinator implementation — never by workers (they go through
@@ -106,7 +106,7 @@ namespace Pug.Scheduling.Data.Abstractions
 		// another worker's lapsed claim is put back by whichever claim reaches its domain.
 		//
 		// The claim's queries (this one, GetDueClaimDomainsAsync and the two candidate reads below) are a
-		// pre-filter mirroring ClaimRules.Decide in Pug.Scheduling, for index use only. They read the
+		// pre-filter mirroring ClaimRules.Decide in Pug.Schedula, for index use only. They read the
 		// occurrence table, never the schedule's flags: whether an occurrence may be claimed is its status,
 		// which every management action keeps in step with those flags. A PENDING occurrence is considered
 		// only while fewer occurrences of its schedule are running than its instance limit: one when it does
@@ -231,7 +231,7 @@ namespace Pug.Scheduling.Data.Abstractions
 		// that is due at dueBy (null when none is); without, OldestDue is null and the occurrences are not
 		// read. That subquery is the store's second query mirroring a rule, beside the claim's reads: it
 		// states the exclusion's coverage (its domain, and its job type or every one, against the
-		// occurrence's copy of the job type), which ClaimRules.Decide in Pug.Scheduling decides for the
+		// occurrence's copy of the job type), which ClaimRules.Decide in Pug.Schedula decides for the
 		// claim. It decides nothing itself: the value is shown to an administrator.
 		Task<IEnumerable<DomainExclusion>> GetDomainExclusionsAsync( string? domain, DateTime? dueBy );
 

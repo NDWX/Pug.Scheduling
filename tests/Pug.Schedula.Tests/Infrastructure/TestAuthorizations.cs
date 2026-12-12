@@ -1,6 +1,6 @@
 using Pug.Application.Security;
 
-namespace Pug.Scheduling.Tests.Infrastructure;
+namespace Pug.Schedula.Tests.Infrastructure;
 
 /// <summary>
 /// Mutable ACL grant set backing the test security manager. Grants are keyed by principal,

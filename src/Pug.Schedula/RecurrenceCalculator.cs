@@ -1,7 +1,7 @@
 using Cronos;
-using Pug.Scheduling.Models;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling
+namespace Pug.Schedula
 {
 	// Next-occurrence computation and recurrence validation — the only place recurrence syntax
 	// and time zone rules are interpreted. Cron occurrences are evaluated in the recurrence's

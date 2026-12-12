@@ -1,6 +1,6 @@
 using System.Runtime.Serialization;
 
-namespace Pug.Scheduling.WebApi.Models
+namespace Pug.Schedula.WebApi.Models
 {
 	// Request body of ISchedulingAdministration.SetDomainSettingsAsync over HTTP
 	// (PUT {base}/settings?domain=): the domain's settings, the domain itself coming from the query.

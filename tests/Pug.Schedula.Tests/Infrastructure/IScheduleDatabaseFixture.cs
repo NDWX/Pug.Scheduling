@@ -1,7 +1,7 @@
 using Pug.Application.Data;
-using Pug.Scheduling.Data.Abstractions;
+using Pug.Schedula.Data.Abstractions;
 
-namespace Pug.Scheduling.Tests.Infrastructure;
+namespace Pug.Schedula.Tests.Infrastructure;
 
 /// <summary>
 /// A provisioned, migrated schedule store database. The store-backed suites are written against

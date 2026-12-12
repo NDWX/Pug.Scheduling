@@ -1,6 +1,6 @@
-using Pug.Scheduling.Models;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling
+namespace Pug.Schedula
 {
 	// The rules of a domain's settings (DomainSettings): their bounds, and the values that apply when a
 	// setting was never given. Pure functions, used by the administration facade (Validate), the claim

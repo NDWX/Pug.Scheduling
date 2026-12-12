@@ -1,6 +1,6 @@
-using Pug.Scheduling.Data.Dapper.SchemaValidation;
+using Pug.Schedula.Data.Dapper.SchemaValidation;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 // The start-up check's rule, SchemaReleaseRules.Compare (issue #66): the database's recorded release
 // against the package's releases, oldest first, the last being the one the package needs. No database.

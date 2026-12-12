@@ -2,7 +2,7 @@ using System;
 using System.ComponentModel.DataAnnotations;
 using System.Runtime.Serialization;
 
-namespace Pug.Scheduling.Models
+namespace Pug.Schedula.Models
 {
 	// Runtime status snapshot of a worker instance, for management/diagnostics surfaces. Lives
 	// with the models (rather than the worker implementation) so management surfaces — the

@@ -1,10 +1,10 @@
 using System.Data;
 using System.Transactions;
 using Microsoft.Data.Sqlite;
-using Pug.Scheduling.Data.Abstractions;
-using Pug.Scheduling.Data.Dapper;
+using Pug.Schedula.Data.Abstractions;
+using Pug.Schedula.Data.Dapper;
 
-namespace Pug.Scheduling.Data.SQLite
+namespace Pug.Schedula.Data.SQLite
 {
 	// The SQLite dialect of the schedule store, plus the transaction enlistment Microsoft.Data.Sqlite
 	// lacks (ported from Pug.Sal, its DECISIONS D15/D19).

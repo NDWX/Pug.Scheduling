@@ -1,6 +1,6 @@
 using Microsoft.Extensions.Logging;
 
-namespace Pug.Scheduling.Tests.Infrastructure;
+namespace Pug.Schedula.Tests.Infrastructure;
 
 /// <summary>
 /// A logger that keeps every entry, so a test can assert what was logged, at which level and with

@@ -2,7 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace Pug.Scheduling.Data.Schema
+namespace Pug.Schedula.Data.Schema
 {
 	// One line of a schema lock: a released step's identity, its release, and the SHA-256 of its deploy,
 	// verify and rollback SQL. LineNumber is the line's one-based number in the lock, for messages.

@@ -1,6 +1,6 @@
-using Pug.Scheduling.Data.Abstractions;
+using Pug.Schedula.Data.Abstractions;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 // RotationRules.Next: the order in which a shared claim tries domains (issue #54). A pure function, no
 // store.

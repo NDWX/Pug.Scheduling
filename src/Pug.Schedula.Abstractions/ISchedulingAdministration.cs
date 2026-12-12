@@ -1,8 +1,8 @@
 using System.Collections.Generic;
 using System.Threading.Tasks;
-using Pug.Scheduling.Models;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling.Abstractions
+namespace Pug.Schedula.Abstractions
 {
 	// Administration of the scheduler's domains: their settings (DomainSettings), which bound what the
 	// schedules of a domain may do, and their exclusions from shared claims (DomainExclusion). Separate from IScheduler, which manages schedules, because its

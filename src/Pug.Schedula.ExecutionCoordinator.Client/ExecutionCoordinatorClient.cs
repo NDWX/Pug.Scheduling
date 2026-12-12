@@ -3,10 +3,10 @@ using System.Net;
 using System.Net.Http.Json;
 using Pug.HttpApiClient;
 using Pug.HttpApiClient.Json;
-using Pug.Scheduling.Models;
-using Pug.Scheduling.WebApi.Models;
+using Pug.Schedula.Models;
+using Pug.Schedula.WebApi.Models;
 
-namespace Pug.Scheduling.Client;
+namespace Pug.Schedula.Client;
 
 /// <summary>
 /// <see cref="IExecutionCoordinator"/> over the routes mapped by

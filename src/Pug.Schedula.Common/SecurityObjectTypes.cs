@@ -1,4 +1,4 @@
-namespace Pug.Scheduling
+namespace Pug.Schedula
 {
 	// Object types under which scheduling ACLs are registered in the authorization store.
 	public static class SecurityObjectTypes

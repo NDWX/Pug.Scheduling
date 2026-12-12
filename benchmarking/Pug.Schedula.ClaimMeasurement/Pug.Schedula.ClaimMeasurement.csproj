@@ -18,9 +18,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../../src/Pug.Scheduling/Pug.Scheduling.csproj" />
-    <ProjectReference Include="../../src/Pug.Scheduling.Data.Postgres/Pug.Scheduling.Data.Postgres.csproj" />
-    <ProjectReference Include="../../src/Pug.Scheduling.Data.Postgres.DbUp/Pug.Scheduling.Data.Postgres.DbUp.csproj" />
+    <ProjectReference Include="../../src/Pug.Schedula/Pug.Schedula.csproj" />
+    <ProjectReference Include="../../src/Pug.Schedula.Data.Postgres/Pug.Schedula.Data.Postgres.csproj" />
+    <ProjectReference Include="../../src/Pug.Schedula.Data.Postgres.DbUp/Pug.Schedula.Data.Postgres.DbUp.csproj" />
   </ItemGroup>
 
 </Project>

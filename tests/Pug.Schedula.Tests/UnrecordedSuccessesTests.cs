@@ -1,9 +1,9 @@
 using Pug.Effable;
-using Pug.Scheduling.Models;
-using Pug.Scheduling.Tests.Infrastructure;
-using Pug.Scheduling.Worker;
+using Pug.Schedula.Models;
+using Pug.Schedula.Tests.Infrastructure;
+using Pug.Schedula.Worker;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 // The worker's store of successful outcomes it could not get recorded (D29): keyed by occurrence,
 // bounded by retention and capacity, and never replaying under a changed definition.

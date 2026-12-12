@@ -1,8 +1,8 @@
 using Pug.Application.Data;
-using Pug.Scheduling.Data.Abstractions;
-using Pug.Scheduling.Models;
+using Pug.Schedula.Data.Abstractions;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling.Tests.Infrastructure;
+namespace Pug.Schedula.Tests.Infrastructure;
 
 /// <summary>
 /// A peer's transition caught mid-unit: a write unit of its own, on its own connection, that locks rows

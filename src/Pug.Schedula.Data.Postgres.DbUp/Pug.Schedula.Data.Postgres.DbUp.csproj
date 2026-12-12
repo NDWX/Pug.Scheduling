@@ -6,18 +6,18 @@
 		<Nullable>enable</Nullable>
 		<!-- The provider's namespace: a namespace ending in ".DbUp" would shadow the DbUp namespace for
 		     every file in it (CS0234). -->
-		<RootNamespace>Pug.Scheduling.Data.Postgres</RootNamespace>
-		<Title>Pug.Scheduling.Data.Postgres.DbUp</Title>
-		<Description>Migrates the PostgreSQL schedule store of the Pug.Scheduling job scheduling framework with DbUp, in one call, under an advisory lock.</Description>
+		<RootNamespace>Pug.Schedula.Data.Postgres</RootNamespace>
+		<Title>Pug.Schedula.Data.Postgres.DbUp</Title>
+		<Description>Migrates the PostgreSQL schedule store of the Pug.Schedula job scheduling framework with DbUp, in one call, under an advisory lock.</Description>
 		<PackageTags>Pug Scheduling Framework Postgres Data Schema Migration DbUp</PackageTags>
 	</PropertyGroup>
 
 	<ItemGroup>
-		<InternalsVisibleTo Include="Pug.Scheduling.Tests" />
+		<InternalsVisibleTo Include="Pug.Schedula.Tests" />
 	</ItemGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="../Pug.Scheduling.Data.Postgres/Pug.Scheduling.Data.Postgres.csproj" />
+		<ProjectReference Include="../Pug.Schedula.Data.Postgres/Pug.Schedula.Data.Postgres.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>

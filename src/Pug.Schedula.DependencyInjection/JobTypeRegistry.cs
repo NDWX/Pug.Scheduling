@@ -1,7 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
-using Pug.Scheduling.Abstractions;
+using Pug.Schedula.Abstractions;
 
-namespace Pug.Scheduling.DependencyInjection
+namespace Pug.Schedula.DependencyInjection
 {
 	// Collects job types declared during service registration. Kept as a mutable singleton
 	// instance in the service collection so successive Add* calls accumulate into one registry.

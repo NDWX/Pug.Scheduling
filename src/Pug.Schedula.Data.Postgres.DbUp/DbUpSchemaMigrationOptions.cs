@@ -1,4 +1,4 @@
-namespace Pug.Scheduling.Data.Postgres
+namespace Pug.Schedula.Data.Postgres
 {
 	// The time limits of a PostgreSQL schema migration (DbUpSchemaMigration.MigrateSchedulingSchema).
 	// Every limit is optional, and null keeps the behaviour without the option. A limit given must be

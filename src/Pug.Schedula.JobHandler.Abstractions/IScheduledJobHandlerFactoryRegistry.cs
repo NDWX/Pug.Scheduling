@@ -1,4 +1,4 @@
-namespace Pug.Scheduling.JobHandler.Abstractions
+namespace Pug.Schedula.JobHandler.Abstractions
 {
 	// Maps a job type to the factory that creates its handlers.
 	public interface IScheduledJobHandlerFactoryRegistry

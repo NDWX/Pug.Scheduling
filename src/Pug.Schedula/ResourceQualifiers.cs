@@ -1,7 +1,7 @@
 using Pug.Application.Security;
 using Pug.Effable;
 
-namespace Pug.Scheduling
+namespace Pug.Schedula
 {
 	public static class ResourceQualifiers
 	{

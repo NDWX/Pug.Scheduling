@@ -1,4 +1,4 @@
-namespace Pug.Scheduling.Abstractions
+namespace Pug.Schedula.Abstractions
 {
 	// Job types schedulable in this deployment, and their optional payload validators. Kept
 	// distinct from handler registration because the scheduling API host does not necessarily

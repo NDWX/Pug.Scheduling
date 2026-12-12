@@ -1,10 +1,10 @@
 using System.Net;
 using Pug.HttpApiClient;
-using Pug.Scheduling.Abstractions;
-using Pug.Scheduling.Client;
-using Pug.Scheduling.Models;
+using Pug.Schedula.Abstractions;
+using Pug.Schedula.Client;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 /// <summary>
 /// Pug.HttpApiClient 0.6.0 hands failure statuses it does not list (503, 504, 429, 408) back as a

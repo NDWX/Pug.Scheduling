@@ -1,4 +1,4 @@
-namespace Pug.Scheduling
+namespace Pug.Schedula
 {
 	// Operations checked against SecurityObjectTypes.ExecutionCoordinator, one per
 	// IExecutionCoordinator capability. The coordinator enforces them itself, qualified by the

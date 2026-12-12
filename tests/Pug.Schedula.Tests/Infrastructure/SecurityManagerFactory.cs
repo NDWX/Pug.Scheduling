@@ -1,7 +1,7 @@
 using Moq;
 using Pug.Application.Security;
 
-namespace Pug.Scheduling.Tests.Infrastructure;
+namespace Pug.Schedula.Tests.Infrastructure;
 
 /// <summary>
 /// Creates <see cref="ISecurityManager"/> instances with canned authorization decisions, so

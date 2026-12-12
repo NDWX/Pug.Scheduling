@@ -3,16 +3,16 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Pug.Application.Security;
-using Pug.Scheduling.Data.Abstractions;
+using Pug.Schedula.Data.Abstractions;
 using Pug.Effable;
-using Pug.Scheduling.Abstractions;
-using Pug.Scheduling.JobHandler.Abstractions;
-using Pug.Scheduling.Models;
-using Pug.Scheduling.Tests.Infrastructure;
-using Pug.Scheduling.Worker;
-using Pug.Scheduling.Worker.DependencyInjection;
+using Pug.Schedula.Abstractions;
+using Pug.Schedula.JobHandler.Abstractions;
+using Pug.Schedula.Models;
+using Pug.Schedula.Tests.Infrastructure;
+using Pug.Schedula.Worker;
+using Pug.Schedula.Worker.DependencyInjection;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 /// <summary>
 /// Worker groups as registered by <c>AddSchedulingWorkers</c>: host-wide numbering, one hosted

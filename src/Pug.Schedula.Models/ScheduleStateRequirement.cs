@@ -1,7 +1,7 @@
 using System;
 using System.Runtime.Serialization;
 
-namespace Pug.Scheduling.Models
+namespace Pug.Schedula.Models
 {
 	// The state a schedule is registered in (IScheduler.RegisterAsync, issue #17). Omitted, a
 	// schedule is registered enabled, not paused, with its first occurrence at the recurrence's first

@@ -1,4 +1,4 @@
-namespace Pug.Scheduling.Data.Abstractions
+namespace Pug.Schedula.Data.Abstractions
 {
 	// How a read locks the row it returns (IDataSession.GetScheduleAsync, GetOccurrenceAsync). The
 	// claim's candidate reads, which join an occurrence to its schedule, lock other rows in each mode:

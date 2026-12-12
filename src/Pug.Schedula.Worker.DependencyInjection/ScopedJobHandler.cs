@@ -1,8 +1,8 @@
 using Microsoft.Extensions.DependencyInjection;
-using Pug.Scheduling.JobHandler.Abstractions;
-using Pug.Scheduling.Models;
+using Pug.Schedula.JobHandler.Abstractions;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling.Worker.DependencyInjection
+namespace Pug.Schedula.Worker.DependencyInjection
 {
 	// Delegates to a handler resolved from a dependency-injection scope and owns that scope:
 	// disposing the wrapper disposes the scope (and with it the handler and its scoped

@@ -1,6 +1,6 @@
-using Pug.Scheduling.Models;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling
+namespace Pug.Schedula
 {
 	// The rules every transition shares about one occurrence: who holds it, whether an attempt is
 	// left, and which occurrence follows it (docs/design/occurrences.md, section 5). Pure functions of

@@ -2,9 +2,9 @@ using System.Data;
 using System.Data.Common;
 using System.Transactions;
 using Pug.Application.Data;
-using Pug.Scheduling.Data.Abstractions;
+using Pug.Schedula.Data.Abstractions;
 
-namespace Pug.Scheduling.Data.SQLite
+namespace Pug.Schedula.Data.SQLite
 {
 	// The schedule store: the schedule, occurrence and run-history tables. A schedule's position is
 	// its occurrence rows, each holding its own status, attempts, lease and last report

@@ -1,10 +1,10 @@
 using Microsoft.Extensions.Logging;
 using System.Diagnostics;
 using Pug.Application.Security;
-using Pug.Scheduling.JobHandler.Abstractions;
-using Pug.Scheduling.Models;
+using Pug.Schedula.JobHandler.Abstractions;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling.Worker
+namespace Pug.Schedula.Worker
 {
 	/// <summary>
 	/// One claimed job, from its claim to its settled report: the unexecutable guard, the worker's

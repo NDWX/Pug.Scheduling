@@ -3,9 +3,9 @@ using DbUp.Builder;
 using DbUp.Engine;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
-using Pug.Scheduling.Data.Schema;
+using Pug.Schedula.Data.Schema;
 
-namespace Pug.Scheduling.Data.SQLite
+namespace Pug.Schedula.Data.SQLite
 {
 	// Migrates a SQLite schedule store with DbUp: every step of the provider's manifest
 	// (ScheduleStoreSchema) that the database's journal does not list yet, in manifest order, then sets

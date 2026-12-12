@@ -1,43 +1,43 @@
 <Solution>
   <Folder Name="/build/">
-    <Project Path="build/Pug.Scheduling.SchemaFiles/Pug.Scheduling.SchemaFiles.csproj" />
+    <Project Path="build/Pug.Schedula.SchemaFiles/Pug.Schedula.SchemaFiles.csproj" />
   </Folder>
   <Folder Name="/DataStores/">
-    <Project Path="src/Pug.Scheduling.Data.Dapper/Pug.Scheduling.Data.Dapper.csproj" />
-    <Project Path="src/Pug.Scheduling.Data.Dapper.SchemaValidation/Pug.Scheduling.Data.Dapper.SchemaValidation.csproj" />
-    <Project Path="src/Pug.Scheduling.Data.Schema/Pug.Scheduling.Data.Schema.csproj" />
-    <Project Path="src/Pug.Scheduling.Data.Postgres/Pug.Scheduling.Data.Postgres.csproj" />
-    <Project Path="src/Pug.Scheduling.Data.Postgres.DbUp/Pug.Scheduling.Data.Postgres.DbUp.csproj" />
-    <Project Path="src/Pug.Scheduling.Data.SQLite/Pug.Scheduling.Data.SQLite.csproj" />
-    <Project Path="src/Pug.Scheduling.Data.SQLite.DbUp/Pug.Scheduling.Data.SQLite.DbUp.csproj" />
+    <Project Path="src/Pug.Schedula.Data.Dapper/Pug.Schedula.Data.Dapper.csproj" />
+    <Project Path="src/Pug.Schedula.Data.Dapper.SchemaValidation/Pug.Schedula.Data.Dapper.SchemaValidation.csproj" />
+    <Project Path="src/Pug.Schedula.Data.Schema/Pug.Schedula.Data.Schema.csproj" />
+    <Project Path="src/Pug.Schedula.Data.Postgres/Pug.Schedula.Data.Postgres.csproj" />
+    <Project Path="src/Pug.Schedula.Data.Postgres.DbUp/Pug.Schedula.Data.Postgres.DbUp.csproj" />
+    <Project Path="src/Pug.Schedula.Data.SQLite/Pug.Schedula.Data.SQLite.csproj" />
+    <Project Path="src/Pug.Schedula.Data.SQLite.DbUp/Pug.Schedula.Data.SQLite.DbUp.csproj" />
   </Folder>
   <Folder Name="/benchmarking/">
-    <Project Path="benchmarking/Pug.Scheduling.ClaimMeasurement/Pug.Scheduling.ClaimMeasurement.csproj" />
+    <Project Path="benchmarking/Pug.Schedula.ClaimMeasurement/Pug.Schedula.ClaimMeasurement.csproj" />
   </Folder>
   <Folder Name="/tests/">
-    <Project Path="tests/Pug.Scheduling.Tests/Pug.Scheduling.Tests.csproj" />
+    <Project Path="tests/Pug.Schedula.Tests/Pug.Schedula.Tests.csproj" />
   </Folder>
-  <Project Path="src/Pug.Scheduling.Models/Pug.Scheduling.Models.csproj" />
+  <Project Path="src/Pug.Schedula.Models/Pug.Schedula.Models.csproj" />
   <Folder Name="/Worker/">
-    <Project Path="src/Pug.Scheduling.JobHandler.Abstractions/Pug.Scheduling.JobHandler.Abstractions.csproj" />
-    <Project Path="src/Pug.Scheduling.Worker.Abstractions/Pug.Scheduling.Worker.Abstractions.csproj" />
-    <Project Path="src/Pug.Scheduling.Worker.Models/Pug.Scheduling.Worker.Models.csproj" />
-    <Project Path="src/Pug.Scheduling.Worker.DependencyInjection/Pug.Scheduling.Worker.DependencyInjection.csproj" />
-    <Project Path="src/Pug.Scheduling.Worker.WebApi/Pug.Scheduling.Worker.WebApi.csproj" />
-    <Project Path="src/Pug.Scheduling.Worker/Pug.Scheduling.Worker.csproj" />
+    <Project Path="src/Pug.Schedula.JobHandler.Abstractions/Pug.Schedula.JobHandler.Abstractions.csproj" />
+    <Project Path="src/Pug.Schedula.Worker.Abstractions/Pug.Schedula.Worker.Abstractions.csproj" />
+    <Project Path="src/Pug.Schedula.Worker.Models/Pug.Schedula.Worker.Models.csproj" />
+    <Project Path="src/Pug.Schedula.Worker.DependencyInjection/Pug.Schedula.Worker.DependencyInjection.csproj" />
+    <Project Path="src/Pug.Schedula.Worker.WebApi/Pug.Schedula.Worker.WebApi.csproj" />
+    <Project Path="src/Pug.Schedula.Worker/Pug.Schedula.Worker.csproj" />
   </Folder>
-  <Project Path="src/Pug.Scheduling.Common/Pug.Scheduling.Common.csproj" />
-  <Project Path="src/Pug.Scheduling.Abstractions/Pug.Scheduling.Abstractions.csproj" />
-  <Project Path="src/Pug.Scheduling.ExecutionCoordinator.Abstractions/Pug.Scheduling.ExecutionCoordinator.Abstractions.csproj" />
-  <Project Path="src/Pug.Scheduling.ExecutionCoordinator.Models/Pug.Scheduling.ExecutionCoordinator.Models.csproj" />
-  <Project Path="src/Pug.Scheduling.Data.Abstractions/Pug.Scheduling.Data.Abstractions.csproj" />
-  <Project Path="src/Pug.Scheduling/Pug.Scheduling.csproj" />
-  <Project Path="src/Pug.Scheduling.WebApi.Common/Pug.Scheduling.WebApi.Common.csproj" />
-  <Project Path="src/Pug.Scheduling.WebApi.Models/Pug.Scheduling.WebApi.Models.csproj" />
-  <Project Path="src/Pug.Scheduling.ExecutionCoordinator.WebApi.Models/Pug.Scheduling.ExecutionCoordinator.WebApi.Models.csproj" />
-  <Project Path="src/Pug.Scheduling.WebApi/Pug.Scheduling.WebApi.csproj" />
-  <Project Path="src/Pug.Scheduling.Client/Pug.Scheduling.Client.csproj" />
-  <Project Path="src/Pug.Scheduling.ExecutionCoordinator.Client/Pug.Scheduling.ExecutionCoordinator.Client.csproj" />
-  <Project Path="src/Pug.Scheduling.DependencyInjection/Pug.Scheduling.DependencyInjection.csproj" />
-  <Project Path="src/Pug.Scheduling.Services/Pug.Scheduling.Services.csproj" />
+  <Project Path="src/Pug.Schedula.Common/Pug.Schedula.Common.csproj" />
+  <Project Path="src/Pug.Schedula.Abstractions/Pug.Schedula.Abstractions.csproj" />
+  <Project Path="src/Pug.Schedula.ExecutionCoordinator.Abstractions/Pug.Schedula.ExecutionCoordinator.Abstractions.csproj" />
+  <Project Path="src/Pug.Schedula.ExecutionCoordinator.Models/Pug.Schedula.ExecutionCoordinator.Models.csproj" />
+  <Project Path="src/Pug.Schedula.Data.Abstractions/Pug.Schedula.Data.Abstractions.csproj" />
+  <Project Path="src/Pug.Schedula/Pug.Schedula.csproj" />
+  <Project Path="src/Pug.Schedula.WebApi.Common/Pug.Schedula.WebApi.Common.csproj" />
+  <Project Path="src/Pug.Schedula.WebApi.Models/Pug.Schedula.WebApi.Models.csproj" />
+  <Project Path="src/Pug.Schedula.ExecutionCoordinator.WebApi.Models/Pug.Schedula.ExecutionCoordinator.WebApi.Models.csproj" />
+  <Project Path="src/Pug.Schedula.WebApi/Pug.Schedula.WebApi.csproj" />
+  <Project Path="src/Pug.Schedula.Client/Pug.Schedula.Client.csproj" />
+  <Project Path="src/Pug.Schedula.ExecutionCoordinator.Client/Pug.Schedula.ExecutionCoordinator.Client.csproj" />
+  <Project Path="src/Pug.Schedula.DependencyInjection/Pug.Schedula.DependencyInjection.csproj" />
+  <Project Path="src/Pug.Schedula.Services/Pug.Schedula.Services.csproj" />
 </Solution>

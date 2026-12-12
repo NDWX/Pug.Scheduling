@@ -1,8 +1,8 @@
 using Pug.Effable;
-using Pug.Scheduling.Models;
-using static Pug.Scheduling.Tests.RuleFixtures;
+using Pug.Schedula.Models;
+using static Pug.Schedula.Tests.RuleFixtures;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 // RetentionRules: what retention may remove. Pure functions, no store.
 public class RetentionRulesTests

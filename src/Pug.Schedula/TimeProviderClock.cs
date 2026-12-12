@@ -1,6 +1,6 @@
-using Pug.Scheduling.Data.Abstractions;
+using Pug.Schedula.Data.Abstractions;
 
-namespace Pug.Scheduling
+namespace Pug.Schedula
 {
 	// A host or test clock in place of the database's. The session is not consulted. Several
 	// coordinator hosts on this clock judge leases by their own clocks, so their skew must stay

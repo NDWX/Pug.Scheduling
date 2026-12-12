@@ -1,4 +1,4 @@
-namespace Pug.Scheduling.Data.Dapper.SchemaValidation
+namespace Pug.Schedula.Data.Dapper.SchemaValidation
 {
 	// How the schema release a database records compares with the release a host's package needs.
 	internal enum SchemaReleaseComparison
@@ -15,7 +15,7 @@ namespace Pug.Scheduling.Data.Dapper.SchemaValidation
 
 	// The rule of the start-up check (SchemaReleaseCheckService, issue #66). It is a sanity check of how a
 	// host is deployed against the schema this library provides, not a rule of the scheduling domain, so it
-	// lives here, beside the check and the Dapper stores it checks, rather than in Pug.Scheduling.
+	// lives here, beside the check and the Dapper stores it checks, rather than in Pug.Schedula.
 	internal static class SchemaReleaseRules
 	{
 		// releases: the names of the package's schema releases, oldest first

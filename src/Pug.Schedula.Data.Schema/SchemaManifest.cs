@@ -3,7 +3,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Pug.Application.Data;
 
-namespace Pug.Scheduling.Data.Schema
+namespace Pug.Schedula.Data.Schema
 {
 	// A store's schema: its released plans, release by release, then the plans no release has shipped
 	// yet (allowed on a branch, refused by a release build). The manifest, not the resource names,
@@ -188,7 +188,7 @@ namespace Pug.Scheduling.Data.Schema
 
 			void Line( string text ) => file.Append( text ).Append( '\n' );
 
-			Line( $"-- Pug.Scheduling: the schema upgrade of the {Store}, to run by hand." );
+			Line( $"-- Pug.Schedula: the schema upgrade of the {Store}, to run by hand." );
 			Line( $"-- Releases applied: {( covered.Length == 0 ? "none" : string.Join( ", ", covered ) )}." );
 
 			if( unreleased )

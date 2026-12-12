@@ -1,6 +1,6 @@
 using System;
 
-namespace Pug.Scheduling.Abstractions
+namespace Pug.Schedula.Abstractions
 {
 	public record ExecutionCoordinatorOptions
 	{

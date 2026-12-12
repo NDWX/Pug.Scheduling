@@ -1,6 +1,6 @@
-using Pug.Scheduling.Data.Abstractions;
+using Pug.Schedula.Data.Abstractions;
 
-namespace Pug.Scheduling
+namespace Pug.Schedula
 {
 	// The order in which a shared claim tries domains (docs/design/domain-partitioned-claims.md,
 	// section 5). A pure function, unit-tested without a store; the coordinator keeps the cursor.

@@ -1,7 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using System.Runtime.Serialization;
 
-namespace Pug.Scheduling.WebApi.Models
+namespace Pug.Schedula.WebApi.Models
 {
 	// Request body of IExecutionCoordinator.ClaimDueJobAsync when the coordinator is reached over
 	// the wire by an externally hosted worker: an HTTP surface contract, not a domain model —

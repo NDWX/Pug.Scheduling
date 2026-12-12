@@ -1,11 +1,11 @@
 ---
 name: scheduling-host
-description: Use when hosting Pug.Scheduling's scheduler and execution coordinator in an application, i.e. wiring AddScheduling with SchedulerOptions and ExecutionCoordinatorOptions and an IdentifierGenerator, the SQLite or Postgres store and its schema (MigrateSchedulingSchema from the provider's DbUp package, WAL, the optional AddScheduleStoreSchemaValidation start-up check, the SQL file for database administrators), ISecurityManager and the grants (owner rule, CREATE_ON_BEHALF, claimant-qualified coordinator operations, worker management), schedulable job types and payload validators, MapSchedulingEndpoints / MapExecutionCoordinatorEndpoints / MapSchedulingAdministrationEndpoints with base paths and authorization policies and their status codes, retention of the store (AddScheduleRetention, ScheduleRetentionOptions, IScheduleRetention), the domain settings grants (GET_DOMAIN_SETTINGS, SET_DOMAIN_SETTINGS), the scheduling clock (DatabaseClock, TimeProviderClock), or choosing a topology (all-in-one, remote workers, API-only).
+description: Use when hosting Pug.Schedula's scheduler and execution coordinator in an application, i.e. wiring AddScheduling with SchedulerOptions and ExecutionCoordinatorOptions and an IdentifierGenerator, the SQLite or Postgres store and its schema (MigrateSchedulingSchema from the provider's DbUp package, WAL, the optional AddScheduleStoreSchemaValidation start-up check, the SQL file for database administrators), ISecurityManager and the grants (owner rule, CREATE_ON_BEHALF, claimant-qualified coordinator operations, worker management), schedulable job types and payload validators, MapSchedulingEndpoints / MapExecutionCoordinatorEndpoints / MapSchedulingAdministrationEndpoints with base paths and authorization policies and their status codes, retention of the store (AddScheduleRetention, ScheduleRetentionOptions, IScheduleRetention), the domain settings grants (GET_DOMAIN_SETTINGS, SET_DOMAIN_SETTINGS), the scheduling clock (DatabaseClock, TimeProviderClock), or choosing a topology (all-in-one, remote workers, API-only).
 ---
 
-# Hosting Pug.Scheduling
+# Hosting Pug.Schedula
 
-Pug.Scheduling is a library. The host embeds three singleton facades: **`IScheduler`** (manage schedules), **`ISchedulingAdministration`** (a domain's settings) and **`IExecutionCoordinator`** (the only surface workers use to claim, renew, abandon and complete runs), and optionally **retention** of the store. Neither executes anything; workers do (see `scheduling-workers`). For the model and its guarantees see `scheduling-concepts`; for calling `IScheduler` see `scheduling-api`.
+Pug.Schedula is a library. The host embeds three singleton facades: **`IScheduler`** (manage schedules), **`ISchedulingAdministration`** (a domain's settings) and **`IExecutionCoordinator`** (the only surface workers use to claim, renew, abandon and complete runs), and optionally **retention** of the store. Neither executes anything; workers do (see `scheduling-workers`). For the model and its guarantees see `scheduling-concepts`; for calling `IScheduler` see `scheduling-api`.
 
 The host supplies what the library never chooses for itself:
 
@@ -19,17 +19,17 @@ The host supplies what the library never chooses for itself:
 
 | Package | For |
 |---|---|
-| `Pug.Scheduling.DependencyInjection` | `AddScheduling`, `AddScheduleRetention`, `AddSchedulableJobType`, `AddJobPayloadValidator<T>`. Brings in `Pug.Scheduling` (the facades, the clocks, `ResourceQualifiers`), `Pug.Scheduling.Abstractions`, `Pug.Scheduling.Models` and `Pug.Scheduling.Services` (the hosted `ScheduleRetentionService`, which a host that wires its own hosted services may construct itself) |
-| `Pug.Scheduling.Data.Postgres` or `Pug.Scheduling.Data.SQLite` | The store, `DapperData` |
+| `Pug.Schedula.DependencyInjection` | `AddScheduling`, `AddScheduleRetention`, `AddSchedulableJobType`, `AddJobPayloadValidator<T>`. Brings in `Pug.Schedula` (the facades, the clocks, `ResourceQualifiers`), `Pug.Schedula.Abstractions`, `Pug.Schedula.Models` and `Pug.Schedula.Services` (the hosted `ScheduleRetentionService`, which a host that wires its own hosted services may construct itself) |
+| `Pug.Schedula.Data.Postgres` or `Pug.Schedula.Data.SQLite` | The store, `DapperData` |
 | The engine's ADO.NET provider | `Npgsql`, or `Microsoft.Data.Sqlite` (the full package: the SQLite store references only `Microsoft.Data.Sqlite.Core`, so the host supplies the native bundle) |
-| `Pug.Scheduling.WebApi` | `MapSchedulingEndpoints`, `MapExecutionCoordinatorEndpoints`, `MapSchedulingAdministrationEndpoints`. Skip it for in-process-only use |
-| `Pug.Scheduling.Worker.DependencyInjection` | Workers in this process (`scheduling-workers`) |
-| `Pug.Scheduling.Worker.WebApi` | `MapScheduleWorkerEndpoints`, only where workers run (`scheduling-workers`) |
+| `Pug.Schedula.WebApi` | `MapSchedulingEndpoints`, `MapExecutionCoordinatorEndpoints`, `MapSchedulingAdministrationEndpoints`. Skip it for in-process-only use |
+| `Pug.Schedula.Worker.DependencyInjection` | Workers in this process (`scheduling-workers`) |
+| `Pug.Schedula.Worker.WebApi` | `MapScheduleWorkerEndpoints`, only where workers run (`scheduling-workers`) |
 | `Pug.Application.Security` | `SecurityManager`, unless you have your own `ISecurityManager`. The library references `Pug.Application.Security.Abstractions` 3.1.0 |
-| `Pug.Scheduling.Data.Postgres.DbUp` or `Pug.Scheduling.Data.SQLite.DbUp` | `DbUpSchemaMigration.MigrateSchedulingSchema`: migrates the store with DbUp in one call (brings DbUp) |
-| `Pug.Scheduling.Data.Dapper.SchemaValidation` | Optional: `AddScheduleStoreSchemaValidation()`, which stops the host's start when the database is not at the schema release the store package needs |
+| `Pug.Schedula.Data.Postgres.DbUp` or `Pug.Schedula.Data.SQLite.DbUp` | `DbUpSchemaMigration.MigrateSchedulingSchema`: migrates the store with DbUp in one call (brings DbUp) |
+| `Pug.Schedula.Data.Dapper.SchemaValidation` | Optional: `AddScheduleStoreSchemaValidation()`, which stops the host's start when the database is not at the schema release the store package needs |
 
-The implementation packages target **net10.0**, so the host does too. The contracts (the `Models`, `Abstractions`, `Common` and `WebApi` models projects, `JobHandler.Abstractions`, and both clients) also target net6.0 and net8.0. Keep every `Pug.Scheduling.*` package at one version.
+The implementation packages target **net10.0**, so the host does too. The contracts (the `Models`, `Abstractions`, `Common` and `WebApi` models projects, `JobHandler.Abstractions`, and both clients) also target net6.0 and net8.0. Keep every `Pug.Schedula.*` package at one version.
 
 ## A complete host (Postgres, workers in-process and remote)
 
@@ -38,19 +38,19 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Npgsql;
 using Pug.Application.Data;
 using Pug.Application.Security;
-using Pug.Scheduling.Abstractions;
-using Pug.Scheduling.Data.Abstractions;
-using Pug.Scheduling.Data.Dapper.SchemaValidation;
-using Pug.Scheduling.DependencyInjection;
-using Pug.Scheduling.WebApi;
-using Pug.Scheduling.Worker;
-using Pug.Scheduling.Worker.DependencyInjection;
+using Pug.Schedula.Abstractions;
+using Pug.Schedula.Data.Abstractions;
+using Pug.Schedula.Data.Dapper.SchemaValidation;
+using Pug.Schedula.DependencyInjection;
+using Pug.Schedula.WebApi;
+using Pug.Schedula.Worker;
+using Pug.Schedula.Worker.DependencyInjection;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder( args );
 string connectionString = builder.Configuration.GetConnectionString( "Scheduling" )!;
 
 // 1. Store
-Pug.Scheduling.Data.Postgres.DapperData store = new( connectionString, NpgsqlFactory.Instance );
+Pug.Schedula.Data.Postgres.DapperData store = new( connectionString, NpgsqlFactory.Instance );
 builder.Services.AddSingleton<IApplicationData<IDataSession>>( store );
 
 // 2. Security: who is calling (resolved per call), and what they may do. Yours, see "Security".
@@ -79,8 +79,8 @@ builder.Services.AddSchedulingWorkers( new WorkerOptions { Workers = 2 } );
 
 WebApplication app = builder.Build();
 
-// Migrate before the host starts (Pug.Scheduling.Data.Postgres.DbUp)
-Pug.Scheduling.Data.Postgres.DbUpSchemaMigration.MigrateSchedulingSchema( connectionString, app.Logger );
+// Migrate before the host starts (Pug.Schedula.Data.Postgres.DbUp)
+Pug.Schedula.Data.Postgres.DbUpSchemaMigration.MigrateSchedulingSchema( connectionString, app.Logger );
 
 app.UseAuthentication();
 app.UseAuthorization();
@@ -109,7 +109,7 @@ sealed class GuidIdentifierGenerator : IdentifierGenerator
 
 It needs `IApplicationData<IDataSession>`, `ISecurityManager` and logging already registered. A web or generic host registers logging itself.
 
-`SchedulerOptions` (`Pug.Scheduling.Abstractions`): defaults applied to a definition that omits them.
+`SchedulerOptions` (`Pug.Schedula.Abstractions`): defaults applied to a definition that omits them.
 
 | Option | Default | Notes |
 |---|---|---|
@@ -125,7 +125,7 @@ The limits that every host sharing a store must agree on are not host options bu
 
 These defaults are copied into each definition and stored with it. Every schedule duration must be **whole seconds**; the `Scheduler` constructor throws `ArgumentException` for a default that is not, for a `DefaultMisfirePolicy` threshold below `MinimumMisfireThreshold`, or for a `DefaultTimeout` under 5 s. Definitions need an interval of at least 1 s and, when specified, a timeout of at least 5 s.
 
-`ExecutionCoordinatorOptions` (`Pug.Scheduling.Abstractions`):
+`ExecutionCoordinatorOptions` (`Pug.Schedula.Abstractions`):
 
 | Option | Default | Notes |
 |---|---|---|
@@ -140,15 +140,15 @@ These defaults are copied into each definition and stored with it. Every schedul
 
 ## Store and schema
 
-- **Register the store** as a singleton `IApplicationData<IDataSession>` (`Pug.Application.Data`; `IDataSession` from `Pug.Scheduling.Data.Abstractions`): `new Pug.Scheduling.Data.Postgres.DapperData( connectionString, NpgsqlFactory.Instance )`, or `new Pug.Scheduling.Data.SQLite.DapperData( connectionString, SqliteFactory.Instance )`.
+- **Register the store** as a singleton `IApplicationData<IDataSession>` (`Pug.Application.Data`; `IDataSession` from `Pug.Schedula.Data.Abstractions`): `new Pug.Schedula.Data.Postgres.DapperData( connectionString, NpgsqlFactory.Instance )`, or `new Pug.Schedula.Data.SQLite.DapperData( connectionString, SqliteFactory.Instance )`.
 - **The library never migrates by itself; the host migrates before it starts.** The provider's DbUp package does it in one call, `DbUpSchemaMigration.MigrateSchedulingSchema( string connectionString, ILogger? logger = null, DbUpSchemaMigrationOptions? options = null )`, in the provider's namespace:
 
   ```csharp
-  // Pug.Scheduling.Data.Postgres.DbUp
-  IReadOnlyList<string> applied = Pug.Scheduling.Data.Postgres.DbUpSchemaMigration.MigrateSchedulingSchema( connectionString, logger );
+  // Pug.Schedula.Data.Postgres.DbUp
+  IReadOnlyList<string> applied = Pug.Schedula.Data.Postgres.DbUpSchemaMigration.MigrateSchedulingSchema( connectionString, logger );
 
-  // Pug.Scheduling.Data.SQLite.DbUp
-  IReadOnlyList<string> applied = Pug.Scheduling.Data.SQLite.DbUpSchemaMigration.MigrateSchedulingSchema( connectionString, logger );
+  // Pug.Schedula.Data.SQLite.DbUp
+  IReadOnlyList<string> applied = Pug.Schedula.Data.SQLite.DbUpSchemaMigration.MigrateSchedulingSchema( connectionString, logger );
   ```
 
   - It applies, in the order of the provider's manifest (`ScheduleStoreSchema`), every schema step the journal does not list yet, and returns their identities (`plan/step`, such as `schedule-store/occurrence-table`), empty when the database was current. A pre-release package's unreleased plans are applied too; a released package has none.
@@ -161,13 +161,13 @@ These defaults are copied into each definition and stored with it. Every schedul
 
   The tables are plain-named (`schedule`, `occurrence`, `scheduleRun`, `schedulingSchema`, …): give the store its own database or Postgres schema if the names could clash. The packages are pre-release: a database created by earlier pre-release scripts must be dropped and recreated.
 - **One migration tool per database, for its whole life.** DbUp (through the adapter), Sqetch later (#67), or a database administrator by hand: none reads another's record of the steps it applied (a database migrated by hand has none), so a second tool would run every step again.
-- **By hand, for a database administrator:** `ScheduleStoreSchema.Manifest.Render( afterRelease )` (`Pug.Scheduling.Data.Postgres` or `.SQLite`) writes one SQL file holding every release after `afterRelease` (every release when it is null, for a new database), each step in its own transaction. Run it with `psql -v ON_ERROR_STOP=1 -f <file>` or the `sqlite3` shell with `.bail on` (never through `ExecuteNonQuery`, which hides errors after the first statement that returns rows). Its first statement checks that the database is at `afterRelease` (or, for a new database, records no release) and stops the file otherwise, before any step. Each release's marker step is guarded the same way, so DbUp also refuses a database at an unexpected release. Before the first release it holds no step. Such a database is migrated by hand, release by release, for good; on SQLite set WAL yourself.
-- **The optional start-up check:** `AddScheduleStoreSchemaValidation()` (`Pug.Scheduling.Data.Dapper.SchemaValidation`; `AddScheduling` registers none) registers a hosted service that reads the release the database's `schedulingSchema` table records, however it was migrated, before any hosted service starts (in `StartingAsync`, so no worker, retention sweep or web server starts). It fails the start with an `InvalidOperationException` whose message says what to do:
+- **By hand, for a database administrator:** `ScheduleStoreSchema.Manifest.Render( afterRelease )` (`Pug.Schedula.Data.Postgres` or `.SQLite`) writes one SQL file holding every release after `afterRelease` (every release when it is null, for a new database), each step in its own transaction. Run it with `psql -v ON_ERROR_STOP=1 -f <file>` or the `sqlite3` shell with `.bail on` (never through `ExecuteNonQuery`, which hides errors after the first statement that returns rows). Its first statement checks that the database is at `afterRelease` (or, for a new database, records no release) and stops the file otherwise, before any step. Each release's marker step is guarded the same way, so DbUp also refuses a database at an unexpected release. Before the first release it holds no step. Such a database is migrated by hand, release by release, for good; on SQLite set WAL yourself.
+- **The optional start-up check:** `AddScheduleStoreSchemaValidation()` (`Pug.Schedula.Data.Dapper.SchemaValidation`; `AddScheduling` registers none) registers a hosted service that reads the release the database's `schedulingSchema` table records, however it was migrated, before any hosted service starts (in `StartingAsync`, so no worker, retention sweep or web server starts). It fails the start with an `InvalidOperationException` whose message says what to do:
   - **behind** (an earlier release, or none recorded while the package has one): migrate the database to the release the host needs, then start;
-  - **ahead** (a release the package does not know): a newer host migrated it; upgrade this host's Pug.Scheduling packages;
+  - **ahead** (a release the package does not know): a newer host migrated it; upgrade this host's Pug.Schedula packages;
   - **unreachable** (the connection does not open, or breaks): check the connection string and the network;
   - **unreadable** (the database answered with an error, such as a missing grant or a `schedulingSchema` table of another shape): check the database user's grants and that the database holds this store's schema;
-  - **not a Pug.Scheduling Dapper store** (the registered store's sessions do not implement `IScheduleStoreSchemaSession`): remove the check or register the Postgres or SQLite `DapperData`.
+  - **not a Pug.Schedula Dapper store** (the registered store's sessions do not implement `IScheduleStoreSchemaSession`): remove the check or register the Postgres or SQLite `DapperData`.
 
   Before the package's first release there is nothing to check against: a database that records no release passes (a database never migrated then fails at its first query), and one that records any release is ahead. It needs a registered `IApplicationData<IDataSession>` and logging. How the schema is organized and released: `docs/schema-steps.md` in the repository.
 - **Postgres:** Npgsql enlists in the units' `TransactionScope`s itself; don't turn that off (`Enlist=false`). Several hosts may share one Postgres store: a claim picks its candidate with `for update of o, s skip locked`, locking the occurrence and its schedule and passing over any candidate a peer holds, so concurrent claims land on different schedules; only when nothing else is left in a domain does it wait, once, for a schedule row (then the occurrence), the order every waiting unit follows, and the database clock judges every lease.
@@ -204,7 +204,7 @@ The facades and the worker management endpoints ask `ISecurityManager.CurrentPri
   - **Register `ISecurityManager` in every host that maps the scheduling or coordinator endpoints**, a gateway included: the filter resolves it, and without it every request is a 500.
 - **Warning: any other transport in front of the coordinator must establish the principal itself.** Your own controller, a gRPC service or a message consumer calling `IExecutionCoordinator` gets none of the above. The coordinator takes a call without a principal for an in-process one, so every coordinator grant is skipped for that transport's callers.
 
-What is checked (constants: `SecurityOperations` in `Pug.Scheduling.Abstractions`, `CoordinatorSecurityOperations` in `Pug.Scheduling.ExecutionCoordinator.Abstractions`, `WorkerSecurityOperations` in `Pug.Scheduling.Worker.Abstractions` (namespace `Pug.Scheduling.Worker`), `SecurityObjectTypes` in `Pug.Scheduling.Common`; the qualifiers are built by `Pug.Scheduling.ResourceQualifiers`):
+What is checked (constants: `SecurityOperations` in `Pug.Schedula.Abstractions`, `CoordinatorSecurityOperations` in `Pug.Schedula.ExecutionCoordinator.Abstractions`, `WorkerSecurityOperations` in `Pug.Schedula.Worker.Abstractions` (namespace `Pug.Schedula.Worker`), `SecurityObjectTypes` in `Pug.Schedula.Common`; the qualifiers are built by `Pug.Schedula.ResourceQualifiers`):
 
 | Call | Operation(s) | Resource (`NounQualifier`) | Not checked when |
 |---|---|---|---|
@@ -235,7 +235,7 @@ app.MapExecutionCoordinatorEndpoints( new ExecutionCoordinatorEndpointOptions
 } );
 ```
 
-- **Options** (`SchedulingEndpointOptions`, `ExecutionCoordinatorEndpointOptions`, `SchedulingAdministrationEndpointOptions`, all in `Pug.Scheduling.WebApi`):
+- **Options** (`SchedulingEndpointOptions`, `ExecutionCoordinatorEndpointOptions`, `SchedulingAdministrationEndpointOptions`, all in `Pug.Schedula.WebApi`):
   - `BasePath` defaults to `schedules`, `executionCoordinator` or `schedulingDomains`. Leading and trailing `/` are ignored.
   - `AuthorizationPolicies` defaults to empty, which applies your `DefaultPolicy`. Policies given are all required, together with an authenticated user; your `DefaultPolicy` is then not applied.
   - An empty base path or a blank policy name throws `ArgumentException` when mapping. An unregistered policy fails at request time.
@@ -265,7 +265,7 @@ Routes, relative to each base path. An unauthenticated caller gets **401**; an a
 | `POST executionCoordinator/JobRuns/{run}/abandonment?claimant=&worker=` | 200 `bool` (false: not held) | 400 |
 | `POST executionCoordinator/JobRuns/{run}/completion?claimant=&worker=` (body `JobRunCompletion { Result, Outcome }`) | 200 | 400; 404 unknown run; 409 claim not held |
 
-The exception mapping is fixed: `ArgumentException` 400 (`BadRequestResultInfo`), `NotAuthorized` 403, `UnknownScheduleException` / `UnknownRunException` 404, `RunNowRefusedException` / `ScheduleDeletedException` / `ClaimNotHeldException` 409. `Pug.Scheduling.Client` maps them back, so remote callers see the same exceptions (401 stays the transport's `AuthenticationException`). The worker management routes are in `scheduling-workers`.
+The exception mapping is fixed: `ArgumentException` 400 (`BadRequestResultInfo`), `NotAuthorized` 403, `UnknownScheduleException` / `UnknownRunException` 404, `RunNowRefusedException` / `ScheduleDeletedException` / `ClaimNotHeldException` 409. `Pug.Schedula.Client` maps them back, so remote callers see the same exceptions (401 stays the transport's `AuthenticationException`). The worker management routes are in `scheduling-workers`.
 
 ## The clock
 

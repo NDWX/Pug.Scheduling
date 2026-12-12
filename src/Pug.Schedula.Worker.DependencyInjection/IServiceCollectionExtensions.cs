@@ -1,9 +1,9 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
-using Pug.Scheduling.JobHandler.Abstractions;
+using Pug.Schedula.JobHandler.Abstractions;
 
-namespace Pug.Scheduling.Worker.DependencyInjection
+namespace Pug.Schedula.Worker.DependencyInjection
 {
 	public static class IServiceCollectionExtensions
 	{
@@ -69,7 +69,7 @@ namespace Pug.Scheduling.Worker.DependencyInjection
 		/// Registers a job handler for the job type (keyed, scoped — resolved from a dedicated
 		/// scope per run, disposed with the run). Does not declare the job type schedulable; hosts
 		/// that accept schedules for it call <c>AddSchedulableJobType</c> from
-		/// Pug.Scheduling.DependencyInjection.
+		/// Pug.Schedula.DependencyInjection.
 		/// </summary>
 		public static IServiceCollection AddScheduledJobHandler<THandler>( this IServiceCollection serviceCollection,
 																			string jobType )

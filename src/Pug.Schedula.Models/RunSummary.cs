@@ -2,7 +2,7 @@ using System;
 using System.ComponentModel.DataAnnotations;
 using System.Runtime.Serialization;
 
-namespace Pug.Scheduling.Models
+namespace Pug.Schedula.Models
 {
 	// Condensed outcome of a schedule's most recent execution, carried in ScheduleState for
 	// list views; full history lives in ScheduleRun records.

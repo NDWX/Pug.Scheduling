@@ -6,16 +6,16 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Pug.Application.Security;
-using Pug.Scheduling.Abstractions;
-using Pug.Scheduling.Client;
-using Pug.Scheduling.Models;
-using Pug.Scheduling.Tests.Infrastructure;
-using Pug.Scheduling.WebApi;
-using Pug.Scheduling.WebApi.Models;
-using Pug.Scheduling.Worker;
-using Pug.Scheduling.Worker.WebApi;
+using Pug.Schedula.Abstractions;
+using Pug.Schedula.Client;
+using Pug.Schedula.Models;
+using Pug.Schedula.Tests.Infrastructure;
+using Pug.Schedula.WebApi;
+using Pug.Schedula.WebApi.Models;
+using Pug.Schedula.Worker;
+using Pug.Schedula.Worker.WebApi;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 /// <summary>
 /// The host-configurable parts of the three APIs: base path and authorization policies. Each test

@@ -1,6 +1,6 @@
 using System;
 
-namespace Pug.Scheduling
+namespace Pug.Schedula
 {
 	// Thrown by IExecutionCoordinator operations that reference a run identifier that does not
 	// exist — including runs of schedules deleted while executing, whose history is removed with

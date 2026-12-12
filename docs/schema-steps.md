@@ -1,7 +1,7 @@
 # Schema steps
 
-How the schedule store's schema (the tables of the `Pug.Scheduling.Data.Postgres` and
-`Pug.Scheduling.Data.SQLite` providers) is organized, changed, released and applied. The decisions
+How the schedule store's schema (the tables of the `Pug.Schedula.Data.Postgres` and
+`Pug.Schedula.Data.SQLite` providers) is organized, changed, released and applied. The decisions
 behind it are D36 in [`DECISIONS.md`](DECISIONS.md).
 
 ## Releases, plans and steps
@@ -47,10 +47,10 @@ back.
 same plan and step names on both (`SchemaManifestTests` checks that both manifests list the same
 plans, steps and requirements). Only the loader types are shared: `SchemaStep`, `SchemaPlan`,
 `SchemaRelease`, `SchemaManifest`, `ISchemaReleaseMarker` and the internal `SchemaLock`, in the
-`Pug.Scheduling.Data.Schema` project, which holds no SQL of its own.
+`Pug.Schedula.Data.Schema` project, which holds no SQL of its own.
 
 **The manifest** is each provider's `ScheduleStoreSchema.Manifest`
-(`Pug.Scheduling.Data.Postgres.ScheduleStoreSchema`, `Pug.Scheduling.Data.SQLite.ScheduleStoreSchema`):
+(`Pug.Schedula.Data.Postgres.ScheduleStoreSchema`, `Pug.Schedula.Data.SQLite.ScheduleStoreSchema`):
 the releases in order, each with its plans, then the plans no release has shipped yet. The manifest,
 not the file names, decides the order the steps run in and their names. The `.sql` files hold SQL
 only; the reasons for the schema's shape are written as comments in `ScheduleStoreSchema.cs`, beside
@@ -131,8 +131,8 @@ and the marker's preconditions keep the rules before the first release ships.
 
 1. Name the plan in kebab-case after its issue or task, and name its steps.
 2. For each step, write its three files on **both** providers, under the same names:
-   `src/Pug.Scheduling.Data.Postgres/Schema/<plan>/<step>.{deploy,verify,rollback}.sql` and
-   `src/Pug.Scheduling.Data.SQLite/Schema/<plan>/<step>.{deploy,verify,rollback}.sql`.
+   `src/Pug.Schedula.Data.Postgres/Schema/<plan>/<step>.{deploy,verify,rollback}.sql` and
+   `src/Pug.Schedula.Data.SQLite/Schema/<plan>/<step>.{deploy,verify,rollback}.sql`.
 3. Append `new SchemaPlan( "<plan>", <required plans>, new[] { "<step>", … } )` to the unreleased
    plans of both `ScheduleStoreSchema.cs` files, with a comment explaining the shape of the change.
 4. Change the store's SQL in `DapperDataSessionBase` as the plan needs (SQL changes go in the base; a
@@ -196,11 +196,11 @@ not checked: each depends on its provider's package.
 
 **Which builds are release builds.** The release workflow (`RELEASING.md`) runs `build/build.ps1` with
 `-SchemaRelease`, which passes `-p:SchemaRelease=true` to the build, the tests and the pack, for every
-release tag (`scheduling-v<X.Y.Z>`), and for a dry run of the workflow that asks for it (its
+release tag (`schedula-v<X.Y.Z>`), and for a dry run of the workflow that asks for it (its
 `schema-release` input), which then builds `<Version>` itself, as the tag will, and publishes nothing: it
 checks a release commit merged into `main` before the commit is tagged. Locally, `pwsh build/build.ps1
 -Stage test -SchemaRelease` does the same. The build script builds the tests and the packages once, in
-that mode, so the tests' mode and the pack's always agree. A pre-release tag (`scheduling-pre-v<X.Y.Z>`),
+that mode, so the tests' mode and the pack's always agree. A pre-release tag (`schedula-pre-v<X.Y.Z>`),
 continuous integration and any other dry run build without it: unreleased plans are allowed in a
 pre-release, and its GitHub release attaches no SQL file.
 
@@ -211,9 +211,9 @@ later package version, so a release named `0.1.5` after `0.2.0` is a mistyped na
 above cannot see that mistake, since `0.1.5` is not newer than the package.
 
 **The SQL files of a release.** A release's GitHub release attaches, for each provider, the files for
-database administrators that `build/Pug.Scheduling.SchemaFiles` renders from the tested build
-(`build/build.ps1 -Stage schema-files`): `pug-scheduling-<provider>-<version>.sql`, `Render( null )`, for a
-new database, and `pug-scheduling-<provider>-<release>-to-<version>.sql`, `Render( release )`, for each
+database administrators that `build/Pug.Schedula.SchemaFiles` renders from the tested build
+(`build/build.ps1 -Stage schema-files`): `pug-schedula-<provider>-<version>.sql`, `Render( null )`, for a
+new database, and `pug-schedula-<provider>-<release>-to-<version>.sql`, `Render( release )`, for each
 schema release before the newest. See "Applying the schema" below for how they are run.
 
 ## After the first release: the freeze
@@ -242,7 +242,7 @@ what it applied: DbUp its journal table, Sqetch (#67) a record of its own, and a
 hand none at all. A tool that did not migrate a database from the start finds no record of the steps
 already applied and would run them again. Switching tools is not supported.
 
-**With DbUp.** The packages `Pug.Scheduling.Data.Postgres.DbUp` and `Pug.Scheduling.Data.SQLite.DbUp`
+**With DbUp.** The packages `Pug.Schedula.Data.Postgres.DbUp` and `Pug.Schedula.Data.SQLite.DbUp`
 each hold `DbUpSchemaMigration.MigrateSchedulingSchema( connectionString, ILogger? logger = null,
 DbUpSchemaMigrationOptions? options = null )`, in the provider's namespace. Call it before the host starts. It applies, in manifest order, every step
 the journal does not list yet, the unreleased plans included (development and test databases need
@@ -296,12 +296,12 @@ after it runs: `psql -v ON_ERROR_STOP=1 -f <file>` on PostgreSQL, the `sqlite3` 
 discard the errors of every statement after the first one that returns rows. Such a database has no
 journal, so it is migrated by hand, with each later release's file, for its whole life; on SQLite the
 administrator also sets WAL mode (`PRAGMA journal_mode=WAL;`). Each release on GitHub attaches these
-files ready-made, for both providers: `pug-scheduling-<provider>-<version>.sql` for a new database, and
-`pug-scheduling-<provider>-<release>-to-<version>.sql` for a database at each earlier schema release (see
+files ready-made, for both providers: `pug-schedula-<provider>-<version>.sql` for a new database, and
+`pug-schedula-<provider>-<release>-to-<version>.sql` for a database at each earlier schema release (see
 "Releasing" above, and `RELEASING.md`).
 
 **The start-up check (optional).** A host that migrates with this schema may call
-`AddScheduleStoreSchemaValidation()` from `Pug.Scheduling.Data.Dapper.SchemaValidation`. The check
+`AddScheduleStoreSchemaValidation()` from `Pug.Schedula.Data.Dapper.SchemaValidation`. The check
 reads the release that the `schedulingSchema` table records, however the database was migrated, and
 fails the host's start when the database is behind the release the provider package needs, ahead of
 it, or cannot be read (its message advises on the connection when the database cannot be reached, and

@@ -1,6 +1,6 @@
 using System;
 
-namespace Pug.Scheduling.Abstractions
+namespace Pug.Schedula.Abstractions
 {
 	// Thrown by IScheduler operations that reference a schedule identifier that does not exist
 	// (or is not visible within the caller's domain).

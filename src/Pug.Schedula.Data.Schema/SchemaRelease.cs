@@ -1,4 +1,4 @@
-namespace Pug.Scheduling.Data.Schema
+namespace Pug.Schedula.Data.Schema
 {
 	// The plans a package release shipped, in the order they run. A release is named after the package
 	// version that shipped it (a semantic version such as 0.1.0) and is assigned only when that version

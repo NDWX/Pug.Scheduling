@@ -1,7 +1,7 @@
 using Pug.Effable;
-using Pug.Scheduling.Models;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling.Tests;
+namespace Pug.Schedula.Tests;
 
 // Builders for the rule suites (ClaimRulesTests, ReportRulesTests, OccurrenceRulesTests,
 // ManagementRulesTests): a schedule and its occurrences as a transition would have locked them.

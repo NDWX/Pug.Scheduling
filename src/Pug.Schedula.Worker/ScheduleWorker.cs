@@ -2,10 +2,10 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using System.Diagnostics;
 using Pug.Application.Security;
-using Pug.Scheduling.JobHandler.Abstractions;
-using Pug.Scheduling.Models;
+using Pug.Schedula.JobHandler.Abstractions;
+using Pug.Schedula.Models;
 
-namespace Pug.Scheduling.Worker
+namespace Pug.Schedula.Worker
 {
 	/// <summary>
 	/// Execution pump: polls <see cref="IExecutionCoordinator"/> for due jobs, dispatches each

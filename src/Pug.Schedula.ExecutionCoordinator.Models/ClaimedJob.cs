@@ -2,7 +2,7 @@ using System;
 using System.ComponentModel.DataAnnotations;
 using System.Runtime.Serialization;
 
-namespace Pug.Scheduling.Models
+namespace Pug.Schedula.Models
 {
 	// A due occurrence claimed by a worker through IExecutionCoordinator: the execution context
 	// for the job handler plus the parameters the worker itself needs — the timeout to enforce

@@ -2,7 +2,7 @@ using System;
 using System.ComponentModel.DataAnnotations;
 using System.Runtime.Serialization;
 
-namespace Pug.Scheduling.Models
+namespace Pug.Schedula.Models
 {
 	// Claim held by a worker on an occurrence's current run (OccurrenceInfo.Lease). Stored on the
 	// occurrence row and written only by the execution coordinator's transitions: set when the

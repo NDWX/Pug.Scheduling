@@ -4,13 +4,13 @@
 		<TargetFrameworks>net6.0;net8.0;net10.0</TargetFrameworks>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
-		<Title>Pug.Scheduling.Data.Abstractions</Title>
-		<Description>Schedule store contract for the Pug.Scheduling job scheduling framework.</Description>
+		<Title>Pug.Schedula.Data.Abstractions</Title>
+		<Description>Schedule store contract for the Pug.Schedula job scheduling framework.</Description>
 		<PackageTags>Pug Scheduling Framework</PackageTags>
 	</PropertyGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="../Pug.Scheduling.Models/Pug.Scheduling.Models.csproj" />
+		<ProjectReference Include="../Pug.Schedula.Models/Pug.Schedula.Models.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>

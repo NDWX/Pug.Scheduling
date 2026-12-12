@@ -1,7 +1,7 @@
-using Pug.Scheduling.Models;
-using Pug.Scheduling.Worker;
+using Pug.Schedula.Models;
+using Pug.Schedula.Worker;
 
-namespace Pug.Scheduling.Tests.Infrastructure;
+namespace Pug.Schedula.Tests.Infrastructure;
 
 /// <summary>
 /// Stands in for a hosted <c>ScheduleWorker</c> in endpoint tests: the management endpoints

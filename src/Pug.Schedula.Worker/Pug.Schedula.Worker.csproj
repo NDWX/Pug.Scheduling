@@ -3,15 +3,15 @@
 	<PropertyGroup>
 		<TargetFrameworks>net10.0</TargetFrameworks>
 		<ImplicitUsings>enable</ImplicitUsings>
-		<Title>Pug.Scheduling.Worker</Title>
-		<Description>Scheduled job execution worker for the Pug.Scheduling job scheduling framework.</Description>
+		<Title>Pug.Schedula.Worker</Title>
+		<Description>Scheduled job execution worker for the Pug.Schedula job scheduling framework.</Description>
 		<PackageTags>Pug Scheduling Framework Worker</PackageTags>
 	</PropertyGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="../Pug.Scheduling.ExecutionCoordinator.Abstractions/Pug.Scheduling.ExecutionCoordinator.Abstractions.csproj" />
-		<ProjectReference Include="../Pug.Scheduling.Worker.Abstractions/Pug.Scheduling.Worker.Abstractions.csproj" />
-		<ProjectReference Include="../Pug.Scheduling.JobHandler.Abstractions/Pug.Scheduling.JobHandler.Abstractions.csproj" />
+		<ProjectReference Include="../Pug.Schedula.ExecutionCoordinator.Abstractions/Pug.Schedula.ExecutionCoordinator.Abstractions.csproj" />
+		<ProjectReference Include="../Pug.Schedula.Worker.Abstractions/Pug.Schedula.Worker.Abstractions.csproj" />
+		<ProjectReference Include="../Pug.Schedula.JobHandler.Abstractions/Pug.Schedula.JobHandler.Abstractions.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>

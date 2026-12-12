@@ -1,7 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using System.Runtime.Serialization;
 
-namespace Pug.Scheduling.WebApi.Models
+namespace Pug.Schedula.WebApi.Models
 {
 	// Body of the 409 response to a refused run-now request: the schedule and the reason
 	// (a RunNowRefusals value). Shared by the endpoint that renders it and the API client that reads

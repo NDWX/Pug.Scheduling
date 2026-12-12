@@ -4,8 +4,8 @@
 		<TargetFrameworks>net8.0;net10.0</TargetFrameworks>
 		<Nullable>enable</Nullable>
 		<ImplicitUsings>enable</ImplicitUsings>
-		<Title>Pug.Scheduling.Worker.WebApi</Title>
-		<Description>Minimal API endpoints for managing a hosted Pug.Scheduling worker instance.</Description>
+		<Title>Pug.Schedula.Worker.WebApi</Title>
+		<Description>Minimal API endpoints for managing a hosted Pug.Schedula worker instance.</Description>
 		<PackageTags>Pug Scheduling Framework Worker Web API</PackageTags>
 	</PropertyGroup>
 
@@ -18,14 +18,14 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="../Pug.Scheduling.Worker.Abstractions/Pug.Scheduling.Worker.Abstractions.csproj" />
-		<ProjectReference Include="../Pug.Scheduling.WebApi.Common/Pug.Scheduling.WebApi.Common.csproj" />
+		<ProjectReference Include="../Pug.Schedula.Worker.Abstractions/Pug.Schedula.Worker.Abstractions.csproj" />
+		<ProjectReference Include="../Pug.Schedula.WebApi.Common/Pug.Schedula.WebApi.Common.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>
 		<!-- The transport gate all three APIs share (#34). Linked as source, not referenced: a worker
-		     host must not depend on Pug.Scheduling.WebApi (D15). The type is internal to each assembly. -->
-		<Compile Include="../Pug.Scheduling.WebApi/ApiAccess.cs" Link="ApiAccess.cs" />
+		     host must not depend on Pug.Schedula.WebApi (D15). The type is internal to each assembly. -->
+		<Compile Include="../Pug.Schedula.WebApi/ApiAccess.cs" Link="ApiAccess.cs" />
 	</ItemGroup>
 
 </Project>

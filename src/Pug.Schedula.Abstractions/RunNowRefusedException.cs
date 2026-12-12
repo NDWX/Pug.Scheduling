@@ -1,6 +1,6 @@
 using System;
 
-namespace Pug.Scheduling.Abstractions
+namespace Pug.Schedula.Abstractions
 {
 	// Thrown by IScheduler.RunNowAsync when the schedule cannot take a manual run now (409 over
 	// HTTP). Nothing is recorded. Reason is a RunNowRefusals value saying why.

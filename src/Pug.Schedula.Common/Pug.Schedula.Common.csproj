@@ -2,8 +2,8 @@
 
 	<PropertyGroup>
 		<TargetFrameworks>net6.0;net8.0;net10.0</TargetFrameworks>
-		<Title>Pug.Scheduling.Common</Title>
-		<Description>Contracts shared across the Pug.Scheduling job scheduling framework: security object types and timer bounds.</Description>
+		<Title>Pug.Schedula.Common</Title>
+		<Description>Contracts shared across the Pug.Schedula job scheduling framework: security object types and timer bounds.</Description>
 		<PackageTags>Pug Scheduling Framework Common</PackageTags>
 	</PropertyGroup>
 

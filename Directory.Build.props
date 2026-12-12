@@ -7,13 +7,13 @@
 	     are read only by a pack, so of this file their build uses only the version, the assembly
 	     identity and the continuous integration switch. -->
 	<PropertyGroup>
-		<Product>Pug.Scheduling</Product>
+		<Product>Pug.Schedula</Product>
 		<Authors>Andrian</Authors>
 		<RepositoryType>Git</RepositoryType>
-		<RepositoryUrl>https://github.com/NDWX/Pug.Scheduling.git</RepositoryUrl>
+		<RepositoryUrl>https://github.com/NDWX/Pug.Schedula.git</RepositoryUrl>
 
 		<!-- The one version of every package while the framework is at 0.x. A release tag's X.Y.Z must
-		     equal it (scheduling-v<X.Y.Z>), and the release commit names its schema release after it.
+		     equal it (schedula-v<X.Y.Z>), and the release commit names its schema release after it.
 		     Release, pre-release and preview builds pass the full version on the command line as
 		     -p:Version (for example 0.1.0-pre.<stamp> or 0.1.0-preview.<run>), which overrides this value.
 		     The SDK derives PackageVersion from Version, and AssemblyVersion and FileVersion from its

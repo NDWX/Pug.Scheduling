@@ -1,9 +1,9 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Pug.Application.Data;
-using Pug.Scheduling.Data.Abstractions;
+using Pug.Schedula.Data.Abstractions;
 
-namespace Pug.Scheduling.Data.Dapper.SchemaValidation
+namespace Pug.Schedula.Data.Dapper.SchemaValidation
 {
 	public static class IServiceCollectionExtensions
 	{
@@ -16,7 +16,7 @@ namespace Pug.Scheduling.Data.Dapper.SchemaValidation
 		/// file), and migrate before starting the host.
 		/// <para>
 		/// It needs a registered <see cref="IApplicationData{IDataSession}"/> whose sessions implement
-		/// <see cref="IScheduleStoreSchemaSession"/>: a Pug.Scheduling Dapper store, the Postgres or SQLite
+		/// <see cref="IScheduleStoreSchemaSession"/>: a Pug.Schedula Dapper store, the Postgres or SQLite
 		/// <c>DapperData</c>. With any other store the host does not start. It also needs logging
 		/// (<see cref="ILogger{TCategoryName}"/>, which a generic host registers). Calling it more than once
 		/// registers the check once.

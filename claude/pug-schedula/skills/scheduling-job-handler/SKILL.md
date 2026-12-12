@@ -1,9 +1,9 @@
 ---
 name: scheduling-job-handler
-description: Use when writing or reviewing a Pug.Scheduling job handler or handler factory, i.e. implementing IScheduledJobHandler or IScheduledJobHandlerFactory, reading ScheduledJobContext (Schedule, Run, Occurrence, Domain, Owner, Payload, ScheduledFor, Attempt, Trigger), honouring the timeout and cancellation token (and what detaching a handler means), making side effects idempotent on (Schedule, ScheduledFor), returning JobOutcome (Successful, Details, Error) or throwing, registering with AddScheduledJobHandler<T> or AddScheduledJobHandlerFactory<T>, making a job type schedulable (AddSchedulableJobType, AddJobPayloadValidator), DI scopes and disposal, or overlap with retries.
+description: Use when writing or reviewing a Pug.Schedula job handler or handler factory, i.e. implementing IScheduledJobHandler or IScheduledJobHandlerFactory, reading ScheduledJobContext (Schedule, Run, Occurrence, Domain, Owner, Payload, ScheduledFor, Attempt, Trigger), honouring the timeout and cancellation token (and what detaching a handler means), making side effects idempotent on (Schedule, ScheduledFor), returning JobOutcome (Successful, Details, Error) or throwing, registering with AddScheduledJobHandler<T> or AddScheduledJobHandlerFactory<T>, making a job type schedulable (AddSchedulableJobType, AddJobPayloadValidator), DI scopes and disposal, or overlap with retries.
 ---
 
-# Writing a Pug.Scheduling job handler
+# Writing a Pug.Schedula job handler
 
 A job handler executes one run of one job type. The worker creates a handler per run through the job type's factory, calls `ExecuteAsync`, reports what it returns, and disposes it. The worker treats handlers as third-party code: it catches everything they throw and never relies on them stopping when asked.
 
@@ -13,15 +13,15 @@ Running a job somewhere else, such as calling a webhook or another service, is a
 
 | Package | For |
 |---|---|
-| `Pug.Scheduling.JobHandler.Abstractions` | `IScheduledJobHandler`, `IScheduledJobHandlerFactory`. All a handler library needs. Targets `net6.0`, `net8.0` and `net10.0`, and depends only on `Pug.Scheduling.ExecutionCoordinator.Models` (`ScheduledJobContext`, `JobOutcome`; namespace `Pug.Scheduling.Models`) |
-| `Pug.Scheduling.Worker.DependencyInjection` | `AddScheduledJobHandler<T>`, `AddScheduledJobHandlerFactory<T>`, in the worker host (`net10.0`) |
-| `Pug.Scheduling.DependencyInjection` | `AddSchedulableJobType`, `AddJobPayloadValidator<T>`, in the scheduler host |
-| `Pug.Scheduling.Abstractions` | `IJobPayloadValidator` |
+| `Pug.Schedula.JobHandler.Abstractions` | `IScheduledJobHandler`, `IScheduledJobHandlerFactory`. All a handler library needs. Targets `net6.0`, `net8.0` and `net10.0`, and depends only on `Pug.Schedula.ExecutionCoordinator.Models` (`ScheduledJobContext`, `JobOutcome`; namespace `Pug.Schedula.Models`) |
+| `Pug.Schedula.Worker.DependencyInjection` | `AddScheduledJobHandler<T>`, `AddScheduledJobHandlerFactory<T>`, in the worker host (`net10.0`) |
+| `Pug.Schedula.DependencyInjection` | `AddSchedulableJobType`, `AddJobPayloadValidator<T>`, in the scheduler host |
+| `Pug.Schedula.Abstractions` | `IJobPayloadValidator` |
 
 ## The contract
 
 ```csharp
-namespace Pug.Scheduling.JobHandler.Abstractions
+namespace Pug.Schedula.JobHandler.Abstractions
 {
 	public interface IScheduledJobHandler
 	{
@@ -35,7 +35,7 @@ namespace Pug.Scheduling.JobHandler.Abstractions
 }
 ```
 
-`ScheduledJobContext` (`Pug.Scheduling.ExecutionCoordinator.Models`, namespace `Pug.Scheduling.Models`):
+`ScheduledJobContext` (`Pug.Schedula.ExecutionCoordinator.Models`, namespace `Pug.Schedula.Models`):
 
 | Field | Meaning |
 |---|---|
@@ -53,8 +53,8 @@ namespace Pug.Scheduling.JobHandler.Abstractions
 ## A handler
 
 ```csharp
-using Pug.Scheduling.JobHandler.Abstractions;
-using Pug.Scheduling.Models;
+using Pug.Schedula.JobHandler.Abstractions;
+using Pug.Schedula.Models;
 
 public sealed class ReportJobHandler : IScheduledJobHandler
 {
@@ -93,7 +93,7 @@ public sealed class ReportJobHandler : IScheduledJobHandler
 In the host that runs the workers:
 
 ```csharp
-using Pug.Scheduling.Worker.DependencyInjection;
+using Pug.Schedula.Worker.DependencyInjection;
 
 services.AddScheduledJobHandler<ReportJobHandler>( "report" );                    // keyed scoped: a fresh DI scope per run
 services.AddScheduledJobHandlerFactory<WebhookJobHandlerFactory>( "webhook" );    // keyed singleton: your factory
@@ -126,7 +126,7 @@ public sealed class ReportPayloadValidator : IJobPayloadValidator
 			string.IsNullOrWhiteSpace( definition.Payload ) ? new[] { "A report payload is required." } : Array.Empty<string>() );
 }
 
-services.AddJobPayloadValidator<ReportPayloadValidator>( "report" );   // Pug.Scheduling.DependencyInjection
+services.AddJobPayloadValidator<ReportPayloadValidator>( "report" );   // Pug.Schedula.DependencyInjection
 ```
 
 ## Timeout and cancellation
@@ -172,7 +172,7 @@ Execution is **at-least-once**. The same occurrence runs again after a worker cr
 
 ## Owner and security context
 
-The worker runs handlers off its poll loop, outside any request, with **no ambient principal**. `context.Owner` is who the job runs for. A handler doing security-sensitive work must establish that principal itself, for example by building an `ISecurityManager` for it or by calling downstream APIs as the owner, so that data access is authorized as the owner rather than as a system identity. Pug.Scheduling does not impersonate anyone.
+The worker runs handlers off its poll loop, outside any request, with **no ambient principal**. `context.Owner` is who the job runs for. A handler doing security-sensitive work must establish that principal itself, for example by building an `ISecurityManager` for it or by calling downstream APIs as the owner, so that data access is authorized as the owner rather than as a system identity. Pug.Schedula does not impersonate anyone.
 
 ## Disposal
 
